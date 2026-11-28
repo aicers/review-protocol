@@ -713,9 +713,12 @@ mod agent {
                 "[agent {}] {closed}; answered {answered} command(s); {active} exchange(s) active",
                 self.name
             );
-            tokio::time::timeout(DRAIN_GRACE, control.wait_idle())
+            if tokio::time::timeout(DRAIN_GRACE, control.wait_idle())
                 .await
-                .map_err(|_| "agent exchanges outlived the drain grace")?;
+                .is_err()
+            {
+                println!("[agent {}] exchanges outlived the drain grace", self.name);
+            }
             control.close(b"agent shutdown");
             Ok(())
         }

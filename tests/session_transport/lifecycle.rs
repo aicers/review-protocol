@@ -467,3 +467,376 @@ async fn event_runner_finishes_frame_and_callback_then_stops_between_frames() {
     assert!(control.lifecycle().is_draining());
     control.close(b"done");
 }
+
+#[tokio::test]
+async fn agent_runner_finishes_stalled_handler_then_stops_on_drain() {
+    use oinq::frame::FramedWriter;
+    use review_protocol::request::Handler;
+    use tokio::sync::{Notify, mpsc};
+
+    struct Gated {
+        entered: mpsc::UnboundedSender<()>,
+        release: Arc<Notify>,
+        calls: Arc<AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl Handler for Gated {
+        async fn update_config(&mut self) -> Result<(), String> {
+            self.entered.send(()).unwrap();
+            self.release.notified().await;
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let (_, mut agent_incoming, manager, _node) =
+        raw_sessions(SessionOptions::legacy_compatible()).await;
+    let (send, _recv) = manager.open_bi().await.unwrap();
+    let mut writer = FramedWriter::new(send, FrameLimit::new(1024).unwrap());
+    writer.start((12_u32.to_le_bytes(), ())).unwrap();
+    writer.flush().await.unwrap();
+
+    let stream = agent_incoming.accept().await.unwrap();
+    let control = agent_incoming.control();
+    let (entered_tx, mut entered_rx) = mpsc::unbounded_channel();
+    let release = Arc::new(Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut handler = Gated {
+        entered: entered_tx,
+        release: release.clone(),
+        calls: calls.clone(),
+    };
+    let mut runner = tokio_test::task::spawn(stream.run(&mut handler, |_| Ok(())));
+    assert!(runner.poll().is_pending());
+    entered_rx.recv().await.unwrap();
+
+    control.drain();
+    // A stalled handler is not interrupted; the runner finishes it before
+    // stopping at the next request boundary.
+    assert!(runner.poll().is_pending());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    release.notify_one();
+    let result = runner.await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(control.lifecycle().is_draining());
+    assert_eq!(control.lifecycle().active_work(), 0);
+    control.close(b"done");
+}
+
+#[tokio::test]
+async fn agent_runner_skips_second_buffered_request_after_drain() {
+    use oinq::frame::FramedWriter;
+    use review_protocol::{request::Handler, session::AgentSessionControl};
+
+    struct DrainingOnce {
+        calls: Arc<AtomicUsize>,
+        control: AgentSessionControl,
+    }
+    #[async_trait::async_trait]
+    impl Handler for DrainingOnce {
+        async fn update_config(&mut self) -> Result<(), String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            // Drain after the current invocation so the complete second request
+            // already buffered behind it must not execute.
+            self.control.drain();
+            Ok(())
+        }
+    }
+
+    let (_, mut agent_incoming, manager, _node) =
+        raw_sessions(SessionOptions::legacy_compatible()).await;
+    let (send, _recv) = manager.open_bi().await.unwrap();
+    let mut writer = FramedWriter::new(send, FrameLimit::new(1024).unwrap());
+    for _ in 0..2 {
+        writer.start((12_u32.to_le_bytes(), ())).unwrap();
+        writer.flush().await.unwrap();
+    }
+
+    let stream = agent_incoming.accept().await.unwrap();
+    let control = agent_incoming.control();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut handler = DrainingOnce {
+        calls: calls.clone(),
+        control: control.clone(),
+    };
+    let result = stream.run(&mut handler, |_| Ok(())).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert!(control.lifecycle().is_draining());
+    assert_eq!(control.lifecycle().active_work(), 0);
+    control.close(b"done");
+}
+
+#[tokio::test]
+async fn agent_runner_reports_drain_for_partial_request() {
+    let (_, mut agent_incoming, manager, _node) =
+        raw_sessions(SessionOptions::legacy_compatible()).await;
+    let (mut send, _recv) = manager.open_bi().await.unwrap();
+    // Half of the four-byte frame length: a read that started but has not
+    // reached a frame boundary.
+    send.write_all(&[0, 0]).await.unwrap();
+
+    let mut stream = agent_incoming.accept().await.unwrap();
+    let control = agent_incoming.control();
+    let mut next = tokio_test::task::spawn(stream.next());
+    assert!(next.poll().is_pending());
+
+    control.drain();
+    assert!(
+        matches!(next.await, Err(SessionError::Draining)),
+        "a partial request under drain must surface the local drain"
+    );
+    drop(stream);
+    assert_eq!(control.lifecycle().active_work(), 0);
+    control.close(b"done");
+}
+
+#[tokio::test]
+async fn event_receiver_reports_drain_after_partial_header() {
+    let (server, node) = raw_agent_setup(
+        SessionOptions::legacy_compatible(),
+        "0.49.0",
+        TransportOptions::default(),
+    )
+    .await;
+    let (_, mut incoming) = server.unwrap();
+    let mut send = node.open_uni().await.unwrap();
+    send.write_all(&[0]).await.unwrap();
+
+    let mut stream = event_stream(&mut incoming).await;
+    let mut next = tokio_test::task::spawn(stream.next());
+    assert!(next.poll().is_pending());
+
+    incoming.control().drain();
+    // Completing the reserved header after the drain is still not a frame
+    // boundary, so the receiver reports the local drain instead of EOF.
+    send.write_all(&[0]).await.unwrap();
+    send.finish().unwrap();
+
+    assert!(
+        matches!(next.await, Err(SessionError::Draining)),
+        "a partial event header under drain must surface the local drain"
+    );
+    assert!(incoming.control().lifecycle().is_draining());
+    incoming.control().close(b"done");
+}
+
+#[tokio::test]
+async fn event_receiver_finishes_partial_payload_then_stops_on_drain() {
+    let (server, node) = raw_agent_setup(
+        SessionOptions::legacy_compatible(),
+        "0.49.0",
+        TransportOptions::default(),
+    )
+    .await;
+    let (_, mut incoming) = server.unwrap();
+    let event = detection_event(4.0);
+    let payload = bincode::serde::encode_to_vec(&event, bincode::config::standard()).unwrap();
+    let split = payload.len() / 2;
+
+    let mut send = node.open_uni().await.unwrap();
+    send.write_all(&[0, 0]).await.unwrap();
+    send.write_all(&u32::try_from(payload.len()).unwrap().to_be_bytes())
+        .await
+        .unwrap();
+    send.write_all(&payload[..split]).await.unwrap();
+
+    let mut stream = event_stream(&mut incoming).await;
+    let mut next = tokio_test::task::spawn(stream.next());
+    assert!(next.poll().is_pending());
+
+    incoming.control().drain();
+    // The in-flight frame resumes and its event is delivered; the next call
+    // observes the drain at the new frame boundary.
+    send.write_all(&payload[split..]).await.unwrap();
+    send.finish().unwrap();
+    assert_eq!(next.await.unwrap().unwrap(), event);
+    assert!(matches!(stream.next().await, Err(SessionError::Draining)));
+    incoming.control().close(b"done");
+}
+
+#[tokio::test]
+async fn event_sender_flushes_active_frame_under_drain_and_refuses_next() {
+    use oinq::frame::FramedReader;
+
+    let mut options = SessionOptions::legacy_compatible();
+    options.detection_events = SessionFrameLimit::new(32 * 1024 * 1024).unwrap();
+    let (manager, (agent, _incoming)) = raw_manager_with_transport(
+        options,
+        "0.49.0",
+        &claims(),
+        TransportOptions {
+            stream_receive_window: 64,
+            ..TransportOptions::default()
+        },
+    )
+    .await;
+
+    let mut sender = agent.open_detection_event_stream().await.unwrap();
+    // A frame larger than the peer's credit keeps the flush pending.
+    sender.start_serialized(&vec![7_u8; 4096]).unwrap();
+    let mut recv = manager.accept_uni().await.unwrap();
+    assert_eq!(recv.read_u16().await.unwrap(), 0);
+    let mut flush = tokio_test::task::spawn(sender.flush());
+    assert!(flush.poll().is_pending());
+
+    agent.drain();
+    // Reading releases credit; the already prepared frame is not refused.
+    let mut reader = FramedReader::new(recv, FrameLimit::new(8192).unwrap());
+    let (flushed, ()) = tokio::join!(flush, async {
+        assert!(reader.read().await.unwrap().is_some());
+    });
+    assert!(flushed.is_ok(), "{flushed:?}");
+    assert!(matches!(
+        sender.start_serialized(&detection_event(5.0)),
+        Err(SessionError::Draining)
+    ));
+
+    // FIN and receipt still complete under drain once the peer reads the end.
+    let (receipt, ()) = tokio::join!(sender.finish_and_wait(), async {
+        assert!(reader.read().await.unwrap().is_none());
+    });
+    assert!(receipt.is_ok(), "{receipt:?}");
+    assert_eq!(agent.lifecycle().active_work(), 0);
+    agent.close(ApplicationCode::default(), b"done");
+}
+
+#[tokio::test]
+async fn package_short_source_under_drain_still_reports_truncation() {
+    let (server, _incoming, _agent, mut agent_incoming) =
+        sessions(SessionOptions::legacy_compatible()).await;
+    let (result, ()) = tokio::join!(
+        server.node_package_install(install_request(5), std::io::Cursor::new(vec![1, 2, 3])),
+        async {
+            let mut stream = agent_incoming.accept().await.unwrap();
+            let AgentRequest::Package { reply, .. } = stream.next().await.unwrap().unwrap() else {
+                panic!("expected a package request");
+            };
+            let mut transfer = reply
+                .preflight(Ok(InstallPreflight::Proceed))
+                .await
+                .unwrap()
+                .unwrap();
+            server.drain();
+            let mut buffer = Vec::new();
+            while transfer.next_chunk(&mut buffer).await.is_ok() {}
+        }
+    );
+    assert!(
+        matches!(
+            result,
+            Err(SessionError::Transport {
+                certainty: OutcomeCertainty::Unknown,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(server.lifecycle().active_work(), 0);
+}
+
+#[tokio::test]
+async fn package_unread_payload_is_drained_under_drain() {
+    let mut options = SessionOptions::legacy_compatible();
+    options.package_chunks = SessionFrameLimit::new(1024).unwrap();
+    let (server, _incoming, _agent, mut agent_incoming) = sessions(options).await;
+    let (result, ()) = tokio::join!(
+        server.node_package_install(
+            install_request(4000),
+            std::io::Cursor::new(vec![3_u8; 4000])
+        ),
+        async {
+            let mut stream = agent_incoming.accept().await.unwrap();
+            let AgentRequest::Package { reply, .. } = stream.next().await.unwrap().unwrap() else {
+                panic!("expected a package request");
+            };
+            let transfer = reply
+                .preflight(Ok(InstallPreflight::Proceed))
+                .await
+                .unwrap()
+                .unwrap();
+            server.drain();
+            // The terminal rejection drains the payload the handler leaves unread.
+            transfer
+                .respond(Err("install refused".into()))
+                .await
+                .unwrap();
+            stream.finish().unwrap();
+        }
+    );
+    assert!(
+        matches!(result, Err(SessionError::RemoteRejection(ref message)) if message == "install refused"),
+        "{result:?}"
+    );
+    assert_eq!(server.lifecycle().active_work(), 0);
+}
+
+#[tokio::test]
+async fn package_overrun_under_drain_still_rejects_and_completes() {
+    use oinq::frame::{FramedReader, FramedWriter};
+    use review_protocol::types::node::NodePackageResponse;
+
+    let (_, mut agent_incoming, manager, _node) =
+        raw_sessions(SessionOptions::legacy_compatible()).await;
+    let (send, recv) = manager.open_bi().await.unwrap();
+    let limit = FrameLimit::new(4096).unwrap();
+    let mut writer = FramedWriter::new(send, limit);
+    let mut reader = FramedReader::new(recv, limit);
+    writer
+        .start((109_u32.to_le_bytes(), install_request(1)))
+        .unwrap();
+    writer.flush().await.unwrap();
+
+    let mut stream = agent_incoming.accept().await.unwrap();
+    let control = agent_incoming.control();
+    let AgentRequest::Package { reply, .. } = stream.next().await.unwrap().unwrap() else {
+        panic!("expected a package request");
+    };
+    let mut transfer = reply
+        .preflight(Ok(InstallPreflight::Proceed))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reader
+            .read()
+            .await
+            .unwrap()
+            .unwrap()
+            .decode::<Result<InstallPreflight, String>>()
+            .unwrap(),
+        Ok(InstallPreflight::Proceed)
+    );
+
+    control.drain();
+    // Two bytes for a one-byte declaration is an overrun even after the drain.
+    writer.start_raw(&[9, 9]).unwrap();
+    writer.flush().await.unwrap();
+    let mut buffer = Vec::new();
+    assert!(
+        matches!(
+            transfer.next_chunk(&mut buffer).await,
+            Err(SessionError::Malformed { .. })
+        ),
+        "an overrun must remain a local malformed error"
+    );
+    transfer
+        .respond(Err("chunk exceeds the declared size".into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        reader
+            .read()
+            .await
+            .unwrap()
+            .unwrap()
+            .decode::<Result<NodePackageResponse, String>>()
+            .unwrap(),
+        Err("chunk exceeds the declared size".into())
+    );
+    stream.finish().unwrap();
+    assert_eq!(control.lifecycle().active_work(), 0);
+    control.close(b"done");
+}

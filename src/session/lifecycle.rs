@@ -59,7 +59,9 @@ impl SessionLifecycle {
     /// Starts draining. Repeated calls are idempotent and wake every waiter.
     ///
     /// After this call new incoming streams are no longer returned by a drained
-    /// accept, and [`Self::try_admit`] fails with [`SessionError::Draining`].
+    /// accept, and [`Self::try_admit`] fails with [`SessionError::Draining`]
+    /// unless the lifecycle is already closed (a closed connection keeps its
+    /// own transport error instead of the drain refusal).
     pub fn drain(&self) {
         if self.inner.draining.swap(1, Ordering::SeqCst) == 0 {
             self.inner.changed.notify_waiters();
@@ -83,7 +85,9 @@ impl SessionLifecycle {
     /// Marks the lifecycle closed. Closing implies draining.
     ///
     /// This does not close the transport; a control handle or session owner does
-    /// that. It makes later admissions fail and wakes drain and idle waiters.
+    /// that. It wakes drain and idle waiters. A closed lifecycle still admits
+    /// work so a racing caller observes the connection's existing transport
+    /// error rather than the drain refusal.
     pub fn mark_closed(&self) {
         self.inner.closed.store(1, Ordering::SeqCst);
         self.drain();
@@ -96,15 +100,19 @@ impl SessionLifecycle {
         self.inner.active.load(Ordering::SeqCst)
     }
 
-    /// Registers one exchange as active unless draining or closed.
+    /// Registers one exchange as active unless draining.
     ///
     /// The ordering point is a single atomic swap: an admission that wins the
     /// race with [`Self::drain`] is counted before the drain is visible to
     /// waiters, while an admission that loses cannot be handed to a caller.
     ///
+    /// A closed lifecycle still admits work: its close already stopped the
+    /// transport, and callers must observe that transport error instead of the
+    /// drain refusal.
+    ///
     /// # Errors
     /// Returns [`SessionError::Draining`] with `OutcomeCertainty::NotSent` once
-    /// draining or closure has started.
+    /// draining has started, unless the lifecycle is closed.
     pub fn try_admit(&self) -> Result<SessionActivity, SessionError> {
         // A closed connection keeps its historical transport error instead of
         // the drain refusal, because its close already stopped the transport.
