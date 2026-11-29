@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.38.0](https://github.com/aicers/review-protocol/compare/0.37.0...0.38.0) - 2026-11-29
+
+### Added
+
+- [**breaking**] add ARP records and ARP/DHCP security detection contracts ([#403](https://github.com/aicers/review-protocol/pull/403))
+
 ## [0.37.0](https://github.com/aicers/review-protocol/compare/0.36.0...0.37.0) - 2026-11-28
 
 ### Added
