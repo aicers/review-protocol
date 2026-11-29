@@ -16,7 +16,7 @@ use super::exchange::{Decoding, unary_as};
 use super::{
     OutcomeCertainty, SessionActivity, SessionError, SessionLifecycle, Shared,
     decode::decode,
-    exchange::{Exchange, unary},
+    exchange::{Exchange, admit, unary},
 };
 #[cfg(feature = "server")]
 use super::{ServerRunError, ServerSessionClose, ServerSessionControl, listener::unsent};
@@ -328,7 +328,9 @@ impl RequestOwner {
             self.ended = true;
             self.exchange.finish()?;
             return if partial {
-                Err(SessionError::Draining)
+                Err(SessionError::ReceiveDrained {
+                    certainty: Some(OutcomeCertainty::Unknown),
+                })
             } else {
                 Ok(None)
             };
@@ -367,7 +369,9 @@ impl RequestOwner {
             self.ended = true;
             self.exchange.finish()?;
             return if partial {
-                Err(SessionError::Draining)
+                Err(SessionError::ReceiveDrained {
+                    certainty: Some(OutcomeCertainty::Unknown),
+                })
             } else {
                 Ok(None)
             };
@@ -695,7 +699,7 @@ fn exhausted(
     }
 }
 
-#[cfg(feature = "server")]
+#[cfg(any(feature = "client", feature = "server"))]
 #[derive(Debug, thiserror::Error)]
 #[error("peer closed the connection with application code {code} and reason bytes {reason:?}")]
 struct PeerClosed {
@@ -1277,23 +1281,27 @@ impl AgentIncoming {
 
     /// Accepts the next command stream or returns `None` on clean exhaustion.
     ///
-    /// Drain, local closure, or peer closure ends acceptance. A stream that wins
-    /// the admission race with drain is returned already counted as active; a
-    /// stream that loses is dropped and never escapes untracked. Cancellation
-    /// consumes no stream.
+    /// Drain, local closure, or peer closure with application code zero ends
+    /// acceptance. A stream that wins the admission race with drain is returned
+    /// already counted as active; a stream that loses is dropped and never
+    /// escapes untracked. Cancellation consumes no stream.
     ///
     /// # Errors
-    /// Returns a classified transport error when the connection closes abnormally.
+    /// Returns a typed transport failure for abnormal connection closure,
+    /// preserving a non-zero peer application code.
     pub async fn accept_next(&mut self) -> Result<Option<AgentRequestStream>, SessionError> {
         let lifecycle = self.0.lifecycle.clone();
         tokio::select! {
             biased;
             () = lifecycle.wait_drained() => Ok(None),
+            closed = self.0.connection.closed() => exhausted_agent(closed, &self.0.connection),
             result = self.0.connection.accept_bi() => {
-                let (send, recv) = result.map_err(|e| {
-                    SessionError::transport(e, OutcomeCertainty::NotSent)
-                        .on_connection(&self.0.connection)
-                })?;
+                let Ok((send, recv)) = result else {
+                    return exhausted_agent(
+                        self.0.connection.closed().await,
+                        &self.0.connection,
+                    );
+                };
                 let activity = match self.0.lifecycle.try_admit() {
                     Ok(activity) => activity,
                     Err(SessionError::Draining) => return Ok(None),
@@ -1309,6 +1317,33 @@ impl AgentIncoming {
                 ))))
             }
         }
+    }
+}
+
+#[cfg(feature = "client")]
+fn exhausted_agent(
+    closed: oinq::CloseInfo,
+    connection: &oinq::Connection,
+) -> Result<Option<AgentRequestStream>, SessionError> {
+    match closed {
+        oinq::CloseInfo::Local => Ok(None),
+        oinq::CloseInfo::Application { code, .. } if code.get() == 0 => Ok(None),
+        oinq::CloseInfo::Application { code, reason } => Err(SessionError::transport(
+            PeerClosed {
+                code: code.get(),
+                reason,
+            },
+            OutcomeCertainty::NotSent,
+        )
+        .on_connection(connection)),
+        oinq::CloseInfo::Transport(error) => {
+            Err(SessionError::transport(error, OutcomeCertainty::NotSent).on_connection(connection))
+        }
+        other => Err(SessionError::transport(
+            std::io::Error::other(format!("connection closed: {other:?}")),
+            OutcomeCertainty::NotSent,
+        )
+        .on_connection(connection)),
     }
 }
 
@@ -2682,7 +2717,7 @@ impl super::AgentHandle {
         state: ReportedRunState,
         reason: Option<&str>,
     ) -> Result<ReportRunExchange, SessionError> {
-        let activity = self.0.lifecycle.try_admit()?;
+        let activity = admit(&self.0.lifecycle, &self.0.connection)?;
         let mut activity = Some(activity);
         let mut certainty = OutcomeCertainty::NotSent;
         let operation = async {
@@ -3478,7 +3513,7 @@ impl super::ServerHandle {
         };
         let mut remaining = *size;
         let options = &self.0.options;
-        let _activity = self.0.lifecycle.try_admit()?;
+        let _activity = admit(&self.0.lifecycle, &self.0.connection)?;
         let mut certainty = OutcomeCertainty::NotSent;
         let operation = async {
             let (send, recv) = self.0.connection.open_bi().await.map_err(|e| {

@@ -16,7 +16,34 @@ use oinq::{
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, ReadBuf};
 
-use super::{FrameLimit, OutcomeCertainty, SessionError, SessionLifecycle, SessionOptions};
+use super::{
+    FrameLimit, OutcomeCertainty, SessionActivity, SessionError, SessionLifecycle, SessionOptions,
+};
+
+/// Registers one outgoing exchange unless the lifecycle is draining.
+///
+/// A closed lifecycle refused admission because close implies drain. Applications
+/// that need the connection's transport error still receive it here: the
+/// connection is inspected without opening a stream or taking an activity guard.
+pub(super) fn admit(
+    lifecycle: &SessionLifecycle,
+    connection: &Connection,
+) -> Result<SessionActivity, SessionError> {
+    match lifecycle.try_admit() {
+        Ok(activity) => Ok(activity),
+        Err(error) => {
+            if lifecycle.is_closed() {
+                Err(SessionError::transport(
+                    io::Error::new(io::ErrorKind::BrokenPipe, "session is closed"),
+                    OutcomeCertainty::NotSent,
+                )
+                .on_connection(connection))
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
 
 /// A receive stream that records how many bytes the framing layer consumed.
 ///
@@ -393,7 +420,7 @@ pub(super) async fn unary_as<I: Serialize, O: DeserializeOwned>(
     input: I,
     decoding: Decoding,
 ) -> Result<O, SessionError> {
-    let _activity = lifecycle.try_admit()?;
+    let _activity = admit(lifecycle, connection)?;
     let mut certainty = OutcomeCertainty::NotSent;
     let operation = async {
         let (send, recv) = connection
@@ -429,7 +456,7 @@ pub(super) async fn send_only<I: Serialize>(
     code: u32,
     input: I,
 ) -> Result<(), SessionError> {
-    let _activity = lifecycle.try_admit()?;
+    let _activity = admit(lifecycle, connection)?;
     let mut certainty = OutcomeCertainty::NotSent;
     let operation = async {
         let (send, recv) = connection

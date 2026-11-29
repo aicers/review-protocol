@@ -13,7 +13,7 @@ use review_protocol::{
         AgentTransportOptions, ApplicationCode, CloseReason, DetectionEventReceiver,
         FrameLimit as SessionFrameLimit, OutcomeCertainty, ProtocolWindow, ServerHandle,
         ServerIncoming, ServerListener, ServerListenerOptions, ServerRequest, ServerRequestStream,
-        ServerStream, ServerTransportOptions, SessionError, SessionOptions,
+        ServerStream, ServerTransportOptions, SessionError, SessionOptions, TransportFailure,
     },
     types::{
         ManifestFormatRange, Status,

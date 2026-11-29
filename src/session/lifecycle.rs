@@ -15,6 +15,13 @@ use tokio::sync::Notify;
 
 use super::SessionError;
 
+/// Set once draining starts. The active-work count occupies the other bits.
+const DRAINING: usize = 1 << (usize::BITS - 1);
+/// Set by a local close or abort. Closing also sets [`DRAINING`].
+const CLOSED: usize = 1 << (usize::BITS - 2);
+/// The admitted-work count, without the state flags.
+const ACTIVE_MASK: usize = !(DRAINING | CLOSED);
+
 /// A cloneable drain state shared by every owner of one connection.
 ///
 /// Call [`Self::drain`] to stop incoming acceptance and refuse new outgoing
@@ -30,9 +37,11 @@ pub struct SessionLifecycle {
 
 #[derive(Debug)]
 struct Inner {
-    draining: AtomicUsize,
-    closed: AtomicUsize,
-    active: AtomicUsize,
+    /// Draining and closed flags plus the admitted-work count in one word.
+    ///
+    /// Admission and drain update this word so an admission either publishes
+    /// its count before drain returns or loses and publishes nothing.
+    state: AtomicUsize,
     changed: Notify,
 }
 
@@ -48,9 +57,7 @@ impl SessionLifecycle {
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Inner {
-                draining: AtomicUsize::new(0),
-                closed: AtomicUsize::new(0),
-                active: AtomicUsize::new(0),
+                state: AtomicUsize::new(0),
                 changed: Notify::new(),
             }),
         }
@@ -59,11 +66,10 @@ impl SessionLifecycle {
     /// Starts draining. Repeated calls are idempotent and wake every waiter.
     ///
     /// After this call new incoming streams are no longer returned by a drained
-    /// accept, and [`Self::try_admit`] fails with [`SessionError::Draining`]
-    /// unless the lifecycle is already closed (a closed connection keeps its
-    /// own transport error instead of the drain refusal).
+    /// accept, and [`Self::try_admit`] fails with [`SessionError::Draining`].
+    /// A local close also drains, so a closed lifecycle refuses admissions too.
     pub fn drain(&self) {
-        if self.inner.draining.swap(1, Ordering::SeqCst) == 0 {
+        if self.inner.state.fetch_or(DRAINING, Ordering::SeqCst) & DRAINING == 0 {
             self.inner.changed.notify_waiters();
         }
     }
@@ -71,7 +77,7 @@ impl SessionLifecycle {
     /// Returns whether draining has started.
     #[must_use]
     pub fn is_draining(&self) -> bool {
-        self.inner.draining.load(Ordering::SeqCst) != 0
+        self.inner.state.load(Ordering::SeqCst) & DRAINING != 0
     }
 
     /// Returns whether a local close or abort has marked the lifecycle closed.
@@ -79,56 +85,69 @@ impl SessionLifecycle {
     /// Closing implicitly drains first, so [`Self::is_draining`] is also true.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.inner.closed.load(Ordering::SeqCst) != 0
+        self.inner.state.load(Ordering::SeqCst) & CLOSED != 0
     }
 
     /// Marks the lifecycle closed. Closing implies draining.
     ///
     /// This does not close the transport; a control handle or session owner does
-    /// that. It wakes drain and idle waiters. A closed lifecycle still admits
-    /// work so a racing caller observes the connection's existing transport
-    /// error rather than the drain refusal.
+    /// that. It wakes drain and idle waiters. Marking closed sets the draining
+    /// bit in the same atomic word, so no admission can pass once closure is
+    /// visible. A caller that must surface the connection's existing transport
+    /// error inspects the connection before opening a stream.
     pub fn mark_closed(&self) {
-        self.inner.closed.store(1, Ordering::SeqCst);
-        self.drain();
-        self.inner.changed.notify_waiters();
+        let previous = self
+            .inner
+            .state
+            .fetch_or(DRAINING | CLOSED, Ordering::SeqCst);
+        if previous & DRAINING == 0 {
+            self.inner.changed.notify_waiters();
+        }
     }
 
     /// Returns the number of admitted exchanges that have not completed.
     #[must_use]
     pub fn active_work(&self) -> usize {
-        self.inner.active.load(Ordering::SeqCst)
+        self.inner.state.load(Ordering::SeqCst) & ACTIVE_MASK
     }
 
     /// Registers one exchange as active unless draining.
     ///
-    /// The ordering point is a single atomic swap: an admission that wins the
-    /// race with [`Self::drain`] is counted before the drain is visible to
-    /// waiters, while an admission that loses cannot be handed to a caller.
-    ///
-    /// A closed lifecycle still admits work: its close already stopped the
-    /// transport, and callers must observe that transport error instead of the
-    /// drain refusal.
+    /// The ordering point is a compare-exchange on the same word that holds the
+    /// drain bit: an admission that wins the race with [`Self::drain`] is
+    /// counted before the drain is visible to waiters, while an admission that
+    /// loses publishes no count and cannot be handed to a caller. Closing marks
+    /// the same word, so a closed lifecycle refuses admission as well.
     ///
     /// # Errors
     /// Returns [`SessionError::Draining`] with `OutcomeCertainty::NotSent` once
-    /// draining has started, unless the lifecycle is closed.
+    /// draining has started, including after a local close or abort.
     pub fn try_admit(&self) -> Result<SessionActivity, SessionError> {
-        // A closed connection keeps its historical transport error instead of
-        // the drain refusal, because its close already stopped the transport.
-        if self.is_draining() && !self.is_closed() {
-            return Err(SessionError::Draining);
+        let mut state = self.inner.state.load(Ordering::SeqCst);
+        loop {
+            if state & DRAINING != 0 {
+                return Err(SessionError::Draining);
+            }
+            // Keep the count below both state flags. Exhausting the count space
+            // is impossible in practice, but refusing is safer than wrapping
+            // into the drain or closed bit.
+            let Some(next) = state.checked_add(1).filter(|next| next & !ACTIVE_MASK == 0) else {
+                return Err(SessionError::Draining);
+            };
+            match self.inner.state.compare_exchange_weak(
+                state,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    return Ok(SessionActivity {
+                        lifecycle: self.clone(),
+                    });
+                }
+                Err(actual) => state = actual,
+            }
         }
-        self.inner.active.fetch_add(1, Ordering::SeqCst);
-        // Re-check after the increment so a drain that ran concurrently either
-        // observed this work or this admission observes the drain.
-        if self.is_draining() && !self.is_closed() {
-            self.release();
-            return Err(SessionError::Draining);
-        }
-        Ok(SessionActivity {
-            lifecycle: self.clone(),
-        })
     }
 
     /// Waits until draining starts. Cancelling the wait leaves the state alone.
@@ -161,7 +180,7 @@ impl SessionLifecycle {
     }
 
     fn release(&self) {
-        if self.inner.active.fetch_sub(1, Ordering::SeqCst) == 1 {
+        if self.inner.state.fetch_sub(1, Ordering::SeqCst) & ACTIVE_MASK == 1 {
             self.inner.changed.notify_waiters();
         }
     }
@@ -232,6 +251,17 @@ mod tests {
         assert!(lifecycle.is_closed());
         assert!(lifecycle.is_draining());
         lifecycle.wait_drained().await;
+        lifecycle.wait_idle().await;
+    }
+
+    #[tokio::test]
+    async fn close_refuses_admission_and_keeps_idle_settled() {
+        let lifecycle = SessionLifecycle::new();
+        lifecycle.mark_closed();
+        assert!(lifecycle.is_closed());
+        assert!(lifecycle.is_draining());
+        assert!(matches!(lifecycle.try_admit(), Err(SessionError::Draining)));
+        assert_eq!(lifecycle.active_work(), 0);
         lifecycle.wait_idle().await;
     }
 }

@@ -131,7 +131,8 @@
 //! and its response, then stops before starting another, even if another request
 //! is already buffered. A stream still idle at the frame boundary stops cleanly;
 //! drain racing a partially read header or payload finishes the response direction
-//! and reports the local drain rather than treating truncation as success.
+//! and reports `SessionError::ReceiveDrained` with an unknown outcome rather than
+//! treating truncation as success.
 //! Authorization still runs before every executed invocation.
 //!
 //! Event senders finish a prepared frame and its flush, then refuse preparation
@@ -560,12 +561,23 @@ pub enum SessionError {
         #[source]
         source: Option<tokio::time::error::Elapsed>,
     },
-    /// The connection has started draining, so the exchange was not submitted.
+    /// The connection has started draining, so an outgoing exchange was not submitted.
     ///
     /// The operation was refused locally before any request bytes reached the
     /// transport, so its outcome certainty is [`OutcomeCertainty::NotSent`].
     #[error("session is draining")]
     Draining,
+    /// A local drain stopped an incoming read.
+    ///
+    /// This is distinct from [`Self::Draining`], which describes only an
+    /// outgoing admission refusal. The certainty is `Some(Unknown)` when the
+    /// read had already consumed header or payload bytes, and `None` when it
+    /// stopped at a frame boundary before starting the next frame.
+    #[error("session receive stopped by drain")]
+    ReceiveDrained {
+        /// The receive outcome when the interrupted read had consumed wire bytes.
+        certainty: Option<OutcomeCertainty>,
+    },
 }
 
 /// A failure while running server request or event processing.
@@ -621,7 +633,9 @@ impl SessionError {
             Self::Transport { certainty, .. } | Self::Deadline { certainty, .. } => {
                 Some(*certainty)
             }
-            Self::Malformed { certainty, .. } | Self::LimitExceeded { certainty, .. } => *certainty,
+            Self::Malformed { certainty, .. }
+            | Self::LimitExceeded { certainty, .. }
+            | Self::ReceiveDrained { certainty } => *certainty,
             Self::RemoteRejection(_) | Self::IncompatibleProtocol { .. } => {
                 Some(OutcomeCertainty::Rejected)
             }

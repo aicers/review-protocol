@@ -328,7 +328,7 @@ pub fn exhaustive_session_error(error: review_protocol::session::SessionError) {
         SessionError::StreamStopped { .. } | SessionError::Transport { .. } | SessionError::Malformed { .. }
         | SessionError::IncompatibleProtocol { .. } | SessionError::RemoteRejection(_)
         | SessionError::LimitExceeded { .. } | SessionError::Deadline { .. }
-        | SessionError::Draining => {}
+        | SessionError::Draining | SessionError::ReceiveDrained { .. } => {}
     }
 }
 

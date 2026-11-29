@@ -17,6 +17,8 @@ use super::ServerRunError;
 #[cfg(feature = "server")]
 use super::SessionLifecycle;
 use super::Shared;
+#[cfg(feature = "client")]
+use super::exchange::admit;
 use super::{OutcomeCertainty, SessionActivity, SessionError};
 
 fn abort_code() -> ApplicationCode {
@@ -100,7 +102,7 @@ impl DetectionEventReceiver {
         loop {
             let next = match self.read_next().await {
                 Ok(next) => next,
-                Err(SessionError::Draining) => return Ok(()),
+                Err(SessionError::ReceiveDrained { .. }) => return Ok(()),
                 Err(error) => return Err(error.into()),
             };
             match next {
@@ -111,7 +113,7 @@ impl DetectionEventReceiver {
                         .await
                         .map_err(ServerRunError::DetectionEventHandler);
                 }
-                Err(SessionError::Draining) => return Ok(()),
+                Err(SessionError::ReceiveDrained { .. }) => return Ok(()),
                 Err(SessionError::Malformed { source, .. }) => {
                     handler.on_error(&format!("decoding error: {source}")).await
                 }
@@ -133,12 +135,14 @@ impl DetectionEventReceiver {
     /// [`DetectionEvent::validate`](crate::types::DetectionEvent::validate).
     /// # Errors
     /// Returns typed transport, truncation, malformed data,
-    /// allocation/payload-limit, or local drain errors.
+    /// allocation/payload-limit, or local receive-drain errors.
     ///
     /// After a session drain, a call at a frame boundary returns
-    /// [`SessionError::Draining`] and stops the stream without reporting a
+    /// [`SessionError::ReceiveDrained`] and stops the stream without reporting a
     /// buffered frame. A partially read frame is resumed and returned so the
     /// active invocation can finish; the following call then observes the drain.
+    /// A read interrupted after consuming header or payload bytes reports
+    /// [`OutcomeCertainty::Unknown`].
     pub async fn next(&mut self) -> Result<Option<crate::types::DetectionEvent>, SessionError> {
         match self.read_next().await {
             Ok(Ok(event)) => Ok(event),
@@ -160,7 +164,9 @@ impl DetectionEventReceiver {
         // has not started is refused. A stalled in-progress read stays subject
         // to the application's shutdown deadline.
         if self.session.lifecycle.is_draining() && !self.in_frame {
-            return Err(SessionError::Draining);
+            let certainty =
+                (self.header_pos > 0 && self.reader.is_none()).then_some(OutcomeCertainty::Unknown);
+            return Err(SessionError::ReceiveDrained { certainty });
         }
         self.read_next_inner().await
     }
@@ -194,7 +200,7 @@ impl DetectionEventReceiver {
         // The reserved two-byte stream header is not a frame. A drain that
         // lands while it is being read still stops before the first frame.
         if self.session.lifecycle.is_draining() && !self.in_frame {
-            return Err(SessionError::Draining);
+            return Err(SessionError::ReceiveDrained { certainty: None });
         }
         let reader = self.reader.as_mut().ok_or_else(|| {
             SessionError::frame(oinq::frame::FrameError::Poisoned, OutcomeCertainty::Unknown)
@@ -427,7 +433,7 @@ impl super::AgentHandle {
     /// Returns classified transport or deadline errors. Cancelling aborts an opened stream.
     pub async fn open_detection_event_stream(&self) -> Result<DetectionEventSender, SessionError> {
         let operation = async {
-            let activity = self.0.lifecycle.try_admit()?;
+            let activity = admit(&self.0.lifecycle, &self.0.connection)?;
             let send = self.0.connection.open_uni().await.map_err(|e| {
                 SessionError::transport(e, OutcomeCertainty::NotSent)
                     .on_connection(&self.0.connection)

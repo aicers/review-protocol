@@ -98,6 +98,118 @@ async fn drain_wakes_blocked_accepts_on_both_roles() {
 }
 
 #[tokio::test]
+async fn agent_accept_reports_clean_exhaustion_for_peer_close_zero() {
+    let (manager, (_agent, mut agent_incoming)) =
+        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &claims()).await;
+    let mut accept = tokio_test::task::spawn(agent_incoming.accept_next());
+    assert!(accept.poll().is_pending());
+    manager.close(oinq::ApplicationCode::new(0).unwrap(), b"done");
+    assert!(accept.await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn agent_accept_preserves_nonzero_peer_close_code() {
+    let (manager, (_agent, mut agent_incoming)) =
+        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &claims()).await;
+    let mut accept = tokio_test::task::spawn(agent_incoming.accept_next());
+    assert!(accept.poll().is_pending());
+    manager.close(oinq::ApplicationCode::new(7).unwrap(), b"refused");
+    let Err(error) = accept.await else {
+        panic!("a non-zero peer close must be an error");
+    };
+    assert!(
+        matches!(
+            error,
+            SessionError::Transport {
+                certainty: OutcomeCertainty::NotSent,
+                source: TransportFailure::Closed {
+                    reason: CloseReason::Application { code, .. },
+                    ..
+                },
+            } if code.get() == 7
+        ),
+        "a non-zero peer close code must be preserved: {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn agent_accept_returns_none_after_local_close() {
+    let (_manager, (_agent, mut agent_incoming)) =
+        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &claims()).await;
+    let control = agent_incoming.control();
+    let mut accept = tokio_test::task::spawn(agent_incoming.accept_next());
+    assert!(accept.poll().is_pending());
+    control.close(b"done");
+    assert!(accept.await.unwrap().is_none());
+    assert!(control.lifecycle().is_closed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_and_abort_refuse_racing_outgoing_calls_and_leave_idle_settled() {
+    for abort in [false, true] {
+        let (server, _node) = raw_agent_setup(
+            SessionOptions::legacy_compatible(),
+            "0.49.0",
+            TransportOptions::default(),
+        )
+        .await;
+        let (server, incoming) = server.unwrap();
+        let control = incoming.control();
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let racer = {
+            let server = server.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                server.node_power(NodePowerRequest::GracefulReboot).await
+            })
+        };
+        let closer = {
+            let control = control.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                if abort {
+                    control.abort(b"done");
+                } else {
+                    control.close(b"done");
+                }
+            })
+        };
+        closer.await.unwrap();
+        // The racing call may have won before the close or lost it; either way
+        // it must release its activity guard and leave no half-admitted work.
+        let _ = racer.await.unwrap();
+        assert_eq!(server.lifecycle().active_work(), 0);
+        tokio::time::timeout(Duration::from_secs(5), server.wait_idle())
+            .await
+            .unwrap();
+        // No admission can pass once close or abort is visible, so a later
+        // outgoing call is refused without opening a stream.
+        assert!(matches!(
+            server.lifecycle().try_admit(),
+            Err(SessionError::Draining)
+        ));
+        assert_eq!(server.lifecycle().active_work(), 0);
+        let error = server
+            .node_power(NodePowerRequest::GracefulReboot)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                SessionError::Transport {
+                    certainty: OutcomeCertainty::NotSent,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(server.lifecycle().active_work(), 0);
+    }
+}
+
+#[tokio::test]
 async fn drain_finishes_current_invocation_and_skips_buffered_next() {
     use oinq::frame::FramedReader;
 
@@ -269,6 +381,19 @@ impl AsyncRead for SplitSource {
             }
         }
         Poll::Ready(Ok(()))
+    }
+}
+
+/// A package source that fails before yielding any bytes.
+struct FailingSource;
+
+impl AsyncRead for FailingSource {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _context: &mut Context<'_>,
+        _buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Poll::Ready(Err(io::Error::other("package source failed")))
     }
 }
 
@@ -584,9 +709,49 @@ async fn agent_runner_reports_drain_for_partial_request() {
     assert!(next.poll().is_pending());
 
     control.drain();
+    let Err(error) = next.await else {
+        panic!("a partial request under drain must fail");
+    };
     assert!(
-        matches!(next.await, Err(SessionError::Draining)),
-        "a partial request under drain must surface the local drain"
+        matches!(
+            error,
+            SessionError::ReceiveDrained {
+                certainty: Some(OutcomeCertainty::Unknown)
+            }
+        ),
+        "a partial request under drain must report an unknown receive outcome: {error:?}"
+    );
+    drop(stream);
+    assert_eq!(control.lifecycle().active_work(), 0);
+    control.close(b"done");
+}
+
+#[tokio::test]
+async fn server_request_stream_reports_unknown_receive_after_partial_request() {
+    let (mut incoming, _agent_incoming, _manager, node) =
+        raw_sessions(SessionOptions::legacy_compatible()).await;
+    let (mut send, _recv) = node.open_bi().await.unwrap();
+    // Half of the four-byte frame length: a read that started but has not
+    // reached a frame boundary.
+    send.write_all(&[0, 0]).await.unwrap();
+
+    let mut stream = request_stream(&mut incoming).await;
+    let control = incoming.control();
+    let mut next = tokio_test::task::spawn(stream.next());
+    assert!(next.poll().is_pending());
+
+    control.drain();
+    let Err(error) = next.await else {
+        panic!("a partial server request under drain must fail");
+    };
+    assert!(
+        matches!(
+            error,
+            SessionError::ReceiveDrained {
+                certainty: Some(OutcomeCertainty::Unknown)
+            }
+        ),
+        "a partial server request under drain must report an unknown receive outcome: {error:?}"
     );
     drop(stream);
     assert_eq!(control.lifecycle().active_work(), 0);
@@ -603,21 +768,31 @@ async fn event_receiver_reports_drain_after_partial_header() {
     .await;
     let (_, mut incoming) = server.unwrap();
     let mut send = node.open_uni().await.unwrap();
+    // One reserved-header byte makes the stream visible to acceptance and is
+    // buffered for the first read.
     send.write_all(&[0]).await.unwrap();
+    send.flush().await.unwrap();
 
     let mut stream = event_stream(&mut incoming).await;
     let mut next = tokio_test::task::spawn(stream.next());
+    // The accepted stream already holds the first byte, so this poll consumes
+    // it and stalls on the second. Cancellation retains a partial header.
     assert!(next.poll().is_pending());
+    // Cancelling the read retains the partially read reserved header.
+    drop(next);
 
     incoming.control().drain();
-    // Completing the reserved header after the drain is still not a frame
-    // boundary, so the receiver reports the local drain instead of EOF.
-    send.write_all(&[0]).await.unwrap();
-    send.finish().unwrap();
-
+    let Err(error) = stream.next().await else {
+        panic!("a partial event header under drain must fail");
+    };
     assert!(
-        matches!(next.await, Err(SessionError::Draining)),
-        "a partial event header under drain must surface the local drain"
+        matches!(
+            error,
+            SessionError::ReceiveDrained {
+                certainty: Some(OutcomeCertainty::Unknown)
+            }
+        ),
+        "a partial event header under drain must report an unknown receive outcome: {error:?}"
     );
     assert!(incoming.control().lifecycle().is_draining());
     incoming.control().close(b"done");
@@ -653,7 +828,10 @@ async fn event_receiver_finishes_partial_payload_then_stops_on_drain() {
     send.write_all(&payload[split..]).await.unwrap();
     send.finish().unwrap();
     assert_eq!(next.await.unwrap().unwrap(), event);
-    assert!(matches!(stream.next().await, Err(SessionError::Draining)));
+    assert!(matches!(
+        stream.next().await,
+        Err(SessionError::ReceiveDrained { certainty: None })
+    ));
     incoming.control().close(b"done");
 }
 
@@ -733,6 +911,40 @@ async fn package_short_source_under_drain_still_reports_truncation() {
             })
         ),
         "{result:?}"
+    );
+    assert_eq!(server.lifecycle().active_work(), 0);
+}
+
+#[tokio::test]
+async fn package_failing_source_under_drain_reports_transport() {
+    let (server, _incoming, _agent, mut agent_incoming) =
+        sessions(SessionOptions::legacy_compatible()).await;
+    let (result, ()) = tokio::join!(
+        server.node_package_install(install_request(5), FailingSource),
+        async {
+            let mut stream = agent_incoming.accept().await.unwrap();
+            let AgentRequest::Package { reply, .. } = stream.next().await.unwrap().unwrap() else {
+                panic!("expected a package request");
+            };
+            let mut transfer = reply
+                .preflight(Ok(InstallPreflight::Proceed))
+                .await
+                .unwrap()
+                .unwrap();
+            server.drain();
+            let mut buffer = Vec::new();
+            while transfer.next_chunk(&mut buffer).await.is_ok() {}
+        }
+    );
+    assert!(
+        matches!(
+            result,
+            Err(SessionError::Transport {
+                certainty: OutcomeCertainty::Unknown,
+                ..
+            })
+        ),
+        "a failed source after submission is an unknown transport outcome: {result:?}"
     );
     assert_eq!(server.lifecycle().active_work(), 0);
 }
