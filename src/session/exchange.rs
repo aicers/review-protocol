@@ -323,8 +323,8 @@ impl Exchange {
     }
 
     pub(super) fn complete(&mut self) {
-        // A terminal response establishes the domain result. A peer STOP racing
-        // with our FIN must not replace that result with a transport failure.
+        // The caller has determined the outcome. A failure to queue FIN must
+        // not replace it with a transport failure.
         let _ = self.finish();
     }
 

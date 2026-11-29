@@ -241,7 +241,7 @@ fn malformed(message: &'static str) -> SessionError {
 struct RequestOwner {
     exchange: Exchange,
     options: super::SessionOptions,
-    ended: bool,
+    read_state: RequestReadState,
     /// Whether this stream has already read at least one request frame.
     started: bool,
     /// An answer to an unserved request code is prepared but not yet flushed.
@@ -250,6 +250,18 @@ struct RequestOwner {
     /// Keeps this accepted stream counted as active work until it drops.
     _activity: SessionActivity,
 }
+enum RequestReadState {
+    Open,
+    Ended,
+    DrainedPartial,
+}
+
+fn partial_request_drained() -> SessionError {
+    SessionError::ReceiveDrained {
+        certainty: Some(OutcomeCertainty::Unknown),
+    }
+}
+
 impl RequestOwner {
     fn new(
         send: oinq::SendStream,
@@ -262,7 +274,7 @@ impl RequestOwner {
         Self {
             exchange: Exchange::new(send, recv, options.unary, connection),
             options,
-            ended: false,
+            read_state: RequestReadState::Open,
             started: false,
             answering: false,
             lifecycle,
@@ -314,8 +326,10 @@ impl RequestOwner {
     }
 
     async fn read_request(&mut self) -> Result<Option<(u32, oinq::frame::Frame)>, SessionError> {
-        if self.ended {
-            return Ok(None);
+        match self.read_state {
+            RequestReadState::Open => {}
+            RequestReadState::Ended => return Ok(None),
+            RequestReadState::DrainedPartial => return Err(partial_request_drained()),
         }
         let lifecycle = self.lifecycle.clone();
         // Before this stream's first invocation, a request that is already
@@ -324,16 +338,7 @@ impl RequestOwner {
         // point so a second buffered request is not executed.
         let prefer_buffered = !self.started;
         if self.lifecycle.is_draining() && !prefer_buffered {
-            let partial = self.exchange.buffered_since_boundary();
-            self.ended = true;
-            self.exchange.finish()?;
-            return if partial {
-                Err(SessionError::ReceiveDrained {
-                    certainty: Some(OutcomeCertainty::Unknown),
-                })
-            } else {
-                Ok(None)
-            };
+            return self.stop_for_drain();
         }
         let outcome = {
             let mut read = Box::pin(self.exchange.next_frame());
@@ -365,28 +370,17 @@ impl RequestOwner {
             // no byte since the last frame boundary, the stream was idle and
             // this is a clean stop. A partially read header or payload is
             // not a successful completion, so surface the local drain.
-            let partial = self.exchange.buffered_since_boundary();
-            self.ended = true;
-            self.exchange.finish()?;
-            return if partial {
-                Err(SessionError::ReceiveDrained {
-                    certainty: Some(OutcomeCertainty::Unknown),
-                })
-            } else {
-                Ok(None)
-            };
+            return self.stop_for_drain();
         };
         let Some(frame) = frame else {
-            self.ended = true;
+            self.read_state = RequestReadState::Ended;
             self.exchange.complete();
             return Ok(None);
         };
         if self.lifecycle.is_draining() && !prefer_buffered {
             // Drain won the ordering point after this stream's first
             // invocation. Discard the buffered frame rather than executing it.
-            self.ended = true;
-            self.exchange.finish()?;
-            return Ok(None);
+            return self.stop_for_drain();
         }
         self.started = true;
         let Some(code) = frame.as_bytes().first_chunk::<4>() else {
@@ -394,6 +388,18 @@ impl RequestOwner {
             return Err(malformed("request code is truncated"));
         };
         Ok(Some((u32::from_le_bytes(*code), frame)))
+    }
+
+    fn stop_for_drain(&mut self) -> Result<Option<(u32, oinq::frame::Frame)>, SessionError> {
+        let outcome = if self.exchange.buffered_since_boundary() {
+            self.read_state = RequestReadState::DrainedPartial;
+            Err(partial_request_drained())
+        } else {
+            self.read_state = RequestReadState::Ended;
+            Ok(None)
+        };
+        self.exchange.complete();
+        outcome
     }
 }
 
@@ -738,7 +744,7 @@ impl ServerRequestStream {
         self.owner.exchange.finish()
     }
 
-    /// Reads the next built-in invocation, returning `None` only at a clean frame boundary EOF.
+    /// Reads the next built-in invocation, returning `None` at clean EOF or drain at a frame boundary.
     ///
     /// This low-level method leaves authorization to the caller. Respond before
     /// reading another request. Unserved codes get an error response and reading
@@ -751,6 +757,8 @@ impl ServerRequestStream {
     ///
     /// # Errors
     /// Returns classified transport, malformed request, or limit errors and aborts the stream.
+    /// If drain interrupts a partial request, this and subsequent reads return
+    /// [`SessionError::ReceiveDrained`].
     pub async fn next(&mut self) -> Result<Option<ServerRequest<'_>>, SessionError> {
         loop {
             let Some((code, frame)) = self
@@ -1202,12 +1210,13 @@ server_operations! {
 ///
 /// Cancelling `response` retains framing progress; dropping this owner aborts
 /// the exchange. The configured operation timeout applies to the response phase.
-/// A transport failure after sending leaves the outcome unknown.
+/// A transport failure after sending leaves the outcome unknown. The session
+/// counts the exchange as active until this owner is dropped, including after
+/// [`Self::response`] returns.
 #[cfg(feature = "client")]
 pub struct ReportRunExchange {
     exchange: Exchange,
     operation_timeout: Option<std::time::Duration>,
-    /// Keeps the sent exchange counted as active until its response completes.
     _activity: SessionActivity,
 }
 
@@ -1392,11 +1401,13 @@ impl AgentRequestStream {
         self.0.exchange.finish()
     }
 
-    /// Reads the next invocation, returning `None` only at a clean frame boundary EOF.
+    /// Reads the next invocation, returning `None` at clean EOF or drain at a frame boundary.
     ///
     /// Authorize every returned request. Respond before reading another request.
     /// # Errors
     /// Returns classified transport, malformed request, or limit errors and aborts the stream.
+    /// If drain interrupts a partial request, this and subsequent reads return
+    /// [`SessionError::ReceiveDrained`].
     pub async fn next(&mut self) -> Result<Option<AgentRequest<'_>>, SessionError> {
         let Some(command) = self.next_with(agent_serves).await? else {
             return Ok(None);
@@ -1459,6 +1470,8 @@ impl AgentRequestStream {
     /// Authorize every returned command. Respond before reading another command.
     /// # Errors
     /// Returns classified transport, malformed request, or limit errors and aborts the stream.
+    /// If drain interrupts a partial request, this and subsequent reads return
+    /// [`SessionError::ReceiveDrained`].
     pub async fn next_command(&mut self) -> Result<Option<AgentCommand<'_>>, SessionError> {
         self.next_with(command_serves).await
     }

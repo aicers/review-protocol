@@ -130,9 +130,9 @@
 //! response is flushed. After drain, the runner finishes the current invocation
 //! and its response, then stops before starting another, even if another request
 //! is already buffered. A stream still idle at the frame boundary stops cleanly;
-//! drain racing a partially read header or payload finishes the response direction
-//! and reports `SessionError::ReceiveDrained` with an unknown outcome rather than
-//! treating truncation as success.
+//! drain racing a partially read header or payload attempts to finish the response
+//! direction. That read and subsequent reads report `SessionError::ReceiveDrained`
+//! with an unknown outcome, even if queuing FIN fails.
 //! Authorization still runs before every executed invocation.
 //!
 //! Event senders finish a prepared frame and its flush, then refuse preparation

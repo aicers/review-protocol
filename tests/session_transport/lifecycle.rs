@@ -501,13 +501,14 @@ async fn split_report_run_admitted_before_drain_completes() {
     let (agent, manager) = agent_with_raw_manager(SessionOptions::legacy_compatible()).await;
     let drainer = agent.clone();
     let limit = FrameLimit::new(1024).unwrap();
-    let (result, ()) = tokio::join!(
+    let ((exchange, result), ()) = tokio::join!(
         async {
             let mut exchange = agent
                 .start_report_run(7, ReportedRunState::Started, None)
                 .await
                 .unwrap();
-            exchange.response().await
+            let result = exchange.response().await;
+            (exchange, result)
         },
         async {
             let (send, recv) = manager.accept_bi().await.unwrap();
@@ -522,6 +523,11 @@ async fn split_report_run_admitted_before_drain_completes() {
     );
     assert!(result.is_ok(), "{result:?}");
     assert!(agent.lifecycle().is_draining());
+    assert_eq!(agent.lifecycle().active_work(), 1);
+    let mut idle = tokio_test::task::spawn(agent.wait_idle());
+    assert!(idle.poll().is_pending());
+    drop(exchange);
+    idle.await;
     assert_eq!(agent.lifecycle().active_work(), 0);
     drainer.close(ApplicationCode::default(), b"done");
 }
@@ -708,7 +714,7 @@ async fn agent_runner_skips_second_buffered_request_after_drain() {
 async fn agent_runner_reports_drain_for_partial_request() {
     let (_, mut agent_incoming, manager, _node) =
         raw_sessions(SessionOptions::legacy_compatible()).await;
-    let (mut send, _recv) = manager.open_bi().await.unwrap();
+    let (mut send, mut recv) = manager.open_bi().await.unwrap();
     // Half of the four-byte frame length: a read that started but has not
     // reached a frame boundary.
     send.write_all(&[0, 0]).await.unwrap();
@@ -717,6 +723,16 @@ async fn agent_runner_reports_drain_for_partial_request() {
     let control = agent_incoming.control();
     let mut next = tokio_test::task::spawn(stream.next());
     assert!(next.poll().is_pending());
+
+    recv.stop(oinq::ApplicationCode::new(1).unwrap()).unwrap();
+    // Let the peer process the response STOP before waking the request read.
+    let mut barrier = manager.open_uni().await.unwrap();
+    barrier.write_all(&[0]).await.unwrap();
+    barrier.finish().unwrap();
+    tokio::time::timeout(Duration::from_secs(5), barrier.stopped())
+        .await
+        .unwrap()
+        .unwrap();
 
     control.drain();
     let Err(error) = next.await else {
@@ -731,6 +747,12 @@ async fn agent_runner_reports_drain_for_partial_request() {
         ),
         "a partial request under drain must report an unknown receive outcome: {error:?}"
     );
+    assert!(matches!(
+        stream.next().await,
+        Err(SessionError::ReceiveDrained {
+            certainty: Some(OutcomeCertainty::Unknown)
+        })
+    ));
     drop(stream);
     assert_eq!(control.lifecycle().active_work(), 0);
     control.close(b"done");
@@ -741,17 +763,25 @@ async fn server_request_stream_reports_unknown_receive_after_partial_request() {
     let (mut incoming, _agent_incoming, _manager, node) =
         raw_sessions(SessionOptions::legacy_compatible()).await;
     let (mut send, _recv) = node.open_bi().await.unwrap();
-    // Half of the four-byte frame length: a read that started but has not
-    // reached a frame boundary.
-    send.write_all(&[0, 0]).await.unwrap();
+    // A complete GetConfig invocation followed by half of the next frame length.
+    send.write_all(&[0, 0, 0, 4, 36, 0, 0, 0, 0, 0])
+        .await
+        .unwrap();
 
     let mut stream = request_stream(&mut incoming).await;
+    match stream.next().await.unwrap().unwrap() {
+        ServerRequest::GetConfig { reply, .. } => {
+            reply.respond(Ok("configuration".into())).await.unwrap();
+        }
+        _ => panic!("unexpected request"),
+    }
     let control = incoming.control();
     let mut next = tokio_test::task::spawn(stream.next());
     assert!(next.poll().is_pending());
+    drop(next);
 
     control.drain();
-    let Err(error) = next.await else {
+    let Err(error) = stream.next().await else {
         panic!("a partial server request under drain must fail");
     };
     assert!(
@@ -763,6 +793,12 @@ async fn server_request_stream_reports_unknown_receive_after_partial_request() {
         ),
         "a partial server request under drain must report an unknown receive outcome: {error:?}"
     );
+    assert!(matches!(
+        stream.next().await,
+        Err(SessionError::ReceiveDrained {
+            certainty: Some(OutcomeCertainty::Unknown)
+        })
+    ));
     drop(stream);
     assert_eq!(control.lifecycle().active_work(), 0);
     control.close(b"done");
