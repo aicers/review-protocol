@@ -19,8 +19,8 @@ client = [
   "semver",
   "thiserror",
   "tokio",
-  "tokio/macros",
   "tokio/io-util",
+  "tokio/macros",
   "tokio/time",
 ]
 server = [
