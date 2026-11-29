@@ -1276,7 +1276,20 @@ impl AgentIncoming {
     /// Returns a classified transport error when the connection closes, or
     /// [`SessionError::Draining`] once acceptance has drained.
     pub async fn accept(&mut self) -> Result<AgentRequestStream, SessionError> {
-        self.accept_next().await?.ok_or(SessionError::Draining)
+        let lifecycle = &self.0.lifecycle;
+        let connection = &self.0.connection;
+        tokio::select! {
+            biased;
+            closed = connection.closed() => Err(agent_close_error(closed, connection)),
+            () = lifecycle.wait_drained() => {
+                if lifecycle.is_closed() {
+                    Err(agent_close_error(oinq::CloseInfo::Local, connection))
+                } else {
+                    Err(SessionError::Draining)
+                }
+            }
+            stream = self.accept_stream() => stream,
+        }
     }
 
     /// Accepts the next command stream or returns `None` on clean exhaustion.
@@ -1290,33 +1303,33 @@ impl AgentIncoming {
     /// Returns a typed transport failure for abnormal connection closure,
     /// preserving a non-zero peer application code.
     pub async fn accept_next(&mut self) -> Result<Option<AgentRequestStream>, SessionError> {
-        let lifecycle = self.0.lifecycle.clone();
+        let connection = &self.0.connection;
         tokio::select! {
             biased;
-            () = lifecycle.wait_drained() => Ok(None),
-            closed = self.0.connection.closed() => exhausted_agent(closed, &self.0.connection),
-            result = self.0.connection.accept_bi() => {
-                let Ok((send, recv)) = result else {
-                    return exhausted_agent(
-                        self.0.connection.closed().await,
-                        &self.0.connection,
-                    );
-                };
-                let activity = match self.0.lifecycle.try_admit() {
-                    Ok(activity) => activity,
-                    Err(SessionError::Draining) => return Ok(None),
-                    Err(error) => return Err(error),
-                };
-                Ok(Some(AgentRequestStream(RequestOwner::new(
-                    send,
-                    recv,
-                    self.0.options.clone(),
-                    &self.0.connection,
-                    lifecycle,
-                    activity,
-                ))))
-            }
+            () = self.0.lifecycle.wait_drained() => Ok(None),
+            closed = connection.closed() => exhausted_agent(closed, connection),
+            stream = self.accept_stream() => match stream {
+                Ok(stream) => Ok(Some(stream)),
+                Err(SessionError::Draining) => Ok(None),
+                Err(_) => exhausted_agent(connection.closed().await, connection),
+            },
         }
+    }
+
+    async fn accept_stream(&self) -> Result<AgentRequestStream, SessionError> {
+        let (send, recv) = self.0.connection.accept_bi().await.map_err(|error| {
+            SessionError::transport(error, OutcomeCertainty::NotSent)
+                .on_connection(&self.0.connection)
+        })?;
+        let activity = self.0.lifecycle.try_admit()?;
+        Ok(AgentRequestStream(RequestOwner::new(
+            send,
+            recv,
+            self.0.options.clone(),
+            &self.0.connection,
+            self.0.lifecycle.clone(),
+            activity,
+        )))
     }
 }
 
@@ -1328,22 +1341,39 @@ fn exhausted_agent(
     match closed {
         oinq::CloseInfo::Local => Ok(None),
         oinq::CloseInfo::Application { code, .. } if code.get() == 0 => Ok(None),
-        oinq::CloseInfo::Application { code, reason } => Err(SessionError::transport(
+        other => Err(agent_close_error(other, connection)),
+    }
+}
+
+#[cfg(feature = "client")]
+fn agent_close_error(closed: oinq::CloseInfo, connection: &oinq::Connection) -> SessionError {
+    match closed {
+        oinq::CloseInfo::Local => SessionError::Transport {
+            certainty: OutcomeCertainty::NotSent,
+            source: super::TransportFailure::Closed {
+                reason: super::CloseReason::Local,
+                source: Box::new(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "connection closed locally",
+                )),
+            },
+        },
+        oinq::CloseInfo::Application { code, reason } => SessionError::transport(
             PeerClosed {
                 code: code.get(),
                 reason,
             },
             OutcomeCertainty::NotSent,
         )
-        .on_connection(connection)),
+        .on_connection(connection),
         oinq::CloseInfo::Transport(error) => {
-            Err(SessionError::transport(error, OutcomeCertainty::NotSent).on_connection(connection))
+            SessionError::transport(error, OutcomeCertainty::NotSent).on_connection(connection)
         }
-        other => Err(SessionError::transport(
+        other => SessionError::transport(
             std::io::Error::other(format!("connection closed: {other:?}")),
             OutcomeCertainty::NotSent,
         )
-        .on_connection(connection)),
+        .on_connection(connection),
     }
 }
 

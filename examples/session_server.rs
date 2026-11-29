@@ -703,23 +703,31 @@ mod agent {
         /// The server usually closes first; draining here still demonstrates the
         /// agent-side symmetric stop and prevents any further local production
         /// before the owned command task is joined.
-        pub(super) async fn join(self) -> Result<(), BoxError> {
+        pub(super) async fn join(mut self) -> Result<(), BoxError> {
             let control = self.handle.control();
             control.drain();
-            let closed = describe(self.handle.closed().await);
-            let answered = self.commands.await?;
-            let active = control.lifecycle().active_work();
-            println!(
-                "[agent {}] {closed}; answered {answered} command(s); {active} exchange(s) active",
-                self.name
-            );
-            if tokio::time::timeout(DRAIN_GRACE, control.wait_idle())
-                .await
-                .is_err()
-            {
-                println!("[agent {}] exchanges outlived the drain grace", self.name);
-            }
+            let joined = match tokio::time::timeout(DRAIN_GRACE, &mut self.commands).await {
+                Ok(result) => result.map(Some),
+                Err(_) => {
+                    println!(
+                        "[agent {}] command task outlived the drain grace; aborting it",
+                        self.name
+                    );
+                    self.commands.abort();
+                    match self.commands.await {
+                        Err(error) if error.is_cancelled() => Ok(None),
+                        result => result.map(Some),
+                    }
+                }
+            };
             control.close(b"agent shutdown");
+            let closed = describe(control.closed().await);
+            if let Some(answered) = joined? {
+                println!(
+                    "[agent {}] {closed}; answered {answered} command(s)",
+                    self.name
+                );
+            }
             Ok(())
         }
     }

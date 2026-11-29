@@ -1,5 +1,7 @@
 //! Owned detection event framing with retained header and frame progress.
 use std::sync::Arc;
+#[cfg(feature = "server")]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use oinq::ApplicationCode;
 #[cfg(feature = "server")]
@@ -17,6 +19,8 @@ use super::ServerRunError;
 #[cfg(feature = "server")]
 use super::SessionLifecycle;
 use super::Shared;
+#[cfg(feature = "server")]
+use super::exchange::TrackedRecv;
 #[cfg(feature = "client")]
 use super::exchange::admit;
 use super::{OutcomeCertainty, SessionActivity, SessionError};
@@ -30,15 +34,12 @@ fn abort_code() -> ApplicationCode {
 #[cfg(feature = "server")]
 pub struct DetectionEventReceiver {
     raw: Option<RecvStream>,
-    reader: Option<FramedReader<RecvStream>>,
+    reader: Option<FramedReader<TrackedRecv>>,
     header: [u8; 2],
     header_pos: usize,
     limit: FrameLimit,
-    /// Whether a frame read has started but not yet produced a complete frame.
-    ///
-    /// A drain stops only between frames: an already started read resumes and
-    /// its callback completes, while a buffered next frame is left unread.
-    in_frame: bool,
+    read_bytes: Arc<AtomicU64>,
+    frame_start: u64,
     /// The session this stream was accepted on. The stream can outlive every
     /// other session owner, so it keeps the session, which repeats a
     /// listener-wide close when it drops last.
@@ -61,7 +62,8 @@ impl DetectionEventReceiver {
             header: [0; 2],
             header_pos: 0,
             limit,
-            in_frame: false,
+            read_bytes: Arc::new(AtomicU64::new(0)),
+            frame_start: 0,
             session,
             _activity: activity,
         }
@@ -86,15 +88,16 @@ impl DetectionEventReceiver {
     /// To suspend and resume reads with the receiver retained, use [`Self::next`].
     ///
     /// A session drain stops this future at the next frame boundary after the
-    /// active frame and callback complete. A frame read that already started
-    /// (including a retained partial read) finishes, but a buffered next frame
-    /// is not read. A stalled read or callback is not interrupted here; the
-    /// application's shutdown deadline must abort and join this future.
+    /// active frame and callback complete. A read that consumed part of a
+    /// frame finishes, including a retained partial read. A read waiting at a
+    /// frame boundary wakes and stops on drain. A stalled partial frame or
+    /// callback remains subject to the application's shutdown deadline.
     ///
     /// # Errors
-    /// Returns classified framing, truncation, transport, or budget failures,
-    /// or [`ServerRunError::DetectionEventHandler`] if a callback returns an I/O
-    /// error.
+    /// Returns classified framing, truncation, transport, or budget failures.
+    /// Drain during a partial stream header returns
+    /// [`SessionError::ReceiveDrained`]. A callback I/O error returns
+    /// [`ServerRunError::DetectionEventHandler`].
     pub async fn run<H>(mut self, mut handler: H) -> Result<(), ServerRunError>
     where
         H: crate::server::DetectionEventStreamHandler + Send,
@@ -102,7 +105,7 @@ impl DetectionEventReceiver {
         loop {
             let next = match self.read_next().await {
                 Ok(next) => next,
-                Err(SessionError::ReceiveDrained { .. }) => return Ok(()),
+                Err(SessionError::ReceiveDrained { certainty: None }) => return Ok(()),
                 Err(error) => return Err(error.into()),
             };
             match next {
@@ -113,7 +116,6 @@ impl DetectionEventReceiver {
                         .await
                         .map_err(ServerRunError::DetectionEventHandler);
                 }
-                Err(SessionError::ReceiveDrained { .. }) => return Ok(()),
                 Err(SessionError::Malformed { source, .. }) => {
                     handler.on_error(&format!("decoding error: {source}")).await
                 }
@@ -137,7 +139,7 @@ impl DetectionEventReceiver {
     /// Returns typed transport, truncation, malformed data,
     /// allocation/payload-limit, or local receive-drain errors.
     ///
-    /// After a session drain, a call at a frame boundary returns
+    /// A session drain wakes a read waiting at a frame boundary, which returns
     /// [`SessionError::ReceiveDrained`] and stops the stream without reporting a
     /// buffered frame. A partially read frame is resumed and returned so the
     /// active invocation can finish; the following call then observes the drain.
@@ -159,32 +161,22 @@ impl DetectionEventReceiver {
     async fn read_next(
         &mut self,
     ) -> Result<Result<Option<crate::types::DetectionEvent>, SessionError>, SessionError> {
-        // A drain stops at the next frame boundary. A frame read that already
-        // started is allowed to finish and dispatch its callback; a read that
-        // has not started is refused. A stalled in-progress read stays subject
-        // to the application's shutdown deadline.
-        if self.session.lifecycle.is_draining() && !self.in_frame {
-            let certainty =
-                (self.header_pos > 0 && self.reader.is_none()).then_some(OutcomeCertainty::Unknown);
-            return Err(SessionError::ReceiveDrained { certainty });
-        }
-        self.read_next_inner().await
-    }
-
-    async fn read_next_inner(
-        &mut self,
-    ) -> Result<Result<Option<crate::types::DetectionEvent>, SessionError>, SessionError> {
-        while self.header_pos < 2 {
+        let lifecycle = &self.session.lifecycle;
+        while self.header_pos < self.header.len() {
             let recv = self.raw.as_mut().ok_or_else(|| {
                 SessionError::frame(oinq::frame::FrameError::Poisoned, OutcomeCertainty::Unknown)
             })?;
-            let count = recv
-                .read(&mut self.header[self.header_pos..])
-                .await
-                .map_err(|e| {
-                    SessionError::transport(e, OutcomeCertainty::Unknown)
+            let count = tokio::select! {
+                biased;
+                () = lifecycle.wait_drained() => {
+                    let certainty = (self.header_pos > 0).then_some(OutcomeCertainty::Unknown);
+                    return Err(SessionError::ReceiveDrained { certainty });
+                }
+                result = recv.read(&mut self.header[self.header_pos..]) => result.map_err(|error| {
+                    SessionError::transport(error, OutcomeCertainty::Unknown)
                         .on_connection(&self.session.connection)
-                })?;
+                })?,
+            };
             if count == 0 {
                 return Err(SessionError::transport(
                     std::io::Error::from(std::io::ErrorKind::UnexpectedEof),
@@ -195,19 +187,30 @@ impl DetectionEventReceiver {
             self.header_pos += count;
         }
         if let Some(recv) = self.raw.take() {
-            self.reader = Some(FramedReader::new(recv, self.limit.wire()));
-        }
-        // The reserved two-byte stream header is not a frame. A drain that
-        // lands while it is being read still stops before the first frame.
-        if self.session.lifecycle.is_draining() && !self.in_frame {
-            return Err(SessionError::ReceiveDrained { certainty: None });
+            self.reader = Some(FramedReader::new(
+                TrackedRecv::new(recv, self.read_bytes.clone()),
+                self.limit.wire(),
+            ));
         }
         let reader = self.reader.as_mut().ok_or_else(|| {
             SessionError::frame(oinq::frame::FrameError::Poisoned, OutcomeCertainty::Unknown)
         })?;
-        self.in_frame = true;
-        let read = reader.read().await;
-        self.in_frame = false;
+        let read = {
+            let read = reader.read();
+            tokio::pin!(read);
+            tokio::select! {
+                biased;
+                () = lifecycle.wait_drained() => {
+                    // Only bytes consumed by the framer make this frame active.
+                    if self.read_bytes.load(Ordering::Relaxed) == self.frame_start {
+                        return Err(SessionError::ReceiveDrained { certainty: None });
+                    }
+                    read.await
+                }
+                result = &mut read => result,
+            }
+        };
+        self.frame_start = self.read_bytes.load(Ordering::Relaxed);
         let Some(frame) = read.map_err(|e| {
             SessionError::frame(e, OutcomeCertainty::Unknown)
                 .on_connection(&self.session.connection)
@@ -231,7 +234,7 @@ impl DetectionEventReceiver {
             let _ = recv.stop(abort_code());
         }
         if let Some(reader) = self.reader.take() {
-            let _ = reader.into_inner().stop(abort_code());
+            let _ = reader.into_inner().into_inner().stop(abort_code());
         }
     }
 }

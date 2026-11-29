@@ -142,6 +142,16 @@ async fn agent_accept_returns_none_after_local_close() {
     control.close(b"done");
     assert!(accept.await.unwrap().is_none());
     assert!(control.lifecycle().is_closed());
+    assert!(matches!(
+        agent_incoming.accept().await,
+        Err(SessionError::Transport {
+            source: TransportFailure::Closed {
+                reason: CloseReason::Local,
+                ..
+            },
+            ..
+        })
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1051,4 +1061,104 @@ async fn package_overrun_under_drain_still_rejects_and_completes() {
     stream.finish().unwrap();
     assert_eq!(control.lifecycle().active_work(), 0);
     control.close(b"done");
+}
+
+#[tokio::test]
+async fn agent_accept_preserves_peer_close_zero_classification() {
+    let (manager, (_agent, mut incoming)) =
+        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &claims()).await;
+    let mut accept = tokio_test::task::spawn(incoming.accept());
+    assert!(accept.poll().is_pending());
+    manager.close(oinq::ApplicationCode::new(0).unwrap(), b"done");
+    let Err(error) = accept.await else {
+        panic!("expected a closed connection error");
+    };
+    assert!(
+        matches!(
+            error,
+            SessionError::Transport {
+                source: TransportFailure::Closed {
+                    reason: CloseReason::Application { code, .. },
+                    ..
+                },
+                ..
+            } if code.get() == 0
+        ),
+        "expected classified close, got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn event_receiver_at_idle_boundary_stops_on_drain() {
+    let (server, node) = raw_agent_setup(
+        SessionOptions::legacy_compatible(),
+        "0.49.0",
+        TransportOptions::default(),
+    )
+    .await;
+    let (_, mut incoming) = server.unwrap();
+    let mut send = node.open_uni().await.unwrap();
+    send.write_all(&[0, 0]).await.unwrap();
+    let mut stream = event_stream(&mut incoming).await;
+    let mut next = tokio_test::task::spawn(stream.next());
+    assert!(next.poll().is_pending());
+    incoming.control().drain();
+    assert!(next.is_woken(), "drain must wake an idle event read");
+    let event = detection_event(1.0);
+    let payload = bincode::serde::encode_to_vec(&event, bincode::config::standard()).unwrap();
+    send.write_all(&u32::try_from(payload.len()).unwrap().to_be_bytes())
+        .await
+        .unwrap();
+    send.write_all(&payload).await.unwrap();
+    send.finish().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), next)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            result,
+            Err(SessionError::ReceiveDrained { certainty: None })
+        ),
+        "the first event was sent after drain, got {result:?}"
+    );
+}
+
+#[tokio::test]
+async fn event_runner_reports_drain_after_partial_header() {
+    use review_protocol::{
+        server::DetectionEventStreamHandler, session::ServerRunError, types::DetectionEvent,
+    };
+
+    struct NoEvents;
+    #[async_trait::async_trait]
+    impl DetectionEventStreamHandler for NoEvents {
+        async fn handle_detection_event(&mut self, _: DetectionEvent) -> io::Result<()> {
+            panic!("no event was sent");
+        }
+    }
+
+    let (server, node) = raw_agent_setup(
+        SessionOptions::legacy_compatible(),
+        "0.49.0",
+        TransportOptions::default(),
+    )
+    .await;
+    let (_, mut incoming) = server.unwrap();
+    let mut send = node.open_uni().await.unwrap();
+    send.write_all(&[0]).await.unwrap();
+    let mut stream = event_stream(&mut incoming).await;
+    let mut next = tokio_test::task::spawn(stream.next());
+    assert!(next.poll().is_pending());
+    drop(next);
+    incoming.control().drain();
+    let result = stream.run(NoEvents).await;
+    assert!(
+        matches!(
+            result,
+            Err(ServerRunError::Session(SessionError::ReceiveDrained {
+                certainty: Some(OutcomeCertainty::Unknown)
+            }))
+        ),
+        "draining an incomplete header should fail, got {result:?}"
+    );
 }

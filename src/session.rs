@@ -136,9 +136,10 @@
 //! Authorization still runs before every executed invocation.
 //!
 //! Event senders finish a prepared frame and its flush, then refuse preparation
-//! of another frame with `SessionError::Draining`. Event receivers keep draining
-//! transport frames and callbacks that were already submitted; a stalled read or
-//! callback remains subject to the application's shutdown deadline. Applications
+//! of another frame with `SessionError::Draining`. Event receivers wake at a
+//! frame boundary and finish any partially read frame and its callback. A stalled
+//! partial frame or callback remains subject to the application's shutdown
+//! deadline. Applications
 //! supervise, cancel, and join tasks; these objects do not spawn background
 //! runners or join application tasks. Queued FIN or transport acknowledgment does
 //! not prove application processing, a successful remote mutation, or an

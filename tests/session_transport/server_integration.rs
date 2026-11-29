@@ -258,10 +258,11 @@ async fn integrated_server_path_reproduces_fixtures_and_shuts_down_cleanly() {
     assert!(!request_runner.is_finished());
     assert!(!event_runner.is_finished());
 
-    // The agent finishes the streams it opened; both runners return only at
-    // the peer's clean EOF.
+    // Let the event runner observe clean EOF before drain can stop its read.
     requests.finish().unwrap();
     events.finish().unwrap();
+    let events_outcome = timeout(TEST_TIMEOUT, event_runner).await.unwrap();
+    assert!(matches!(events_outcome, Ok(Ok(()))), "{events_outcome:?}");
 
     listener.shutdown();
     assert!(
@@ -292,9 +293,7 @@ async fn integrated_server_path_reproduces_fixtures_and_shuts_down_cleanly() {
         matches!(requests_outcome, Ok(Ok(ServerRequestOutcome::Finished))),
         "{requests_label}"
     );
-    let events_outcome = timeout(TEST_TIMEOUT, event_runner).await.unwrap();
-    assert!(matches!(events_outcome, Ok(Ok(()))), "{events_outcome:?}");
-    // The request runner finished its response direction at the clean EOF.
+    // The request runner finished its response direction.
     let mut rest = Vec::new();
     timeout(TEST_TIMEOUT, responses.read_to_end(&mut rest))
         .await
