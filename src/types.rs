@@ -28,13 +28,13 @@ pub use self::dai::{
     DaiStoreAck,
 };
 pub use self::detection::{
-    CryptocurrencyMiningPoolDetail, Detail, DetectionEvent, DetectionEventError, DetectionModel,
-    EndpointRole, ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, LabelDbMatchDetail,
-    LdapBruteForceDetail, MAX_RELATED_IPS, MultiHostPortScanDetail, PortScanDetail, PrimarySubject,
-    RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail, SignatureMatchDetail,
-    SignatureSource, SlotDeviation, Target, ThreatRole, TimeWindow,
-    UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail,
-    WindowOutlierViolation,
+    ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, Detail, DetectionEvent,
+    DetectionEventError, DetectionModel, EndpointRole, ExternalDdosDetail, FarOutlierDetail,
+    FtpBruteForceDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_RELATED_IPS,
+    MultiHostPortScanDetail, PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp,
+    RepeatedHttpSessionsDetail, RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource,
+    SlotDeviation, Target, ThreatRole, TimeWindow, UnusualDestinationPatternDetail,
+    WatchlistMatchDetail, WindowOutlierDetail, WindowOutlierViolation,
 };
 
 /// A request to delete data belonging to a customer from a service.
@@ -966,6 +966,9 @@ pub enum RawEventKind {
     WindowsEventLog = 80,
     Journald = 81,
     Auditd = 82,
+
+    // Network kinds appended after the existing variants.
+    Arp = 70,
 }
 
 impl RawEventKind {
@@ -1051,6 +1054,7 @@ pub enum RawEventBody {
     WindowsEventLog(raw_event::WindowsEventLog),
     Journald(raw_event::Journald),
     Auditd(raw_event::Auditd),
+    Arp(raw_event::Arp),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, Eq, PartialEq, Serialize_repr)]
@@ -5764,7 +5768,7 @@ mod host_kind_tests {
         let kinds = (0..=u32::from(u16::MAX))
             .filter_map(|n| RawEventKind::try_from(n).ok())
             .collect::<Vec<_>>();
-        assert_eq!(kinds.len(), 44);
+        assert_eq!(kinds.len(), 45);
         assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 22);
         for kind in kinds {
             assert_eq!(

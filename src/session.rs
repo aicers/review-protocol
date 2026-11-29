@@ -341,8 +341,11 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.54.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.54.0` adds endpoint source lookup and training/round record-filter
+//! The protocol is `0.55.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.55.0` appends the ARP raw event body and the `ArpDhcpMismatch`
+//! and `RogueDhcpServer` detection contracts without changing request codes or
+//! existing payload bytes. Earlier peers cannot decode the new variants.
+//! `0.54.0` adds endpoint source lookup and training/round record-filter
 //! reports, server requests 53 through 55, and their scope, request, source and
 //! count/report types. Existing payloads keep their bytes.
 //! `0.53.0` changed the detection event payload again: the `Http`

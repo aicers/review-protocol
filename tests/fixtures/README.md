@@ -255,3 +255,11 @@ reports as server requests 53 through 55. Their request bodies and shared
 types have fixed wire snapshots in `src/types/endpoint_tests.rs`, and their
 transport tests cover routing and authorization. The existing binary
 fixtures remain unchanged.
+
+Protocol 0.55.0 appends ARP raw records and the `ArpDhcpMismatch` and
+`RogueDhcpServer` detection details without changing existing layouts or
+request codes. Unit tests pin the new field order and variant indices,
+including ARP's layout against giganto-client tag 0.33.0. The shared
+`test::detection_events()` batch includes both new details as host-subject
+events, exercising them through the legacy API and owned session runner.
+The existing binary fixtures remain unchanged.

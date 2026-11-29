@@ -17,6 +17,7 @@
 //!   follow tag `0.31.0`.
 //! - [`Http`] follows tag `0.32.0`, which appends six request header fields
 //!   after `state`.
+//! - [`Arp`] follows tag `0.33.0`.
 //! - [`Kerberos`] and [`Dhcp`] follow tag `0.29.2` by deliberate exception:
 //!   the fields giganto-client `0.30.0` appended to them are not copied.
 //! - Every other copy follows tag `0.29.2`.
@@ -36,6 +37,36 @@ use uuid::Uuid;
 
 /// What a hand-written `Debug` prints in place of a credential field.
 const REDACTED: &str = "<redacted>";
+
+/// The `Arp` raw event body, copying giganto-client's `ingest::network::Arp`.
+///
+/// Producers supply IPv4 protocol addresses, retained here as [`IpAddr`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arp {
+    /// The frame receipt time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The operation: 1 for request, 2 for reply; other values are preserved.
+    pub op: u16,
+    /// The sender hardware address.
+    pub sender_mac: [u8; 6],
+    /// The sender protocol address.
+    pub sender_ip: IpAddr,
+    /// The target hardware address.
+    pub target_mac: [u8; 6],
+    /// The target protocol address.
+    pub target_ip: IpAddr,
+    /// The outermost 802.1Q VLAN ID; absent for an untagged frame.
+    pub vlan: Option<u16>,
+    /// The enclosing Ethernet source MAC, inner MAC for DCE; absent without
+    /// an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The enclosing Ethernet destination MAC, inner MAC for DCE; absent
+    /// without an Ethernet header.
+    pub eth_dst_mac: Option<[u8; 6]>,
+    /// The producer-supplied flag that sender and target IPs are equal,
+    /// stored as supplied.
+    pub gratuitous: bool,
+}
 
 /// The `Conn` raw event body, copying giganto-client's `ingest::network::Conn`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1684,7 +1715,7 @@ pub(super) mod tests {
     const AUDITD_BYTES: &[u8] = b"curl\0-u\0user:auditd-bytes-secret";
 
     /// The kinds and numbers the schema commits to.
-    const TABLE: [(RawEventKind, u32); 44] = [
+    const TABLE: [(RawEventKind, u32); 45] = [
         (RawEventKind::Conn, 0),
         (RawEventKind::Dns, 1),
         (RawEventKind::Http, 3),
@@ -1726,14 +1757,15 @@ pub(super) mod tests {
         (RawEventKind::FileDeleteDetected, 56),
         (RawEventKind::Netflow5, 60),
         (RawEventKind::Netflow9, 61),
+        (RawEventKind::Arp, 70),
         (RawEventKind::WindowsEventLog, 80),
         (RawEventKind::Journald, 81),
         (RawEventKind::Auditd, 82),
     ];
 
-    /// The kinds giganto-client 0.31.0 added that this crate copies, in
+    /// The kinds appended since the original body enum, in
     /// `RawEventBody` declaration order, with their numbers.
-    pub(super) const NEW_KINDS: [(RawEventKind, u8); 8] = [
+    pub(super) const NEW_KINDS: [(RawEventKind, u8); 9] = [
         (RawEventKind::DriverLoad, 36),
         (RawEventKind::CreateRemoteThread, 38),
         (RawEventKind::RawAccessRead, 39),
@@ -1742,6 +1774,7 @@ pub(super) mod tests {
         (RawEventKind::WindowsEventLog, 80),
         (RawEventKind::Journald, 81),
         (RawEventKind::Auditd, 82),
+        (RawEventKind::Arp, 70),
     ];
 
     /// Returns every `RawEventKind`, found by scanning the numbers the enum
@@ -1829,7 +1862,7 @@ pub(super) mod tests {
     #[test]
     fn kinds_exist_in_giganto_client_with_same_number_and_name() {
         let kinds = scanned_kinds();
-        assert_eq!(kinds.len(), 44);
+        assert_eq!(kinds.len(), 45);
         for kind in kinds {
             let number = u32::from(kind);
             let giganto = giganto_client::RawEventKind::try_from(number)
@@ -1942,9 +1975,48 @@ pub(super) mod tests {
             | RawEventBody::Netflow9(_)
             | RawEventBody::WindowsEventLog(_)
             | RawEventBody::Journald(_)
-            | RawEventBody::Auditd(_) => {}
+            | RawEventBody::Auditd(_)
+            | RawEventBody::Arp(_) => {}
         }
         body
+    }
+
+    pub(in crate::types) fn arp() -> Arp {
+        Arp {
+            start_time: -1_773_586_804_120_000_000,
+            op: 2,
+            sender_mac: [0, 1, 2, 128, 254, 255],
+            sender_ip: "192.0.2.9".parse().expect("test IP"),
+            target_mac: [255, 254, 128, 2, 1, 0],
+            target_ip: "192.0.2.10".parse().expect("test IP"),
+            vlan: Some(0),
+            eth_src_mac: Some([6, 5, 4, 3, 2, 1]),
+            eth_dst_mac: Some([1, 2, 3, 4, 5, 6]),
+            gratuitous: true,
+        }
+    }
+
+    pub(in crate::types) fn arp_variants() -> Vec<Arp> {
+        let mut variants = Vec::new();
+        for op in [1, 2, u16::MAX] {
+            for vlan in [None, Some(0), Some(4094)] {
+                for eth_src_mac in [None, arp().eth_src_mac] {
+                    for eth_dst_mac in [None, arp().eth_dst_mac] {
+                        for gratuitous in [false, true] {
+                            variants.push(Arp {
+                                op,
+                                vlan,
+                                eth_src_mac,
+                                eth_dst_mac,
+                                gratuitous,
+                                ..arp()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        variants
     }
 
     /// Returns [`bodies`] followed by every body that [`without_endpoint`]
@@ -2820,6 +2892,7 @@ pub(super) mod tests {
                 ]),
                 endpoint: endpoint_header(22),
             }),
+            RawEventBody::Arp(arp()),
         ]
     }
 
@@ -2994,9 +3067,9 @@ pub(super) mod tests {
     }
 }
 
-/// Maps giganto-client 0.32.0's host header, Sysmon, log and network `Http`
-/// structs to their copies here; the first three are unchanged from 0.31.0,
-/// which the copies follow. Every conversion destructures without `..` and every
+/// Maps giganto-client 0.33.0's host header, Sysmon, log, `Http` and `Arp`
+/// structs to their copies here; the first three still follow 0.31.0 and
+/// `Http` follows 0.32.0. Every conversion destructures without `..` and every
 /// enum match has no wildcard, so a field or variant giganto-client adds or
 /// renames fails to compile here. Kerberos and Dhcp are not mapped: their
 /// copies deliberately stay at giganto-client 0.29.2.
@@ -3012,6 +3085,42 @@ mod giganto_field_mapping {
     use super::super::RawEventBody;
     use super::tests::{bodies, bodies_with_and_without_endpoint, endpoint_header};
     use super::*;
+
+    // Takes its value to fit `assert_maps`'s `fn(G) -> T`; every field is `Copy`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn arp(value: g_network::Arp) -> Arp {
+        let g_network::Arp {
+            start_time,
+            op,
+            sender_mac,
+            sender_ip,
+            target_mac,
+            target_ip,
+            vlan,
+            eth_src_mac,
+            eth_dst_mac,
+            gratuitous,
+        } = value;
+        Arp {
+            start_time,
+            op,
+            sender_mac,
+            sender_ip,
+            target_mac,
+            target_ip,
+            vlan,
+            eth_src_mac,
+            eth_dst_mac,
+            gratuitous,
+        }
+    }
+
+    #[test]
+    fn arp_body_maps_every_field_from_tag_0_33_0() {
+        for copy in super::tests::arp_variants() {
+            assert_maps(&copy, arp);
+        }
+    }
 
     fn header(value: g_endpoint::EndpointHeader) -> EndpointHeader {
         let g_endpoint::EndpointHeader {
@@ -3484,7 +3593,8 @@ mod giganto_field_mapping {
                 | RawEventBody::MalformedDns(_)
                 | RawEventBody::Icmp(_)
                 | RawEventBody::Netflow5(_)
-                | RawEventBody::Netflow9(_) => continue,
+                | RawEventBody::Netflow9(_)
+                | RawEventBody::Arp(_) => continue,
             }
             mapped += 1;
         }
@@ -3602,7 +3712,7 @@ mod bincode_tests {
     #[test]
     fn kind_serializes_as_number_in_bincode() {
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 44);
+        assert_eq!(kinds.len(), 45);
         for (kind, number) in NEW_KINDS {
             assert_eq!(encode(&kind), [number], "{kind:?}");
             assert_eq!(decode::<RawEventKind>(&[number]), kind);
@@ -3675,6 +3785,36 @@ mod bincode_tests {
             RawEventBody::WindowsEventLog(_) => RawEventKind::WindowsEventLog,
             RawEventBody::Journald(_) => RawEventKind::Journald,
             RawEventBody::Auditd(_) => RawEventKind::Auditd,
+            RawEventBody::Arp(_) => RawEventKind::Arp,
+        }
+    }
+
+    #[test]
+    fn arp_wire_layout_and_optional_fields() {
+        assert_eq!(encode(&RawEventKind::Arp), [70]);
+        for arp in super::tests::arp_variants() {
+            let expected = encode(&(
+                arp.start_time,
+                arp.op,
+                arp.sender_mac,
+                arp.sender_ip,
+                arp.target_mac,
+                arp.target_ip,
+                arp.vlan,
+                arp.eth_src_mac,
+                arp.eth_dst_mac,
+                arp.gratuitous,
+            ));
+            assert_eq!(encode(&arp), expected);
+            let upstream: giganto_client::ingest::network::Arp =
+                serde_json::from_str(&serde_json::to_string(&arp).expect("serializes"))
+                    .expect("upstream reads ARP");
+            assert_eq!(encode(&upstream), expected, "tag 0.33.0 field order");
+            let body = RawEventBody::Arp(arp);
+            let mut bytes = vec![44];
+            bytes.extend(expected);
+            assert_eq!(encode(&body), bytes);
+            assert_eq!(decode::<RawEventBody>(&bytes), body);
         }
     }
 
