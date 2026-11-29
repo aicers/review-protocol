@@ -462,20 +462,21 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// The first [`RELEASED_DETECTION_EVENTS`] events have shapes released before
 /// protocol `0.52.0`; the event after them, about an endpoint, was appended
 /// with the `Endpoint` primary subject, and the three after that, one per
-/// signature model, with protocol `0.53.0`.
+/// signature model, with protocol `0.53.0`. The final two host-subject events
+/// carry the ARP/DHCP security details added with protocol `0.55.0`.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     use std::net::Ipv4Addr;
 
     use crate::types::{
-        CryptocurrencyMiningPoolDetail, Detail, DetectionEvent, DetectionModel, EndpointRole,
-        EventCategory, ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail,
-        LabelDbMatchDetail, LdapBruteForceDetail, MultiHostPortScanDetail, PortScanDetail,
-        PrimarySubject, RawEventBody, RawEventKind, RdpBruteForceDetail, RelatedIp,
-        RepeatedHttpSessionsDetail, SignatureMatchDetail, SignatureSource, SlotDeviation, Target,
-        ThreatRole, TimeWindow, UnusualDestinationPatternDetail, WatchlistMatchDetail,
-        WindowOutlierDetail, raw_event,
+        ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, Detail,
+        DetectionEvent, DetectionModel, EndpointRole, EventCategory, ExternalDdosDetail,
+        FarOutlierDetail, FtpBruteForceDetail, LabelDbMatchDetail, LdapBruteForceDetail,
+        MultiHostPortScanDetail, PortScanDetail, PrimarySubject, RawEventBody, RawEventKind,
+        RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail, RogueDhcpServerDetail,
+        SignatureMatchDetail, SignatureSource, SlotDeviation, Target, ThreatRole, TimeWindow,
+        UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail, raw_event,
     };
 
     const ENDPOINT_ID: &str = "3c9e5b2a-7d41-4f86-b0a3-e5d2c8f17a64";
@@ -1012,6 +1013,84 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 event_id: Some(4104),
             }),
         ),
+        DetectionEvent {
+            raw_event_kind: RawEventKind::Arp,
+            ..subject(
+                27,
+                Some("sensor-1"),
+                DetectionModel::ArpDhcpMismatch,
+                Some(EventCategory::CredentialAccess),
+                host(9, ThreatRole::Actor),
+                related(64),
+                window(0, 27),
+                1.0,
+                Detail::ArpDhcpMismatch(ArpDhcpMismatchDetail {
+                    lease_conflict: true,
+                    role_ip_conflict: true,
+                    claimed_ip: "192.0.2.9".parse().unwrap(),
+                    claiming_mac: [0, 1, 2, 128, 254, 255],
+                    expected_macs: vec![[6, 5, 4, 3, 2, 1]],
+                    lease: Some(ArpDhcpLease {
+                        yiaddr: "192.0.2.9".parse().unwrap(),
+                        chaddr: vec![6, 5, 4, 3, 2, 1, 0],
+                        xid: u32::MAX,
+                        acked_at: i64::try_from(BASE - 1).unwrap(),
+                        lease_time: 3600,
+                        verified: true,
+                    }),
+                    eth_src_mac_differs: Some(true),
+                    representative: raw_event::Arp {
+                        start_time: i64::try_from(BASE).unwrap(),
+                        op: 2,
+                        sender_mac: [0, 1, 2, 128, 254, 255],
+                        sender_ip: "192.0.2.9".parse().unwrap(),
+                        target_mac: [255; 6],
+                        target_ip: "192.0.2.9".parse().unwrap(),
+                        vlan: Some(0),
+                        eth_src_mac: Some([6, 5, 4, 3, 2, 1]),
+                        eth_dst_mac: None,
+                        gratuitous: true,
+                    },
+                    representative_time: i64::try_from(BASE).unwrap(),
+                    arp_count: u64::MAX,
+                    reply_count: u64::MAX - 1,
+                    technique_id: "T1557.002".to_string(),
+                    truncated_related_ips: 2,
+                    closed_early: true,
+                }),
+            )
+        },
+        DetectionEvent {
+            raw_event_kind: RawEventKind::Dhcp,
+            ..subject(
+                28,
+                Some("sensor-1"),
+                DetectionModel::RogueDhcpServer,
+                Some(EventCategory::CredentialAccess),
+                host(1, ThreatRole::Actor),
+                related(64),
+                window(0, 28),
+                0.75,
+                Detail::RogueDhcpServer(RogueDhcpServerDetail {
+                    server_ip: "192.0.2.1".parse().unwrap(),
+                    src_mac: None,
+                    server_id: "198.51.100.2".parse().unwrap(),
+                    giaddr: "192.0.2.1".parse().unwrap(),
+                    xid: u32::MAX - 1,
+                    relayed: true,
+                    unknown_server_ip: true,
+                    mac_mismatch: false,
+                    server_id_mismatch: true,
+                    judged_without_mac: true,
+                    client_chaddrs: (0..64).map(|n| vec![n, 255, 128, 0, 3, 2, 1]).collect(),
+                    truncated_client_chaddrs: 3,
+                    response_count: u64::MAX,
+                    technique_id: "T1557.003".to_string(),
+                    truncated_related_ips: 4,
+                    closed_early: false,
+                }),
+            )
+        },
     ]
 }
 

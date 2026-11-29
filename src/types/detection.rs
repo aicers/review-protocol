@@ -30,6 +30,9 @@ const REDACTED: &str = "<redacted>";
 /// The numbers are permanent once released. A later model is appended at the
 /// end with the next unused number, and a released number is never renumbered
 /// or reused for another model, even after its model is removed.
+/// Numbers 24–26 are reserved for the later models `ThreatFeedMatch`,
+/// `AgenticAttackSignature` and `AgenticAttackIndicator`, respectively, and
+/// are never assigned to another model.
 #[derive(
     Clone,
     Copy,
@@ -156,6 +159,10 @@ pub enum DetectionModel {
     ///   rule has none.
     /// - `score` is the matched rule's severity on a 0 to 1 scale.
     SigmaSignature = 23,
+    /// An ARP claim conflicting with a DHCP lease or a role IP's MAC baseline.
+    ArpDhcpMismatch = 27,
+    /// An unauthorized DHCP server OFFER or ACK response.
+    RogueDhcpServer = 28,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -346,6 +353,8 @@ pub enum Detail {
     EtSignature(SignatureMatchDetail),
     EtPolicySignature(SignatureMatchDetail),
     SigmaSignature(SignatureMatchDetail),
+    ArpDhcpMismatch(ArpDhcpMismatchDetail),
+    RogueDhcpServer(RogueDhcpServerDetail),
 }
 
 impl Detail {
@@ -377,6 +386,8 @@ impl Detail {
             Self::EtSignature(_) => DetectionModel::EtSignature,
             Self::EtPolicySignature(_) => DetectionModel::EtPolicySignature,
             Self::SigmaSignature(_) => DetectionModel::SigmaSignature,
+            Self::ArpDhcpMismatch(_) => DetectionModel::ArpDhcpMismatch,
+            Self::RogueDhcpServer(_) => DetectionModel::RogueDhcpServer,
         }
     }
 
@@ -412,9 +423,116 @@ impl Detail {
             | Self::FarOutlier(_)
             | Self::EtSignature(_)
             | Self::EtPolicySignature(_)
-            | Self::SigmaSignature(_) => None,
+            | Self::SigmaSignature(_)
+            | Self::ArpDhcpMismatch(_)
+            | Self::RogueDhcpServer(_) => None,
         }
     }
+}
+
+/// The detail of a [`DetectionModel::ArpDhcpMismatch`] detection.
+///
+/// Collection limits, technique IDs and flags are producer contracts, not
+/// additional validation rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArpDhcpMismatchDetail {
+    /// Whether a grouped ARP claims a lease IP with a different MAC (condition 1).
+    pub lease_conflict: bool,
+    /// Whether a grouped ARP claims a role IP with a MAC outside its baseline
+    /// (condition 2).
+    pub role_ip_conflict: bool,
+    /// The ARP sender IP in the group key.
+    pub claimed_ip: IpAddr,
+    /// The ARP sender MAC in the group key.
+    pub claiming_mac: [u8; 6],
+    /// Expected lease MAC and learned or configured role-IP MACs, at most 16.
+    pub expected_macs: Vec<[u8; 6]>,
+    /// The lease matched by condition 1, if any.
+    pub lease: Option<ArpDhcpLease>,
+    /// Whether the representative ARP's Ethernet source differs from its
+    /// sender MAC; absent when the Ethernet source is absent.
+    pub eth_src_mac_differs: Option<bool>,
+    /// The first ARP admitted to the group.
+    pub representative: super::raw_event::Arp,
+    /// The representative ARP timestamp in nanoseconds.
+    pub representative_time: i64,
+    /// The number of grouped conflicting ARPs, including requests.
+    pub arp_count: u64,
+    /// Grouped conflicting ARPs with `op == 2` or `gratuitous == true`,
+    /// each counted once.
+    pub reply_count: u64,
+    /// The MITRE ATT&CK technique ID, `"T1557.002"`.
+    pub technique_id: String,
+    /// Related IPs omitted beyond [`MAX_RELATED_IPS`] (64).
+    pub truncated_related_ips: u64,
+    /// Whether the open-group limit forced the group to close early.
+    pub closed_early: bool,
+}
+
+/// A DHCP lease matched by an ARP claim conflict.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArpDhcpLease {
+    /// The leased client IP address.
+    pub yiaddr: IpAddr,
+    /// The client's variable-length hardware address.
+    pub chaddr: Vec<u8>,
+    /// The DHCP transaction ID.
+    pub xid: u32,
+    /// The ACK timestamp in nanoseconds.
+    pub acked_at: i64,
+    /// The lease time in seconds, or 0 when the DHCP option was absent.
+    pub lease_time: u32,
+    /// Whether the ACK was judged to come from a known server.
+    pub verified: bool,
+}
+
+/// The detail of a [`DetectionModel::RogueDhcpServer`] detection.
+///
+/// The representative is the last conflicting response in the group window.
+/// Conflict flags summarize the whole group; representative fields describe
+/// that single response. Collection limits, technique IDs and flags are
+/// producer contracts, not additional validation rules.
+// Independent producer flags summarize different conflicts across a group.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RogueDhcpServerDetail {
+    /// The representative's server-side port-67 IP: `resp_addr` for 67→68
+    /// traffic and `orig_addr` for 67→67 relay traffic.
+    pub server_ip: IpAddr,
+    /// The representative response's source MAC.
+    pub src_mac: Option<[u8; 6]>,
+    /// The representative response's DHCP option 54.
+    pub server_id: IpAddr,
+    /// The representative response's relay address.
+    pub giaddr: IpAddr,
+    /// The representative response's transaction ID.
+    pub xid: u32,
+    /// Whether the representative response has nonzero `giaddr`.
+    pub relayed: bool,
+    /// Whether a grouped response has an unknown server-side IP (the relay
+    /// IP on a relayed segment).
+    pub unknown_server_ip: bool,
+    /// Whether a grouped response has a known server-side IP but a mismatching MAC.
+    pub mac_mismatch: bool,
+    /// Whether a grouped response has an unknown server ID behind its relay,
+    /// or an unknown (server-side IP, server ID) pair when judged without MAC.
+    pub server_id_mismatch: bool,
+    /// Whether a grouped response was judged without MAC comparison because
+    /// `src_mac` was absent.
+    pub judged_without_mac: bool,
+    /// Distinct conflicting client hardware addresses in first-seen order,
+    /// at most 64.
+    pub client_chaddrs: Vec<Vec<u8>>,
+    /// Distinct client hardware addresses omitted beyond the limit of 64.
+    pub truncated_client_chaddrs: u64,
+    /// The number of grouped conflicting OFFER/ACK responses.
+    pub response_count: u64,
+    /// The MITRE ATT&CK technique ID, `"T1557.003"`.
+    pub technique_id: String,
+    /// Related IPs omitted beyond [`MAX_RELATED_IPS`] (64).
+    pub truncated_related_ips: u64,
+    /// Whether the open-group limit forced the group to close early.
+    pub closed_early: bool,
 }
 
 /// The detail of a [`DetectionModel::WatchlistMatch`] detection.
@@ -997,6 +1115,7 @@ fn raw_event_body_kind(body: &RawEventBody) -> RawEventKind {
         RawEventBody::WindowsEventLog(_) => RawEventKind::WindowsEventLog,
         RawEventBody::Journald(_) => RawEventKind::Journald,
         RawEventBody::Auditd(_) => RawEventKind::Auditd,
+        RawEventBody::Arp(_) => RawEventKind::Arp,
     }
 }
 
@@ -1026,7 +1145,8 @@ fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
         | RawEventBody::MalformedDns(_)
         | RawEventBody::Icmp(_)
         | RawEventBody::Netflow5(_)
-        | RawEventBody::Netflow9(_) => None,
+        | RawEventBody::Netflow9(_)
+        | RawEventBody::Arp(_) => None,
         RawEventBody::ProcessCreate(body) => body.endpoint.as_ref(),
         RawEventBody::FileCreateTime(body) => body.endpoint.as_ref(),
         RawEventBody::NetworkConnect(body) => body.endpoint.as_ref(),
@@ -1267,7 +1387,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 24] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 26] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -1292,6 +1412,8 @@ mod tests {
         (DetectionModel::EtSignature, 21),
         (DetectionModel::EtPolicySignature, 22),
         (DetectionModel::SigmaSignature, 23),
+        (DetectionModel::ArpDhcpMismatch, 27),
+        (DetectionModel::RogueDhcpServer, 28),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -1465,6 +1587,53 @@ mod tests {
         variants
     }
 
+    pub(super) fn arp_dhcp_mismatch() -> ArpDhcpMismatchDetail {
+        ArpDhcpMismatchDetail {
+            lease_conflict: true,
+            role_ip_conflict: true,
+            claimed_ip: "192.0.2.9".parse().expect("test IP"),
+            claiming_mac: [0, 1, 2, 128, 254, 255],
+            expected_macs: (0..16).map(|n| [n, 255, 128, 0, 2, 1]).collect(),
+            lease: Some(ArpDhcpLease {
+                yiaddr: "192.0.2.9".parse().expect("test IP"),
+                chaddr: vec![255, 128, 0, 1, 2, 3, 4, 5],
+                xid: u32::MAX,
+                acked_at: -1_773_586_804_120_000_001,
+                lease_time: u32::MAX,
+                verified: true,
+            }),
+            eth_src_mac_differs: Some(true),
+            representative: raw_event::tests::arp(),
+            representative_time: -1_773_586_804_120_000_000,
+            arp_count: u64::MAX,
+            reply_count: u64::MAX - 1,
+            technique_id: "T1557.002".to_string(),
+            truncated_related_ips: u64::MAX,
+            closed_early: true,
+        }
+    }
+
+    pub(super) fn rogue_dhcp_server() -> RogueDhcpServerDetail {
+        RogueDhcpServerDetail {
+            server_ip: "192.0.2.1".parse().expect("test IP"),
+            src_mac: Some([255, 128, 3, 2, 1, 0]),
+            server_id: "198.51.100.2".parse().expect("test IP"),
+            giaddr: "192.0.2.1".parse().expect("test IP"),
+            xid: u32::MAX - 1,
+            relayed: true,
+            unknown_server_ip: true,
+            mac_mismatch: true,
+            server_id_mismatch: true,
+            judged_without_mac: true,
+            client_chaddrs: (0..64).map(|n| vec![n, 255, 128, 0, 3, 2, 1]).collect(),
+            truncated_client_chaddrs: u64::MAX - 2,
+            response_count: u64::MAX,
+            technique_id: "T1557.003".to_string(),
+            truncated_related_ips: u64::MAX - 3,
+            closed_early: true,
+        }
+    }
+
     /// Returns one detail per model, in [`TABLE`] order.
     pub(super) fn details() -> Vec<Detail> {
         vec![
@@ -1532,6 +1701,8 @@ mod tests {
             Detail::EtSignature(et_signature()),
             Detail::EtPolicySignature(et_signature()),
             Detail::SigmaSignature(sigma_signature()),
+            Detail::ArpDhcpMismatch(arp_dhcp_mismatch()),
+            Detail::RogueDhcpServer(rogue_dhcp_server()),
         ]
     }
 
@@ -1697,13 +1868,13 @@ mod tests {
     }
 
     #[test]
-    fn model_numbers_match_table_without_gap() {
+    fn model_numbers_match_table_with_reserved_gap() {
         for (index, (model, number)) in TABLE.iter().enumerate() {
             assert_eq!(u32::from(*model), *number, "{model:?}");
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
-                index,
-                "numbers are 0-23 with no gap"
+                if index < 24 { index } else { index + 3 },
+                "numbers are 0-23, then 27 and 28; 24-26 remain reserved"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -1725,7 +1896,9 @@ mod tests {
             DetectionModel::try_from(23_u32).ok(),
             Some(DetectionModel::SigmaSignature)
         );
-        assert!(DetectionModel::try_from(24_u32).is_err());
+        for number in [24_u32, 25, 26, 29] {
+            assert!(DetectionModel::try_from(number).is_err());
+        }
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -1863,6 +2036,61 @@ mod tests {
                 detail: DetectionModel::EtSignature,
             }
         );
+    }
+
+    #[test]
+    fn arp_and_dhcp_detections_validate_host_subjects_and_generic_rules() {
+        for (detail, kind) in [
+            (
+                Detail::ArpDhcpMismatch(arp_dhcp_mismatch()),
+                RawEventKind::Arp,
+            ),
+            (
+                Detail::RogueDhcpServer(rogue_dhcp_server()),
+                RawEventKind::Dhcp,
+            ),
+        ] {
+            let mut event = subject(host());
+            event.detection_model = detail.detection_model();
+            event.raw_event_kind = kind;
+            event.detail = detail;
+            assert_eq!(event.validate(), Ok(()));
+            assert_eq!(event.detail.time_series_id(), None);
+            event.detection_model = DetectionModel::NonBrowser;
+            assert_rule(&event, 1);
+            event.detection_model = event.detail.detection_model();
+            event.score = f64::NAN;
+            assert_rule(&event, 6);
+            event.score = 1.0;
+            window_of(&mut event).start = at(NANOS + 1);
+            assert_rule(&event, 4);
+        }
+        let body = RawEventBody::Arp(raw_event::tests::arp());
+        assert_eq!(raw_event_body_kind(&body), RawEventKind::Arp);
+        assert_eq!(raw_event_body_endpoint(&body), None);
+        assert!(!RawEventKind::Arp.is_host_kind());
+        assert_eq!(raw_event_with(body).validate(), Ok(()));
+    }
+
+    #[test]
+    fn security_detail_producer_contracts_add_no_validation_rules() {
+        let mut arp = arp_dhcp_mismatch();
+        arp.expected_macs.push([0; 6]);
+        arp.technique_id = "producer-supplied".to_string();
+        arp.lease_conflict = false;
+        arp.role_ip_conflict = false;
+        let mut dhcp = rogue_dhcp_server();
+        dhcp.client_chaddrs.push(vec![0]);
+        dhcp.technique_id.clear();
+        dhcp.unknown_server_ip = false;
+        dhcp.mac_mismatch = false;
+        dhcp.server_id_mismatch = false;
+        for detail in [Detail::ArpDhcpMismatch(arp), Detail::RogueDhcpServer(dhcp)] {
+            let mut event = subject(host());
+            event.detection_model = detail.detection_model();
+            event.detail = detail;
+            assert_eq!(event.validate(), Ok(()));
+        }
     }
 
     #[test]
@@ -2114,7 +2342,7 @@ mod tests {
         covered.sort_unstable();
         covered.dedup();
         assert_eq!(covered.len(), total, "one body per kind");
-        assert_eq!(covered.len(), 44, "every raw event kind");
+        assert_eq!(covered.len(), 45, "every raw event kind");
     }
 
     #[test]
@@ -2906,9 +3134,10 @@ mod bincode_tests {
     use serde::{Serialize, de::DeserializeOwned};
 
     use super::tests::{
-        NANOS, SOURCES, TABLE, WIDE_NANOS, at, conn, details, endpoint, et_signature, far_outlier,
-        far_outlier_without_prefix, label_db_match, sigma_signature, window_outlier,
-        window_outlier_event, window_outlier_variants, window_outlier_without_slots,
+        NANOS, SOURCES, TABLE, WIDE_NANOS, arp_dhcp_mismatch, at, conn, details, endpoint,
+        et_signature, far_outlier, far_outlier_without_prefix, label_db_match, rogue_dhcp_server,
+        sigma_signature, window_outlier, window_outlier_event, window_outlier_variants,
+        window_outlier_without_slots,
     };
     use super::*;
     use crate::types::raw_event;
@@ -3022,7 +3251,8 @@ mod bincode_tests {
             | RawEventBody::RegistryObjectAddDel(_)
             | RawEventBody::WindowsEventLog(_)
             | RawEventBody::Journald(_)
-            | RawEventBody::Auditd(_) => false,
+            | RawEventBody::Auditd(_)
+            | RawEventBody::Arp(_) => false,
         }
     }
 
@@ -3508,6 +3738,143 @@ mod bincode_tests {
     }
 
     #[test]
+    fn arp_dhcp_details_preserve_wire_order_options_and_counters() {
+        for lease in [None, arp_dhcp_mismatch().lease] {
+            for eth_src_mac_differs in [None, Some(false), Some(true)] {
+                for (lease_conflict, role_ip_conflict) in
+                    [(true, false), (false, true), (true, true)]
+                {
+                    let detail = ArpDhcpMismatchDetail {
+                        lease: lease.clone(),
+                        eth_src_mac_differs,
+                        lease_conflict,
+                        role_ip_conflict,
+                        ..arp_dhcp_mismatch()
+                    };
+                    if let Some(lease) = &detail.lease {
+                        assert_eq!(
+                            encode(lease),
+                            encode(&(
+                                lease.yiaddr,
+                                &lease.chaddr,
+                                lease.xid,
+                                lease.acked_at,
+                                lease.lease_time,
+                                lease.verified,
+                            ))
+                        );
+                        assert_eq!(decode::<ArpDhcpLease>(&encode(lease)), *lease);
+                    }
+                    let mut expected = vec![24];
+                    expected.extend(encode(&(
+                        detail.lease_conflict,
+                        detail.role_ip_conflict,
+                        detail.claimed_ip,
+                        detail.claiming_mac,
+                        &detail.expected_macs,
+                        &detail.lease,
+                        detail.eth_src_mac_differs,
+                        &detail.representative,
+                        detail.representative_time,
+                        detail.arp_count,
+                        detail.reply_count,
+                        &detail.technique_id,
+                        detail.truncated_related_ips,
+                        detail.closed_early,
+                    )));
+                    let detail = Detail::ArpDhcpMismatch(detail);
+                    assert_eq!(encode(&detail), expected);
+                    assert_eq!(decode::<Detail>(&expected), detail);
+                }
+            }
+        }
+        for chaddr in [Vec::new(), vec![0, 1, 2, 3, 4, 255], vec![128; 16]] {
+            let lease = ArpDhcpLease {
+                chaddr,
+                lease_time: 0,
+                verified: false,
+                ..arp_dhcp_mismatch().lease.expect("fixture has a lease")
+            };
+            let detail = Detail::ArpDhcpMismatch(ArpDhcpMismatchDetail {
+                lease: Some(lease),
+                expected_macs: Vec::new(),
+                arp_count: 0,
+                reply_count: 0,
+                truncated_related_ips: 0,
+                closed_early: false,
+                ..arp_dhcp_mismatch()
+            });
+            assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+        }
+    }
+
+    #[test]
+    fn rogue_dhcp_detail_preserves_wire_order_options_and_counters() {
+        for src_mac in [None, rogue_dhcp_server().src_mac] {
+            for flags in [
+                [false; 6],
+                [true; 6],
+                [true, false, false, false, false, false],
+                [false, true, false, false, false, false],
+                [false, false, true, false, false, false],
+                [false, false, false, true, false, false],
+                [false, false, false, false, true, false],
+                [false, false, false, false, false, true],
+            ] {
+                let [
+                    relayed,
+                    unknown_server_ip,
+                    mac_mismatch,
+                    server_id_mismatch,
+                    judged_without_mac,
+                    closed_early,
+                ] = flags;
+                let full = flags.iter().any(|flag| *flag);
+                let detail = RogueDhcpServerDetail {
+                    src_mac,
+                    relayed,
+                    unknown_server_ip,
+                    mac_mismatch,
+                    server_id_mismatch,
+                    judged_without_mac,
+                    client_chaddrs: if full {
+                        rogue_dhcp_server().client_chaddrs
+                    } else {
+                        Vec::new()
+                    },
+                    truncated_client_chaddrs: if full { u64::MAX - 2 } else { 0 },
+                    response_count: if full { u64::MAX } else { 1 },
+                    truncated_related_ips: if full { u64::MAX - 3 } else { 0 },
+                    closed_early,
+                    ..rogue_dhcp_server()
+                };
+                let mut expected = vec![25];
+                expected.extend(encode(&(
+                    detail.server_ip,
+                    detail.src_mac,
+                    detail.server_id,
+                    detail.giaddr,
+                    detail.xid,
+                    detail.relayed,
+                    detail.unknown_server_ip,
+                    detail.mac_mismatch,
+                    detail.server_id_mismatch,
+                    detail.judged_without_mac,
+                    &detail.client_chaddrs,
+                    detail.truncated_client_chaddrs,
+                    detail.response_count,
+                    &detail.technique_id,
+                    detail.truncated_related_ips,
+                    detail.closed_early,
+                )));
+                let detail = Detail::RogueDhcpServer(detail);
+                assert_eq!(encode(&detail), expected);
+                assert_eq!(decode::<Detail>(&expected), detail);
+            }
+        }
+    }
+
+    #[test]
     fn every_detail_round_trips_through_bincode() {
         let window_outliers = window_outlier_variants()
             .into_iter()
@@ -3559,17 +3926,18 @@ mod bincode_tests {
             })
         ));
 
-        // Every detail variant appears, by its encoded tag; the three
-        // signature events follow the endpoint event.
+        // Every detail variant appears, by its encoded tag; the three signature
+        // events and two ARP/DHCP events follow the endpoint event.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
             .collect();
-        let signatures = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
-        assert_eq!(signatures, [Some(21), Some(22), Some(23)]);
-        tags.extend(signatures);
+        let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
+        assert_eq!(appended, [Some(21), Some(22), Some(23), Some(24), Some(25)]);
+        tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
+        assert_eq!(tags, (0..26).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 
