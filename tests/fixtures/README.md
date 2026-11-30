@@ -264,7 +264,7 @@ including ARP's layout against giganto-client tag 0.33.0. The shared
 events, exercising them through the legacy API and owned session runner.
 The existing binary fixtures remain unchanged.
 
-## Node package lifecycle fixtures for 0.37.0
+## Node package lifecycle fixtures in protocol 0.55.0
 
 `current/package-request.bin`, `current/package-proceed.bin`,
 `current/package-chunks.bin`, `current/package-terminal-preflight.bin` and

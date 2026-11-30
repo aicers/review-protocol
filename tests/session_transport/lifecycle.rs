@@ -88,9 +88,14 @@ async fn drain_wakes_blocked_accepts_on_both_roles() {
     agent_control.drain();
     assert!(agent_accept.await.unwrap().is_none());
     assert!(agent_incoming.accept_next().await.unwrap().is_none());
+    // Both roles classify a drained accept the same way; `Draining` is only
+    // an outgoing refusal.
     assert!(matches!(
         agent_incoming.accept().await,
-        Err(SessionError::Draining)
+        Err(SessionError::Transport {
+            certainty: OutcomeCertainty::NotSent,
+            ..
+        })
     ));
 
     server_control.close(b"done");
@@ -157,7 +162,7 @@ async fn agent_accept_returns_none_after_local_close() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn close_and_abort_refuse_racing_outgoing_calls_and_leave_idle_settled() {
     for abort in [false, true] {
-        let (server, _node) = raw_agent_setup(
+        let (server, node) = raw_agent_setup(
             SessionOptions::legacy_compatible(),
             "0.49.0",
             TransportOptions::default(),
@@ -165,6 +170,22 @@ async fn close_and_abort_refuse_racing_outgoing_calls_and_leave_idle_settled() {
         .await;
         let (server, incoming) = server.unwrap();
         let control = incoming.control();
+        // The peer counts every request byte that reaches it until the
+        // connection closes, so an outcome reported as never sent can be
+        // checked against the wire.
+        let peer = tokio::spawn(async move {
+            let mut received = 0_usize;
+            while let Ok((_send, mut recv)) = node.accept_bi().await {
+                let mut buffer = [0_u8; 64];
+                while let Ok(read) = recv.read(&mut buffer).await {
+                    if read == 0 {
+                        break;
+                    }
+                    received += read;
+                }
+            }
+            received
+        });
         let barrier = Arc::new(tokio::sync::Barrier::new(2));
         let racer = {
             let server = server.clone();
@@ -189,7 +210,18 @@ async fn close_and_abort_refuse_racing_outgoing_calls_and_leave_idle_settled() {
         closer.await.unwrap();
         // The racing call may have won before the close or lost it; either way
         // it must release its activity guard and leave no half-admitted work.
-        let _ = racer.await.unwrap();
+        let race_outcome = racer.await.unwrap();
+        let received = tokio::time::timeout(Duration::from_secs(5), peer)
+            .await
+            .unwrap()
+            .unwrap();
+        // A call that close or abort refused reports `NotSent`, and then no
+        // request byte may have reached the peer.
+        if let Err(error) = &race_outcome
+            && error.certainty() == Some(OutcomeCertainty::NotSent)
+        {
+            assert_eq!(received, 0, "a refused call wrote request bytes: {error:?}");
+        }
         assert_eq!(server.lifecycle().active_work(), 0);
         tokio::time::timeout(Duration::from_secs(5), server.wait_idle())
             .await

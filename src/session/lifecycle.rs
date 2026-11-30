@@ -95,7 +95,7 @@ impl SessionLifecycle {
     /// bit in the same atomic word, so no admission can pass once closure is
     /// visible. A caller that must surface the connection's existing transport
     /// error inspects the connection before opening a stream.
-    pub fn mark_closed(&self) {
+    pub(crate) fn mark_closed(&self) {
         let previous = self
             .inner
             .state

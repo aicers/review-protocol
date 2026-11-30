@@ -16,7 +16,7 @@ use super::exchange::{Decoding, unary_as};
 use super::{
     OutcomeCertainty, SessionActivity, SessionError, SessionLifecycle, Shared,
     decode::decode,
-    exchange::{Exchange, admit, unary},
+    exchange::{Exchange, acceptance_drained, admit, admit_accepted, unary},
 };
 #[cfg(feature = "server")]
 use super::{ServerRunError, ServerSessionClose, ServerSessionControl, listener::unsent};
@@ -599,12 +599,9 @@ impl ServerIncoming {
     /// Returns a classified transport error when acceptance is drained or the
     /// connection closes. Use [`Self::accept_next`] for clean exhaustion.
     pub async fn accept(&mut self) -> Result<ServerStream, SessionError> {
-        self.accept_until_drained().await?.ok_or_else(|| {
-            unsent(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "incoming stream acceptance drained",
-            ))
-        })
+        self.accept_until_drained()
+            .await?
+            .ok_or_else(acceptance_drained)
     }
 
     /// Returns the cloneable drain state shared with this connection's owners.
@@ -629,8 +626,9 @@ impl ServerIncoming {
     ///
     /// Drain, local closure, or peer closure with application code zero ends
     /// acceptance. An accept that wins the admission race with drain returns a
-    /// stream already counted as active; a stream that loses the race is
-    /// dropped and never escapes untracked. Cancellation consumes no stream.
+    /// stream already counted as active; a stream that loses the race is reset
+    /// and stopped with the exchange-abort code and never escapes untracked.
+    /// Cancellation consumes no stream.
     ///
     /// # Errors
     /// Returns a typed transport failure for abnormal connection closure.
@@ -662,8 +660,8 @@ impl ServerIncoming {
     async fn accept_stream(&self) -> Result<ServerStream, SessionError> {
         tokio::select! {
             result = self.shared.connection.accept_bi() => {
-                let (send, recv) = result.map_err(|e| SessionError::transport(e, OutcomeCertainty::NotSent).on_connection(&self.shared.connection))?;
-                let activity = self.shared.lifecycle.try_admit()?;
+                let (mut send, mut recv) = result.map_err(|e| SessionError::transport(e, OutcomeCertainty::NotSent).on_connection(&self.shared.connection))?;
+                let activity = admit_accepted(&self.shared.lifecycle, Some(&mut send), &mut recv)?;
                 Ok(ServerStream::Requests(ServerRequestStream {
                     owner: RequestOwner::new(
                         send,
@@ -678,8 +676,8 @@ impl ServerIncoming {
                 }))
             }
             result = self.shared.connection.accept_uni() => {
-                let recv = result.map_err(|e| SessionError::transport(e, OutcomeCertainty::NotSent).on_connection(&self.shared.connection))?;
-                let activity = self.shared.lifecycle.try_admit()?;
+                let mut recv = result.map_err(|e| SessionError::transport(e, OutcomeCertainty::NotSent).on_connection(&self.shared.connection))?;
+                let activity = admit_accepted(&self.shared.lifecycle, None, &mut recv)?;
                 Ok(ServerStream::DetectionEvents(super::DetectionEventReceiver::new(
                     recv,
                     self.shared.options.detection_events,
@@ -1282,22 +1280,27 @@ impl AgentIncoming {
     ///
     /// Cancellation consumes no stream. Supervise returned stream owners independently.
     /// # Errors
-    /// Returns a classified transport error when the connection closes, or
-    /// [`SessionError::Draining`] once acceptance has drained.
+    /// Returns a classified transport error when the connection closes or
+    /// once acceptance has drained, as `ServerIncoming::accept` does. Use
+    /// [`Self::accept_next`] for clean exhaustion.
     pub async fn accept(&mut self) -> Result<AgentRequestStream, SessionError> {
         let lifecycle = &self.0.lifecycle;
         let connection = &self.0.connection;
+        let drained = || {
+            if lifecycle.is_closed() {
+                agent_close_error(oinq::CloseInfo::Local, connection)
+            } else {
+                acceptance_drained()
+            }
+        };
         tokio::select! {
             biased;
             closed = connection.closed() => Err(agent_close_error(closed, connection)),
-            () = lifecycle.wait_drained() => {
-                if lifecycle.is_closed() {
-                    Err(agent_close_error(oinq::CloseInfo::Local, connection))
-                } else {
-                    Err(SessionError::Draining)
-                }
-            }
-            stream = self.accept_stream() => stream,
+            () = lifecycle.wait_drained() => Err(drained()),
+            stream = self.accept_stream() => match stream {
+                Err(SessionError::Draining) => Err(drained()),
+                stream => stream,
+            },
         }
     }
 
@@ -1305,8 +1308,9 @@ impl AgentIncoming {
     ///
     /// Drain, local closure, or peer closure with application code zero ends
     /// acceptance. A stream that wins the admission race with drain is returned
-    /// already counted as active; a stream that loses is dropped and never
-    /// escapes untracked. Cancellation consumes no stream.
+    /// already counted as active; a stream that loses is reset and stopped with
+    /// the exchange-abort code and never escapes untracked. Cancellation
+    /// consumes no stream.
     ///
     /// # Errors
     /// Returns a typed transport failure for abnormal connection closure,
@@ -1326,11 +1330,11 @@ impl AgentIncoming {
     }
 
     async fn accept_stream(&self) -> Result<AgentRequestStream, SessionError> {
-        let (send, recv) = self.0.connection.accept_bi().await.map_err(|error| {
+        let (mut send, mut recv) = self.0.connection.accept_bi().await.map_err(|error| {
             SessionError::transport(error, OutcomeCertainty::NotSent)
                 .on_connection(&self.0.connection)
         })?;
-        let activity = self.0.lifecycle.try_admit()?;
+        let activity = admit_accepted(&self.0.lifecycle, Some(&mut send), &mut recv)?;
         Ok(AgentRequestStream(RequestOwner::new(
             send,
             recv,

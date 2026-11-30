@@ -45,6 +45,38 @@ pub(super) fn admit(
     }
 }
 
+/// Admits an accepted stream, or refuses it with the exchange-abort code.
+///
+/// A stream dequeued from the transport after drain won the ordering point is
+/// reset and stopped explicitly, so the peer observes the same abort code as
+/// any other abandoned exchange rather than an implicit finish on drop.
+pub(super) fn admit_accepted(
+    lifecycle: &SessionLifecycle,
+    send: Option<&mut SendStream>,
+    recv: &mut RecvStream,
+) -> Result<SessionActivity, SessionError> {
+    lifecycle.try_admit().inspect_err(|_| {
+        if let Some(send) = send {
+            let _ = send.reset(abort_code());
+        }
+        let _ = recv.stop(abort_code());
+    })
+}
+
+/// The error an `accept` call returns once incoming acceptance has drained.
+///
+/// Both roles report it the same way. It is a local transport outcome, not
+/// [`SessionError::Draining`], which describes only an outgoing refusal.
+pub(super) fn acceptance_drained() -> SessionError {
+    SessionError::transport(
+        io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "incoming stream acceptance drained",
+        ),
+        OutcomeCertainty::NotSent,
+    )
+}
+
 /// A receive stream that records how many bytes the framing layer consumed.
 ///
 /// The counter lets drain distinguish a request read that stalled at a frame

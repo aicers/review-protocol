@@ -73,14 +73,15 @@
 //! acceptance, wakes a blocked accept, and refuses new outgoing exchanges with
 //! `SessionError::Draining` and `OutcomeCertainty::NotSent`. An accept or outgoing
 //! open that wins the race is registered as active before its owner is returned;
-//! one that loses is dropped and cannot escape untracked. Work admitted before
-//! drain may complete under its existing request, frame, package, or power
-//! contract. `active_work` observes the admitted count and `wait_idle` resolves
-//! when it reaches zero. Neither future stops tasks or applies a deadline:
-//! applications drain, join their own runners, abort and join leftovers at their
-//! selected deadline, close, and then await endpoint transport idleness. Repeated
-//! `drain`, `close`, and `abort` calls are idempotent; close and abort also mark
-//! the lifecycle closed.
+//! an outgoing open that loses opens no stream, and an accepted stream that
+//! loses is reset and stopped with code one, so neither escapes untracked. Work
+//! admitted before drain may complete under its existing request, frame,
+//! package, or power contract. `active_work` observes the admitted count and
+//! `wait_idle` resolves when it reaches zero. Neither future stops tasks or
+//! applies a deadline: applications drain, join their own runners, abort and
+//! join leftovers at their selected deadline, close, and then await endpoint
+//! transport idleness. Repeated `drain`, `close`, and `abort` calls are
+//! idempotent; close and abort also mark the lifecycle closed.
 //!
 //! `ServerListener::close` instead closes every connection on the endpoint at once
 //! with application code zero, the code of normal shutdown, and
