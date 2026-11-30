@@ -13,7 +13,7 @@ use review_protocol::{
         AgentTransportOptions, ApplicationCode, CloseReason, DetectionEventReceiver,
         FrameLimit as SessionFrameLimit, OutcomeCertainty, ProtocolWindow, ServerHandle,
         ServerIncoming, ServerListener, ServerListenerOptions, ServerRequest, ServerRequestStream,
-        ServerStream, ServerTransportOptions, SessionError, SessionOptions,
+        ServerStream, ServerTransportOptions, SessionError, SessionOptions, TransportFailure,
     },
     types::{
         ManifestFormatRange, Status,
@@ -2392,6 +2392,8 @@ async fn incomplete_install_cannot_send_a_terminal_success() {
     ));
 }
 
+#[path = "session_transport/lifecycle.rs"]
+mod lifecycle;
 #[path = "session_transport/server_integration.rs"]
 mod server_integration;
 #[path = "session_transport/server_processing.rs"]

@@ -20,6 +20,7 @@ client = [
   "thiserror",
   "tokio",
   "tokio/io-util",
+  "tokio/macros",
   "tokio/time",
 ]
 server = [
