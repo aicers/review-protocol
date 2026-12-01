@@ -17,7 +17,7 @@ macro_rules! agent_transport_options {
     ($($(#[$doc:meta])* $field:ident: $ty:ty),+ $(,)?) => {
         /// QUIC configuration passed through to the session transport.
         ///
-        /// Defaults match the legacy agent: 5-second keepalive and maximum
+        /// Defaults include a 5-second keepalive and maximum
         /// connection receive credit. Other defaults follow the transport.
         /// Timeout milliseconds and receive windows must fit 62 bits.
         /// Incoming stream counts can be at

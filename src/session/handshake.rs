@@ -225,7 +225,6 @@ mod tests {
 
 #[cfg(all(test, feature = "server"))]
 /// The conditional-tail encode and decode of [`AgentInfo`](crate::AgentInfo).
-#[cfg(feature = "server")]
 mod agent_info_tail {
     use std::{
         collections::{BTreeMap, BTreeSet},

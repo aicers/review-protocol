@@ -7,7 +7,6 @@
 use std::io;
 
 use async_trait::async_trait;
-use thiserror::Error;
 
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionRequest, HostNetworkGroup, NetworkListItem, Process,
@@ -23,39 +22,6 @@ use crate::types::{
     },
 };
 
-/// The error type for handling a request.
-///
-/// Each variant wraps an [`io::Error`] from the transport layer.
-/// Use [`kind()`](Self::kind) to obtain the semantic
-/// [`ProtocolErrorKind`](crate::ProtocolErrorKind) classification
-/// of the error — for example, distinguishing a malformed-argument
-/// parse failure ([`InvalidArgs`](crate::ProtocolErrorKind::InvalidArgs))
-/// from a generic I/O error.
-#[derive(Debug, Error)]
-pub enum HandlerError {
-    #[error("failed to receive request")]
-    RecvError(io::Error),
-    #[error("failed to send response")]
-    SendError(io::Error),
-}
-
-impl HandlerError {
-    /// Returns the semantic [`ProtocolErrorKind`](crate::ProtocolErrorKind) for this error.
-    ///
-    /// For `RecvError`, the classification is derived from the
-    /// inner `io::ErrorKind`. `SendError` always
-    /// maps to [`Other`](crate::ProtocolErrorKind::Other) because
-    /// send failures are transport-level issues, not semantic
-    /// protocol errors.
-    #[must_use]
-    pub fn kind(&self) -> crate::ProtocolErrorKind {
-        match self {
-            Self::RecvError(e) => crate::ProtocolErrorKind::of_io_error(e),
-            Self::SendError(_) => crate::ProtocolErrorKind::Other,
-        }
-    }
-}
-
 /// A bounded reader over the package payload that follows a
 /// [`NodePackageRequest::Install`] request on the same bi-stream.
 ///
@@ -69,21 +35,21 @@ impl HandlerError {
 /// The payload arrives as length-prefixed chunks.  How the sender
 /// chunked is not part of the contract: a reader must not depend on
 /// chunk sizes, only on having received exactly `size` bytes in total.
-#[derive(Debug)]
 pub struct PackageReader<'a> {
-    recv: PackageSource<'a>,
+    recv: &'a mut dyn SessionPackageSource,
     size: u64,
     remaining: u64,
     failed: bool,
 }
 
-enum PackageSource<'a> {
-    Session(&'a mut dyn SessionPackageSource),
-}
-
-impl std::fmt::Debug for PackageSource<'_> {
+impl std::fmt::Debug for PackageReader<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PackageSource")
+        f.debug_struct("PackageReader")
+            .field("recv", &format_args!("SessionPackageSource"))
+            .field("size", &self.size)
+            .field("remaining", &self.remaining)
+            .field("failed", &self.failed)
+            .finish()
     }
 }
 
@@ -97,7 +63,7 @@ pub(crate) trait SessionPackageSource: Send + Sync {
 impl<'a> PackageReader<'a> {
     pub(crate) fn from_session(source: &'a mut dyn SessionPackageSource, size: u64) -> Self {
         Self {
-            recv: PackageSource::Session(source),
+            recv: source,
             size,
             remaining: size,
             failed: false,
@@ -159,12 +125,8 @@ impl PackageReader<'_> {
 
     /// Reads one chunk and accounts for it against `remaining`.
     async fn read_chunk(&mut self, buf: &mut Vec<u8>) -> io::Result<()> {
-        match &mut self.recv {
-            PackageSource::Session(source) => {
-                if !source.next_chunk(buf).await? {
-                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-                }
-            }
+        if !self.recv.next_chunk(buf).await? {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         }
         let len =
             u64::try_from(buf.len()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;

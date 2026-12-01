@@ -17,7 +17,6 @@
 //!
 //! - [`session`] – Agent connectors, server listeners, typed operation handles,
 //!   and incoming request and detection-event runners.
-//! - [`client`] – Client-side protocol definitions.
 //! - [`server`] – Server handler traits and node operation result types.
 //! - [`types`] – Shared types used across the protocol surface.
 //! - [`service_id`] – Definitions and helpers for [`ServiceId`], the

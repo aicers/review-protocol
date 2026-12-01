@@ -262,13 +262,20 @@ After admitting a session, dispatch the streams from its `ServerIncoming` owner.
 `request_handler` is an `Arc` holding the application's `server::Handler`:
 
 ```rust
-use review_protocol::session::ServerStream;
+use review_protocol::session::{ServerRequestOutcome, ServerStream};
 
 while let Some(stream) = incoming.accept_next().await? {
     match stream {
         ServerStream::DetectionEvents(receiver) => receiver.run(MyEventHandler).await?,
         ServerStream::Requests(requests) => {
-            requests.run(request_handler.clone()).await?;
+            match requests.run(request_handler.clone()).await? {
+                ServerRequestOutcome::Finished => {}
+                ServerRequestOutcome::Unhandled(request) => {
+                    // This example aborts delegated requests. Applications that
+                    // support them must respond before resuming the stream.
+                    drop(request);
+                }
+            }
         }
     }
 }
