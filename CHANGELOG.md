@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.0](https://github.com/aicers/review-protocol/compare/0.39.0...0.40.0) - 2026-12-01
+
+### Added
+
+- [**breaking**] remove the quinn-based legacy client and server APIs ([#409](https://github.com/aicers/review-protocol/pull/409))
+
 ## [0.39.0](https://github.com/aicers/review-protocol/compare/0.38.0...0.39.0) - 2026-12-01
 
 ### Added
