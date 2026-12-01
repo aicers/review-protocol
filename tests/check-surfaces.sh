@@ -3,7 +3,7 @@
 set -eu
 manifest="$(dirname "$0")/compile/Cargo.toml"
 cargo check --manifest-path "$manifest" --no-default-features
-for features in client server client,server test-support legacy; do
+for features in client server client,server test-support; do
     cargo check --manifest-path "$manifest" --no-default-features --features "$features"
 done
 # Capture the tree first: a failing `cargo tree` inside the `if` would not trip `set -e`.

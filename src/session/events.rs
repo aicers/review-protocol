@@ -131,8 +131,8 @@ impl DetectionEventReceiver {
     /// An event frame that was read completely but cannot be decoded, for example
     /// a detection model added by a newer agent, returns a `Malformed` or
     /// `LimitExceeded` error and leaves the stream aligned: calling `next` again
-    /// reads the following event, as the legacy `process_detection_event_stream`
-    /// keeps reading after reporting the error. Every other error aborts the
+    /// reads the following event, preserving the wire stream alignment.
+    /// [`Self::run`] reports decoding errors to the handler and continues. Other errors abort the
     /// stream. A decoded event is returned as is, without
     /// [`DetectionEvent::validate`](crate::types::DetectionEvent::validate).
     /// # Errors

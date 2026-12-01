@@ -1,11 +1,9 @@
-//! Additive transport-backed sessions with explicit frame budgets.
+//! Transport-backed sessions with explicit frame budgets.
 //!
-//! The additive `session` module is enabled by `client` and/or `server`. Schema-only
-//! builds do not enable oinq, Quinn, Tokio, bincode, or rustls. Existing builders,
-//! connection wrappers, raw stream access, dispatch functions, typed operations,
-//! error signatures, and public framing helpers remain supported. Their Quinn
-//! compatibility framing is isolated in `legacy_transport`; it retains historical
-//! wire behavior and allocation behavior. Bounded sessions are opt-in.
+//! The `session` module is enabled by `client` and/or `server`. Schema-only
+//! builds do not enable transport, runtime, codec, or TLS dependencies.
+//! Connections and framing are owned internally; applications use typed handles
+//! and incoming stream runners with explicit limits.
 //!
 //! ## Roles and ownership
 //!
@@ -345,7 +343,7 @@
 //! I/O and time enabled, including socket-based constructors. They take
 //! caller-supplied rustls configurations and preserve the selected transport policy.
 //!
-//! Agent transport defaults match the legacy client: 5-second keepalive and a
+//! Agent transport defaults provide 5-second keepalive and a
 //! connection receive window of 2^62 - 1 bytes. Server defaults remain no keepalive
 //! and a 10,000,000-byte connection receive window. Both default to a 30-second
 //! idle timeout, 100 incoming streams per direction, a 1,250,000-byte stream
@@ -419,10 +417,10 @@
 //! Callers may still advertise `0.48.0` or select an explicit `>=0.48.0` through
 //! `0.49.0` window. Protocol versions are independent of crate release versions.
 //!
-//! Owned server runners preserve the legacy dispatcher's multi-request loop.
+//! Owned server runners process multiple requests on each stream.
 //! Handler results, including a default `not supported` or a service-specific
 //! error, are sent as provided and dispatch continues. A policy denial or
-//! unknown code ends dispatch with a typed error even if sending the legacy
+//! unknown code ends dispatch with a typed error even if sending the wire
 //! rejection text fails. Codes 2, 9, and 14 are delegated to the application with
 //! their raw arguments and the still-owned stream. Complete frames with invalid
 //! arguments end dispatch without a response.
@@ -440,8 +438,7 @@
 //! which concealed incomplete messages. A partial two-byte event stream header
 //! still reports an unexpected EOF error.
 //!
-//! Existing applications can continue using the legacy API. A migration selects
-//! limits based on real payload requirements and uses a released foundation.
+//! Applications select limits based on real payload requirements.
 
 #[cfg(feature = "client")]
 mod connector;

@@ -1,18 +1,17 @@
-//! Shared test code
-//!
-//! This module is exposed for integration tests and benchmarks.
+//! Shared event, rule, report and session test fixtures.
 
 #![allow(clippy::unwrap_used)]
 
 #[cfg(all(feature = "client", feature = "server"))]
-use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv6Addr};
+#[cfg(all(feature = "client", feature = "server"))]
 use std::{
-    net::{IpAddr, Ipv6Addr, SocketAddr},
-    sync::LazyLock,
+    collections::HashSet,
+    sync::{Arc, LazyLock},
 };
 
-use quinn::{Connection, RecvStream, SendStream};
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+#[cfg(all(feature = "client", feature = "server"))]
 use tokio::sync::Mutex;
 
 #[cfg(all(feature = "client", feature = "server"))]
@@ -22,248 +21,178 @@ use crate::types::{
     TimeSeriesGenerationPolicy,
 };
 
-#[allow(dead_code)]
-pub(crate) struct Channel {
-    pub(crate) server: Endpoint,
-    pub(crate) client: Endpoint,
-}
-
-#[allow(dead_code)]
-pub(crate) struct Endpoint {
-    pub(crate) conn: Connection,
-    pub(crate) send: SendStream,
-    pub(crate) recv: RecvStream,
-}
-
-#[allow(dead_code)]
-pub(crate) static TOKEN: LazyLock<Mutex<u32>> = LazyLock::new(|| Mutex::new(0));
-
-/// Creates a bidirectional channel, returning server's send and receive and
-/// client's send and receive streams.
-#[allow(dead_code)]
-pub(crate) async fn channel() -> Channel {
-    use std::sync::Arc;
-
-    const TEST_SERVER_NAME: &str = "test-server";
-    const TEST_PORT: u16 = 60190;
-
-    let cert =
-        rcgen::generate_simple_self_signed([TEST_SERVER_NAME.to_string()]).expect("infallible");
-    let cert_der = vec![CertificateDer::from(cert.cert)];
-    let key_der = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-    let server_config = quinn::ServerConfig::with_single_cert(cert_der.clone(), key_der.into())
-        .expect("infallible");
-    let server_addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), TEST_PORT);
-
-    let server_endpoint = {
-        loop {
-            break match quinn::Endpoint::server(server_config.clone(), server_addr) {
-                Ok(e) => e,
-                Err(e) => {
-                    if e.kind() == tokio::io::ErrorKind::AddrInUse {
-                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                        continue;
-                    }
-                    panic!("{}", e);
-                }
-            };
-        }
-    };
-
-    let handle = tokio::spawn(async move {
-        let server_connection = match server_endpoint.accept().await {
-            Some(conn) => match conn.await {
-                Ok(conn) => conn,
-                Err(e) => panic!("{}", e.to_string()),
-            },
-            None => panic!("connection closed"),
-        };
-        let (server_send, mut server_recv) = server_connection.accept_bi().await.unwrap();
-        let mut server_buf = [0; 5];
-        server_recv.read_exact(&mut server_buf).await.unwrap();
-        (server_connection, server_send, server_recv)
-    });
-
-    let mut root_cert_store = rustls::RootCertStore::empty();
-    root_cert_store.add_parsable_certificates(cert_der);
-    let client_config = quinn::ClientConfig::with_root_certificates(Arc::new(root_cert_store))
-        .expect("invalid client config");
-    let client_endpoint =
-        quinn::Endpoint::client(SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)).unwrap();
-    let client_connecting = client_endpoint
-        .connect_with(client_config, server_addr, TEST_SERVER_NAME)
-        .unwrap();
-
-    let client_connection = client_connecting.await.unwrap();
-    let (mut client_send, client_recv) = client_connection.open_bi().await.unwrap();
-    client_send.write_all(b"ready").await.unwrap();
-
-    let (server_connection, server_send, server_recv) = handle.await.unwrap();
-
-    Channel {
-        server: self::Endpoint {
-            conn: server_connection,
-            send: server_send,
-            recv: server_recv,
-        },
-        client: self::Endpoint {
-            conn: client_connection,
-            send: client_send,
-            recv: client_recv,
-        },
-    }
-}
-
+/// A mutually authenticated loopback session fixture using ephemeral ports.
 #[cfg(all(feature = "client", feature = "server"))]
 pub struct TestEnvironment {
-    server_cert_pem: String,
-    server_config: quinn::ServerConfig,
+    server_tls: Arc<rustls::ServerConfig>,
+    client_tls: Arc<rustls::ClientConfig>,
 }
 
 #[cfg(all(feature = "client", feature = "server"))]
 impl TestEnvironment {
-    // server configuration
-    const SERVER_NAME: &str = "test-server";
-    const SERVER_PORT: u16 = 60192;
-    const SERVER_ADDR: SocketAddr =
-        SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), Self::SERVER_PORT);
-
     fn new() -> Self {
-        let server_certified_key =
-            rcgen::generate_simple_self_signed([Self::SERVER_NAME.to_string()])
-                .expect("infallible");
-        let server_cert_pem = server_certified_key.cert.pem();
-        let server_certs_der = vec![CertificateDer::from(server_certified_key.cert)];
-        let server_key_der =
-            PrivatePkcs8KeyDer::from(server_certified_key.signing_key.serialize_der());
-        let server_config =
-            quinn::ServerConfig::with_single_cert(server_certs_der.clone(), server_key_der.into())
-                .expect("valid certificate");
+        use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 
+        let certificate = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let der = CertificateDer::from(certificate.cert);
+        let key = certificate.signing_key.serialize_der();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(der.clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(
+            Arc::new(roots.clone()),
+            provider.clone(),
+        )
+        .build()
+        .unwrap();
+        let server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![der.clone()],
+                PrivatePkcs8KeyDer::from(key.clone()).into(),
+            )
+            .unwrap();
+        let client_tls = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_client_auth_cert(vec![der], PrivatePkcs8KeyDer::from(key).into())
+            .unwrap();
         Self {
-            server_cert_pem,
-            server_config,
+            server_tls: Arc::new(server_tls),
+            client_tls: Arc::new(client_tls),
         }
     }
 
-    pub async fn setup(&self) -> (crate::server::Connection, crate::client::Connection) {
-        let (server_conn, client_conn, _agent_info) = self.setup_with(|_builder| {}).await;
-        (server_conn, client_conn)
+    /// Establishes a session, returning handles and their incoming stream owners.
+    ///
+    /// # Panics
+    /// Panics if loopback binding or the fixture handshake fails.
+    pub async fn setup(
+        &self,
+    ) -> (
+        crate::session::ServerHandle,
+        crate::session::ServerIncoming,
+        crate::session::AgentHandle,
+        crate::session::AgentIncoming,
+    ) {
+        let (server, server_incoming, agent, agent_incoming, _) = self.setup_with(|_| {}).await;
+        (server, server_incoming, agent, agent_incoming)
     }
 
-    /// Establishes a connection like [`setup`](Self::setup), letting the caller
-    /// configure the client's `ConnectionBuilder` first, and additionally
-    /// returning the `AgentInfo` the manager received at the handshake.
+    /// Establishes a session with caller-configured agent claims.
+    ///
+    /// # Panics
+    /// Panics if loopback binding or the fixture handshake fails.
     pub async fn setup_with<F>(
         &self,
         configure: F,
     ) -> (
-        crate::server::Connection,
-        crate::client::Connection,
+        crate::session::ServerHandle,
+        crate::session::ServerIncoming,
+        crate::session::AgentHandle,
+        crate::session::AgentIncoming,
         crate::AgentInfo,
     )
     where
-        F: FnOnce(&mut crate::client::ConnectionBuilder),
+        F: FnOnce(&mut crate::AgentInfo),
     {
         self.setup_advertising(crate::PROTOCOL_VERSION, configure)
             .await
     }
 
-    /// Establishes a connection like [`setup_with`](Self::setup_with), with
-    /// the client advertising `protocol_version`. The server accepts that
-    /// version's compatible range up to [`crate::PROTOCOL_VERSION`].
+    /// Establishes a session advertising `protocol_version` and custom claims.
+    ///
+    /// # Panics
+    /// Panics if the version is invalid, or loopback binding or the handshake fails.
     pub async fn setup_advertising<F>(
         &self,
         protocol_version: &str,
         configure: F,
     ) -> (
-        crate::server::Connection,
-        crate::client::Connection,
+        crate::session::ServerHandle,
+        crate::session::ServerIncoming,
+        crate::session::AgentHandle,
+        crate::session::AgentIncoming,
         crate::AgentInfo,
     )
     where
-        F: FnOnce(&mut crate::client::ConnectionBuilder),
+        F: FnOnce(&mut crate::AgentInfo),
     {
-        use crate::Status;
-
-        // client configuration
-        const CLIENT_NAME: &str = "test-client";
-        const AGENT_NAME: &str = "test-agent";
-        const AGENT_VERSION: &str = "1.0.0";
-
-        let server_endpoint = loop {
-            break match quinn::Endpoint::server(self.server_config.clone(), Self::SERVER_ADDR) {
-                Ok(e) => e,
-                Err(e) => {
-                    if e.kind() == tokio::io::ErrorKind::AddrInUse {
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                        continue;
-                    }
-                    panic!("cannot create the test server: {e}");
-                }
-            };
+        use crate::{
+            auth::{AuthorizationContext, AuthorizerV2Adapter, NoopAuthorizer, PeerContext},
+            session::{
+                AgentConnector, AgentTransportOptions, ProtocolWindow, ServerListener,
+                ServerListenerOptions, ServerTransportOptions, SessionOptions,
+            },
         };
 
-        let handler_endpoint = server_endpoint.clone();
-        let version_req = protocol_version.to_owned();
-        let server_handle = tokio::spawn(async move {
-            let server_conn = match handler_endpoint.accept().await {
-                Some(conn) => match conn.await {
-                    Ok(conn) => conn,
-                    Err(e) => panic!("{e}"),
-                },
-                None => panic!("no connection"),
-            };
-            let client_addr = server_conn.remote_address();
-            let agent_info = crate::server::handshake(
-                &server_conn,
-                client_addr,
-                &version_req,
-                crate::PROTOCOL_VERSION,
-            )
-            .await
-            .unwrap();
-            (server_conn, agent_info)
-        });
-
-        let client_certified_key =
-            rcgen::generate_simple_self_signed([CLIENT_NAME.to_string()]).expect("infallible");
-        let client_cert_pem = client_certified_key.cert.pem();
-        let client_key_pem = client_certified_key.signing_key.serialize_pem();
-        let mut builder = crate::client::ConnectionBuilder::new(
-            Self::SERVER_NAME,
-            Self::SERVER_ADDR,
-            AGENT_NAME,
-            AGENT_VERSION,
-            protocol_version,
-            Status::Ready,
-            client_cert_pem.as_bytes(),
-            client_key_pem.as_bytes(),
+        let options = SessionOptions::legacy_compatible();
+        let listener = ServerListener::bind(
+            "[::1]:0".parse().unwrap(),
+            self.server_tls.clone(),
+            ServerListenerOptions {
+                transport: ServerTransportOptions::default(),
+                session: options.clone(),
+                protocol: ProtocolWindow::new(protocol_version, crate::PROTOCOL_VERSION).unwrap(),
+                handshake_timeout: std::time::Duration::from_secs(10),
+            },
         )
         .unwrap();
-        let mut server_cert_pem_buf = std::io::Cursor::new(self.server_cert_pem.as_bytes());
-        builder.add_root_certs(&mut server_cert_pem_buf).unwrap();
-        configure(&mut builder);
-
-        // Connect to the server
-        let client_conn = builder.connect().await.unwrap();
-        let (server_conn, agent_info) = server_handle.await.unwrap();
-        assert_eq!(agent_info.agent_name, AGENT_NAME);
-        assert_eq!(agent_info.agent_version, AGENT_VERSION);
-
-        (
-            crate::server::Connection::from_quinn(server_conn),
-            client_conn,
-            agent_info,
+        let connector = AgentConnector::bind(
+            "[::1]:0".parse().unwrap(),
+            self.client_tls.clone(),
+            AgentTransportOptions::default(),
+            options,
         )
+        .unwrap();
+        let mut claims = crate::AgentInfo {
+            agent_name: "test-agent".into(),
+            agent_version: "1.0.0".into(),
+            protocol_version: protocol_version.into(),
+            addr: connector.local_addr().unwrap(),
+            status: crate::Status::Ready,
+            capabilities: std::collections::BTreeSet::new(),
+            active_trust_epoch: None,
+            manifest_formats: None,
+            provisioning_fingerprint: None,
+            audit_health: None,
+        };
+        configure(&mut claims);
+        let (server, agent) = tokio::join!(
+            async {
+                listener
+                    .accept()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .handshake()
+                    .await
+                    .unwrap()
+            },
+            connector.connect(listener.local_addr().unwrap(), "localhost", &claims)
+        );
+        let received = server.agent_claims().clone();
+        let (server, server_incoming) = server.admit(
+            AuthorizationContext::from_peer_context(&PeerContext::new("test-peer")),
+            Arc::new(AuthorizerV2Adapter::new(NoopAuthorizer)),
+        );
+        let (agent, agent_incoming) = agent.unwrap();
+        (server, server_incoming, agent, agent_incoming, received)
     }
 
-    pub fn teardown(&self, server_conn: &crate::server::Connection) {
-        let _ = self; // Silence unused warning for `self`
-        server_conn.close();
+    /// Closes the fixture session.
+    pub fn teardown(&self, server: &crate::session::ServerHandle) {
+        server.close(
+            crate::session::ApplicationCode::new(0).unwrap(),
+            b"test complete",
+        );
     }
 }
 
+/// Shared certificate material; sessions use a fresh ephemeral port on each setup.
 #[cfg(all(feature = "client", feature = "server"))]
 pub static TEST_ENV: LazyLock<Mutex<TestEnvironment>> =
     LazyLock::new(|| Mutex::new(TestEnvironment::new()));
@@ -2288,3 +2217,8 @@ pub fn endpoint_answer(
         }),
     }
 }
+
+#[cfg(all(test, feature = "client", feature = "server"))]
+mod client_operations;
+#[cfg(all(test, feature = "client", feature = "server"))]
+mod server_operations;

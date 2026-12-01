@@ -26,7 +26,7 @@ facilitate efficient and secure communication within the REview ecosystem.
 
 With the `client` feature, `session::AgentTransportOptions::default()` uses
 5-second keepalive, maximum connection receive credit (2^62 − 1 bytes), and a
-30-second idle timeout, matching the legacy client. Server defaults are unchanged.
+30-second idle timeout. Server defaults are unchanged.
 `session::client_config_from_pem(chain, key, roots)` accepts PEM bytes and returns
 an `Arc<rustls::ClientConfig>` for `AgentConnector`, using an explicit aws-lc-rs
 provider. Each root input may contain several certificates; `ClientPemError`
