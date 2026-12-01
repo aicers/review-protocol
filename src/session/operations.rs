@@ -1280,8 +1280,11 @@ impl AgentIncoming {
     ///
     /// Cancellation consumes no stream. Supervise returned stream owners independently.
     /// # Errors
-    /// Returns a classified transport error when the connection closes or
-    /// once acceptance has drained, as `ServerIncoming::accept` does. Use
+    /// Returns a classified transport error when the connection closes, with
+    /// `CloseReason::Local` after a local close. Once acceptance has drained
+    /// without a close, it returns the same `NotSent` transport error as
+    /// `ServerIncoming::accept`. The server reports drained acceptance after a
+    /// local close as well, while this method reports the close. Use
     /// [`Self::accept_next`] for clean exhaustion.
     pub async fn accept(&mut self) -> Result<AgentRequestStream, SessionError> {
         let lifecycle = &self.0.lifecycle;
