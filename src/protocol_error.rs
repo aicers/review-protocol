@@ -96,81 +96,11 @@ impl From<crate::auth::AuthorizationError> for ProtocolErrorKind {
 }
 
 #[cfg(any(feature = "client", feature = "server"))]
-impl From<&crate::HandshakeError> for ProtocolErrorKind {
-    fn from(err: &crate::HandshakeError) -> Self {
-        match err {
-            crate::HandshakeError::IncompatibleProtocol(_, _) => Self::VersionMismatch,
-            _ => Self::Other,
-        }
-    }
-}
-
-#[cfg(any(feature = "client", feature = "server"))]
-impl From<crate::HandshakeError> for ProtocolErrorKind {
-    fn from(err: crate::HandshakeError) -> Self {
-        Self::from(&err)
-    }
-}
-
-/// An error from a dispatch loop that carries a
-/// [`ProtocolErrorKind`] classification.
-///
-/// Used as the inner error of [`io::Error`](std::io::Error) values
-/// produced by request-dispatch functions (e.g.
-/// [`server::handle_authorized`](crate::server::handle_authorized)
-/// and [`request::handle`](crate::request::handle)) for
-/// authorization denials, unknown request codes, and argument
-/// parse failures.  Callers can recover the classification via
-/// [`ProtocolErrorKind::of_io_error`].
-#[cfg(any(feature = "client", feature = "server"))]
-#[derive(Debug)]
-pub(crate) struct DispatchError {
-    kind: ProtocolErrorKind,
-    message: String,
-}
-
-#[cfg(any(feature = "client", feature = "server"))]
-impl DispatchError {
-    /// Creates a new dispatch error with the given classification
-    /// and human-readable message.
-    pub(crate) fn new(kind: ProtocolErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            kind,
-            message: message.into(),
-        }
-    }
-
-    /// Returns the semantic classification of this error.
-    pub(crate) fn protocol_kind(&self) -> ProtocolErrorKind {
-        self.kind
-    }
-
-    /// Wraps an existing [`io::Error`] with a
-    /// [`ProtocolErrorKind`] classification, preserving the
-    /// original `ErrorKind` and message.
-    pub(crate) fn from_io(kind: ProtocolErrorKind, err: &std::io::Error) -> std::io::Error {
-        std::io::Error::new(err.kind(), Self::new(kind, err.to_string()))
-    }
-}
-
-#[cfg(any(feature = "client", feature = "server"))]
-impl fmt::Display for DispatchError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.message)
-    }
-}
-
-#[cfg(any(feature = "client", feature = "server"))]
-impl std::error::Error for DispatchError {}
-
-#[cfg(any(feature = "client", feature = "server"))]
 impl ProtocolErrorKind {
     /// Extracts the [`ProtocolErrorKind`] from an
     /// [`io::Error`](std::io::Error).
     ///
-    /// If the error was produced by the dispatch loop (and wraps
-    /// a classified inner error), the embedded classification is
-    /// returned directly.  Otherwise the `io::ErrorKind` is mapped:
+    /// Maps the `io::ErrorKind` to its semantic category:
     ///
     /// - [`PermissionDenied`](std::io::ErrorKind::PermissionDenied)
     ///   → [`Forbidden`]
@@ -186,12 +116,6 @@ impl ProtocolErrorKind {
     /// [`Other`]: ProtocolErrorKind::Other
     #[must_use]
     pub fn of_io_error(err: &std::io::Error) -> Self {
-        if let Some(inner) = err
-            .get_ref()
-            .and_then(|e| e.downcast_ref::<DispatchError>())
-        {
-            return inner.protocol_kind();
-        }
         match err.kind() {
             std::io::ErrorKind::PermissionDenied => Self::Forbidden,
             std::io::ErrorKind::InvalidData => Self::NotSupported,
@@ -261,72 +185,9 @@ mod tests {
 
     #[cfg(any(feature = "client", feature = "server"))]
     #[test]
-    fn from_handshake_error_version_mismatch() {
-        use crate::HandshakeError;
-
-        let err = HandshakeError::IncompatibleProtocol("1.0.0".into(), "2.0.0".into());
-        assert_eq!(
-            ProtocolErrorKind::from(&err),
-            ProtocolErrorKind::VersionMismatch
-        );
-        assert_eq!(
-            ProtocolErrorKind::from(err),
-            ProtocolErrorKind::VersionMismatch
-        );
-    }
-
-    #[cfg(any(feature = "client", feature = "server"))]
-    #[test]
-    fn from_handshake_error_other_variants() {
-        use crate::HandshakeError;
-
-        let cases = [
-            HandshakeError::ConnectionClosed,
-            HandshakeError::MessageTooLarge,
-            HandshakeError::InvalidMessage,
-        ];
-        for err in &cases {
-            assert_eq!(
-                ProtocolErrorKind::from(err),
-                ProtocolErrorKind::Other,
-                "expected Other for {err}"
-            );
-        }
-    }
-
-    #[cfg(any(feature = "client", feature = "server"))]
-    #[test]
-    fn of_io_error_with_dispatch_error() {
-        use std::io;
-
-        use super::DispatchError;
-
-        // Embedded DispatchError takes priority over ErrorKind
-        let err = io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            DispatchError::new(ProtocolErrorKind::Forbidden, "authorization denied: test"),
-        );
-        assert_eq!(
-            ProtocolErrorKind::of_io_error(&err),
-            ProtocolErrorKind::Forbidden,
-        );
-
-        let err = io::Error::new(
-            io::ErrorKind::InvalidData,
-            DispatchError::new(ProtocolErrorKind::NotSupported, "unknown request code"),
-        );
-        assert_eq!(
-            ProtocolErrorKind::of_io_error(&err),
-            ProtocolErrorKind::NotSupported,
-        );
-    }
-
-    #[cfg(any(feature = "client", feature = "server"))]
-    #[test]
     fn of_io_error_fallback_mappings() {
         use std::io;
 
-        // Without embedded DispatchError, falls back to ErrorKind
         let err = io::Error::new(
             io::ErrorKind::PermissionDenied,
             "authorization denied: test",
@@ -352,26 +213,6 @@ mod tests {
         assert_eq!(
             ProtocolErrorKind::of_io_error(&err),
             ProtocolErrorKind::Other,
-        );
-    }
-
-    #[cfg(any(feature = "client", feature = "server"))]
-    #[test]
-    fn from_io_preserves_kind_and_classifies() {
-        use std::io;
-
-        use super::DispatchError;
-
-        let orig = io::Error::new(io::ErrorKind::InvalidData, "bad payload");
-        let wrapped = DispatchError::from_io(ProtocolErrorKind::InvalidArgs, &orig);
-
-        // The outer io::ErrorKind is preserved from the original.
-        assert_eq!(wrapped.kind(), io::ErrorKind::InvalidData);
-        // The semantic classification is InvalidArgs, not the
-        // fallback mapping for InvalidData (which is NotSupported).
-        assert_eq!(
-            ProtocolErrorKind::of_io_error(&wrapped),
-            ProtocolErrorKind::InvalidArgs,
         );
     }
 }

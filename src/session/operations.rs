@@ -285,7 +285,7 @@ impl RequestOwner {
     /// Reads the next request whose code `serves` accepts.
     ///
     /// Any other code is answered with `unserved(code)` as a remote rejection,
-    /// as the legacy dispatchers do, and the stream continues with the next
+    /// and the stream continues with the next
     /// frame. The answer's flush resumes on the next call when cancelled.
     async fn next(
         &mut self,
@@ -403,7 +403,7 @@ impl RequestOwner {
     }
 }
 
-/// Whether a code is handed back to the caller by the legacy dispatcher.
+/// Whether a code is delegated to the application by the request runner.
 #[cfg(feature = "server")]
 fn server_delegates(code: ServerCode) -> bool {
     matches!(
@@ -511,7 +511,7 @@ fn node_serves(code: u32) -> bool {
     )
 }
 
-/// The legacy agent dispatcher's answer to a code it does not serve.
+/// The wire answer to a command the agent does not serve.
 #[cfg(feature = "client")]
 fn agent_unserved(code: u32) -> String {
     format!("unknown request code: {code}")
@@ -746,7 +746,7 @@ impl ServerRequestStream {
     ///
     /// This low-level method leaves authorization to the caller. Respond before
     /// reading another request. Unserved codes get an error response and reading
-    /// continues. Use [`Self::run`] for the authorized legacy dispatcher, including
+    /// continues. Use [`Self::run`] for authorized handler dispatch, including
     /// its caller handoff and terminal unknown-code behavior.
     ///
     /// An exclusion-list or watchlist pull from an agent that advertised a protocol
@@ -803,7 +803,7 @@ impl ServerRequestStream {
     /// transport failure. A denial or unknown code ends dispatch and attempts
     /// to send one error response. The local rejection is returned even if
     /// sending the response fails. Malformed arguments finish the stream
-    /// without a response, matching the legacy server dispatcher.
+    /// without a response.
     pub async fn run<H: Handler + Sync + ?Sized>(
         mut self,
         handler: Arc<H>,
@@ -908,10 +908,10 @@ pub enum ServerRequestOutcome {
     Unhandled(UnhandledServerRequest),
 }
 
-/// An authorized legacy request delegated to the application with its stream.
+/// An authorized request delegated to the application with its stream.
 ///
-/// Codes 2, 9, and 14 were historically returned to callers of
-/// [`crate::server::handle_authorized_with_context`]. The body excludes the
+/// [`ServerRequestStream::run`] delegates codes 2, 9, and 14 to the application.
+/// The body excludes the
 /// request code and frame length. Dropping the handoff aborts its stream.
 #[cfg(feature = "server")]
 pub struct UnhandledServerRequest {
@@ -922,7 +922,7 @@ pub struct UnhandledServerRequest {
 
 #[cfg(feature = "server")]
 impl UnhandledServerRequest {
-    /// Returns the legacy request code.
+    /// Returns the wire request code.
     #[must_use]
     pub fn code(&self) -> u32 {
         self.code
@@ -3674,7 +3674,7 @@ mod tests {
     enum Coverage {
         /// The `ServerHandle` method that sends the code.
         ServerHandle(&'static str),
-        /// The legacy `server::Connection` has no sender for the code either.
+        /// The code has no typed sender.
         NoLegacySender,
         /// The single documented exception: legacy `send_ping` (code 17).
         PingNotProvided,
@@ -3698,28 +3698,11 @@ mod tests {
     ///   pushes, the four engine commands, the signature rule push, and the
     ///   eleven `node_*` families
     ///   (`NodePackage` also covers `node_package_install`);
-    /// - no legacy `server::Connection` sender, so nothing to carry over;
+    /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
     ///   intentionally not provided on `ServerHandle`, because transport
     ///   keepalive and idle timeout (`ServerTransportOptions`) cover liveness.
     ///
-    /// The legacy surface that is not keyed by a request code maps as follows:
-    ///
-    /// - the `node()` namespace and the `node_*_authorized` and
-    ///   `node_*_with_context` variants map to `ServerHandle::node_*`, with the
-    ///   application authorizing before the call. `node().reboot()` and
-    ///   `node().shutdown()` send code 106, so they map to `node_power`, not to
-    ///   codes 4 (`Reboot`) and 21 (`Shutdown`);
-    /// - the inbound `accept_detection_event_stream`,
-    ///   `handle_detection_event_stream`, `server::handshake` and
-    ///   `respond_with_labeldb_patterns` are covered by `ServerIncoming` and
-    ///   `ServerListener`;
-    /// - `from_quinn`, `as_quinn`, `open_bi`, `accept_uni` and `peer_identity`
-    ///   are raw-transport access and intentionally not provided;
-    /// - `close` maps to `ServerSessionControl::close` and `abort`;
-    /// - the free functions `server::notify_config_update` and the deprecated
-    ///   `server::send_trusted_domain_list` map to `send_config_update_cmd` and
-    ///   `send_trusted_domain_list`.
     fn coverage(code: RequestCode) -> Coverage {
         match code {
             RequestCode::ExclusionList => handle!(send_exclusion_list),

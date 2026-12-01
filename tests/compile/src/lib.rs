@@ -196,13 +196,11 @@ pub async fn server(
 #[cfg(feature = "test-support")]
 pub fn test_support(
     environment: &review_protocol::test::TestEnvironment,
-    connection: &review_protocol::server::Connection,
+    connection: &review_protocol::session::ServerHandle,
 ) {
     environment.teardown(connection);
 }
 
-#[cfg(feature = "legacy")]
-pub mod legacy;
 
 #[cfg(feature = "client")]
 pub async fn engine_reports(
@@ -399,14 +397,13 @@ pub fn endpoint_schema(
     let _ = (scope, request, sources, day, counts, training, round, HOST);
 }
 
-/// Sends endpoint lookup and both filter reports through both engine APIs.
+/// Sends endpoint lookup and both filter reports through the session API.
 ///
 /// # Errors
-/// Returns transport failures and manager refusals from either API.
+/// Returns transport failures and manager refusals from the session API.
 #[cfg(feature = "client")]
 pub async fn endpoint_senders(
     handle: &review_protocol::session::AgentHandle,
-    legacy: &review_protocol::client::Connection,
     request: &review_protocol::types::EndpointSourcesRequest,
     training: &review_protocol::types::TrainingFilterReport,
     round: &review_protocol::types::RoundFilterReport,
@@ -414,9 +411,6 @@ pub async fn endpoint_senders(
     let _ = handle.get_endpoint_sources(request).await?;
     handle.report_training_filter(7, training).await?;
     handle.report_round_filter(-3, "host", round).await?;
-    let _ = legacy.get_endpoint_sources(request).await?;
-    legacy.report_training_filter(7, training).await?;
-    legacy.report_round_filter(-3, "host", round).await?;
     Ok(())
 }
 

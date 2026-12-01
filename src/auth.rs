@@ -6,8 +6,8 @@
 //! rules—the actual allow/deny decisions belong to the embedding
 //! application (e.g. `REview`), which implements the
 //! [`Authorizer`] trait and passes it to the server's request
-//! handler or the `node_*_authorized` methods on
-//! [`server::Connection`](crate::server::Connection).
+//! runner through [`AuthorizerV2Adapter`]. Outgoing operations are authorized
+//! by the application before calling its session handle.
 //!
 //! # Design
 //!
@@ -663,13 +663,9 @@ impl std::error::Error for AuthorizationError {}
 /// incoming request, after resolving the wire request code to a
 /// logical [`ServiceId`].  The two integration points are:
 ///
-/// - **[`server::handler::handle_authorized`](crate::server::handle_authorized)**
-///   — checks every incoming request before dispatching it to
-///   the [`Handler`](crate::server::Handler).
-/// - **`Connection::node_*_authorized` methods** (e.g.
-///   [`node_power_authorized`](crate::server::Connection::node_power_authorized))
-///   — checks authorization before sending an outgoing request
-///   to an agent.
+/// Session request runners use [`AuthorizerV2`]; wrap this trait in
+/// [`AuthorizerV2Adapter`] when admitting a session. Applications authorize
+/// outgoing requests before invoking the typed session handle.
 ///
 /// # Inputs
 ///
@@ -723,22 +719,9 @@ impl std::error::Error for AuthorizationError {}
 /// }
 /// ```
 ///
-/// To register the authorizer with the server, pass it to
-/// [`handle_authorized`](crate::server::handle_authorized):
-///
-/// ```ignore
-/// use review_protocol::auth::PeerContext;
-/// use review_protocol::server::handle_authorized;
-///
-/// // Inside a connection handler:
-/// let peer = PeerContext::new("agent-1")
-///     .with_subject("CN=agent-1");
-/// let authorizer = NodeOnly;
-/// handle_authorized(
-///     &mut handler, &mut send, &mut recv,
-///     &peer, &authorizer,
-/// ).await?;
-/// ```
+/// To register the authorizer, wrap it in [`AuthorizerV2Adapter`] and pass
+/// it with the authenticated [`AuthorizationContext`] to the session's
+/// `admit` method.
 pub trait Authorizer: Send + Sync {
     /// Checks whether `peer` is authorized to invoke `service`.
     ///
@@ -752,11 +735,8 @@ pub trait Authorizer: Send + Sync {
 /// Default authorizer that permits all requests unconditionally.
 ///
 /// `NoopAuthorizer` always returns `Ok(())`, allowing every
-/// request regardless of peer identity or target service.  It is
-/// used internally by
-/// [`handle`](crate::server::handle) to preserve
-/// backward compatibility when no authorization policy is
-/// configured.
+/// request regardless of peer identity or target service. Wrap it in
+/// [`AuthorizerV2Adapter`] when the application deliberately permits every request.
 ///
 /// Use `NoopAuthorizer` when:
 ///

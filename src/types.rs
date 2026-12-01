@@ -688,8 +688,8 @@ pub struct HostNetworkGroup {
 /// The library's suggested floor, `MIN_PROTOCOL_VERSION_REQ`, still admits
 /// `0.49.0`, so the list surfaces that hold the handshake versions check them:
 ///
-/// - The session agent's `get_exclusion_list` and `get_watchlist`, and the legacy
-///   `client::Connection`'s, refuse locally, sending nothing, unless both the
+/// - The session agent's `get_exclusion_list` and `get_watchlist`
+///   refuse locally, sending nothing, unless both the
 ///   protocol version the agent advertised and the manager's handshake reply
 ///   are `0.50.0` or later.
 /// - A session manager's request stream, in both its runner and its
@@ -697,16 +697,6 @@ pub struct HostNetworkGroup {
 ///   that advertised an earlier version with an error and does not invoke the
 ///   handler.
 ///
-/// The other surfaces hold no handshake version, and keeping `0.49.0` peers
-/// away from them is the caller's responsibility: the legacy
-/// `server::Connection`'s `send_exclusion_list` and `send_watchlist`, the legacy
-/// server dispatcher's pull handlers and the legacy agent request
-/// dispatcher's push handlers. A manager admits only agents that advertise
-/// `0.50.0` or later, by passing a `>=0.50.0` requirement to its handshake, or
-/// checks the agent's advertised `protocol_version` (the `AgentInfo` the
-/// handshake returns) before it pushes a list or answers a pull. An agent
-/// advertises the protocol version it speaks, and dispatches pushes only on a
-/// connection whose handshake reply is `0.50.0` or later.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NetworkListItem {
     /// The entry's id.

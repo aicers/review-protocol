@@ -158,9 +158,7 @@ mod tests {
                 include_bytes!("../../tests/fixtures/current/handshake-tail.bin").as_slice(),
             ),
         ] {
-            let legacy = crate::decode_agent_info(full).unwrap();
             let current = decode_agent(full, 4096).unwrap();
-            assert_eq!(legacy, current);
             assert_eq!(
                 bincode::serde::encode_to_vec(&current, bincode::config::standard()).unwrap(),
                 full
@@ -169,7 +167,6 @@ mod tests {
             assert_eq!(current.capabilities.len(), 2);
             let old = decode_agent(base, 4096).unwrap();
             assert!(old.capabilities.is_empty());
-            assert_eq!(old, crate::decode_agent_info(base).unwrap());
             let mut bad = base.to_vec();
             bad.extend_from_slice(&[2, 1, b'a']);
             assert!(matches!(
@@ -223,5 +220,345 @@ mod tests {
                 remote
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+/// The conditional-tail encode and decode of [`AgentInfo`](crate::AgentInfo).
+mod agent_info_tail {
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        net::{IpAddr, Ipv4Addr, SocketAddr},
+    };
+
+    use serde::Serialize;
+
+    use super::{decode_agent, tail};
+    use crate::session::{SessionError, decode::Budget};
+    use crate::{
+        AgentInfo, AgentInfoBase,
+        types::{AuditHealth, ManifestFormatRange, ProvisioningFingerprint, Status},
+    };
+
+    const AGENT_NAME: &str = "test-agent";
+    const AGENT_VERSION: &str = "1.0.0";
+    const PROTOCOL_VERSION: &str = "0.19.0";
+    const TRUST_EPOCH: u64 = 42;
+
+    fn config() -> bincode::config::Configuration {
+        bincode::config::standard()
+    }
+
+    fn encode<T: Serialize>(value: T) -> Vec<u8> {
+        bincode::serde::encode_to_vec(value, config()).expect("the test fixture serializes")
+    }
+
+    fn addr() -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080)
+    }
+
+    /// An `AgentInfo` advertising nothing, i.e. every tail field at its
+    /// unknown reading.
+    fn without_tail() -> AgentInfo {
+        AgentInfo {
+            agent_name: AGENT_NAME.to_string(),
+            agent_version: AGENT_VERSION.to_string(),
+            protocol_version: PROTOCOL_VERSION.to_string(),
+            addr: addr(),
+            status: Status::Ready,
+            capabilities: BTreeSet::new(),
+            active_trust_epoch: None,
+            manifest_formats: None,
+            provisioning_fingerprint: None,
+            audit_health: None,
+        }
+    }
+
+    fn capabilities() -> BTreeSet<String> {
+        [
+            crate::types::capability::REGISTRAR,
+            crate::types::capability::NODE_PACKAGE,
+        ]
+        .into_iter()
+        .map(ToString::to_string)
+        .collect()
+    }
+
+    fn manifest_formats() -> ManifestFormatRange {
+        ManifestFormatRange { min: 1, max: 2 }
+    }
+
+    fn provisioning_fingerprint() -> ProvisioningFingerprint {
+        ProvisioningFingerprint {
+            components: BTreeMap::from([("roxyd".to_string(), "sha256:abc".to_string())]),
+            domain: "example.test".to_string(),
+        }
+    }
+
+    fn audit_health() -> AuditHealth {
+        AuditHealth {
+            below_low_water: true,
+            intent_without_outcome: 3,
+        }
+    }
+
+    /// An `AgentInfo` advertising every tail field.
+    fn with_full_tail() -> AgentInfo {
+        AgentInfo {
+            capabilities: capabilities(),
+            active_trust_epoch: Some(TRUST_EPOCH),
+            manifest_formats: Some(manifest_formats()),
+            provisioning_fingerprint: Some(provisioning_fingerprint()),
+            audit_health: Some(audit_health()),
+            ..without_tail()
+        }
+    }
+
+    /// The bytes an agent that knows only the base fields would send.
+    fn base_bytes() -> Vec<u8> {
+        let info = without_tail();
+        encode((
+            &info.agent_name,
+            &info.agent_version,
+            &info.protocol_version,
+            info.addr,
+            info.status,
+        ))
+    }
+
+    /// The bytes of each tail field, in wire order.
+    fn tail_bytes() -> [Vec<u8>; 5] {
+        [
+            encode(capabilities()),
+            encode(Some(TRUST_EPOCH)),
+            encode(Some(manifest_formats())),
+            encode(Some(provisioning_fingerprint())),
+            encode(Some(audit_health())),
+        ]
+    }
+
+    /// A payload carrying the base fields and the first `fields` tail
+    /// fields.
+    fn payload_with_tail_prefix(fields: usize) -> Vec<u8> {
+        let mut buf = base_bytes();
+        for field in tail_bytes().iter().take(fields) {
+            buf.extend_from_slice(field);
+        }
+        buf
+    }
+
+    /// The wire layout is the base struct followed by the tail fields in
+    /// declaration order, which is what lets a decoder stop at any field
+    /// boundary. This also pins `AgentInfoBase` to the leading fields of
+    /// `AgentInfo`.
+    #[test]
+    fn agent_info_encodes_base_then_tail() {
+        assert_eq!(encode(with_full_tail()), payload_with_tail_prefix(5));
+    }
+
+    /// Old peer to new decoder: a payload with no tail decodes, with every
+    /// tail field at its unknown reading.
+    #[test]
+    fn decodes_payload_without_tail() {
+        let agent_info = decode_agent(&base_bytes(), 4096).unwrap();
+
+        assert_eq!(agent_info.agent_name, AGENT_NAME);
+        assert_eq!(agent_info.agent_version, AGENT_VERSION);
+        assert_eq!(agent_info.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(agent_info.addr, addr());
+        assert!(agent_info.capabilities.is_empty());
+        assert_eq!(agent_info.active_trust_epoch, None);
+        assert_eq!(agent_info.manifest_formats, None);
+        assert_eq!(agent_info.provisioning_fingerprint, None);
+        assert_eq!(agent_info.audit_health, None);
+    }
+
+    #[test]
+    fn decodes_payload_with_full_tail() {
+        let agent_info = decode_agent(&encode(with_full_tail()), 4096).unwrap();
+
+        assert_eq!(agent_info, with_full_tail());
+    }
+
+    /// New peer to old decoder: a decoder that knows only the base fields
+    /// reads them and ignores the trailing bytes.
+    #[test]
+    fn base_only_decoder_ignores_the_tail() {
+        let payload = encode(with_full_tail());
+
+        let (base, consumed) =
+            bincode::serde::borrow_decode_from_slice::<AgentInfoBase, _>(&payload, config())
+                .unwrap();
+
+        assert_eq!(base.agent_name, AGENT_NAME);
+        assert_eq!(base.agent_version, AGENT_VERSION);
+        assert_eq!(base.protocol_version, PROTOCOL_VERSION);
+        assert_eq!(base.addr, addr());
+        assert_eq!(base.status, Status::Ready);
+        assert_eq!(consumed, base_bytes().len());
+        assert!(consumed < payload.len());
+    }
+
+    /// A decoder that knows only `capabilities` reads the correct set from
+    /// a payload that also carries later fields, because each field
+    /// consumes exactly its own bytes.
+    #[test]
+    fn capabilities_only_decoder_ignores_later_fields() {
+        let payload = payload_with_tail_prefix(2);
+        let mut offset = base_bytes().len();
+
+        let decoded: Option<BTreeSet<String>> =
+            tail(&payload, &mut offset, &Budget::new(4096)).unwrap();
+
+        assert_eq!(decoded, Some(capabilities()));
+        assert!(
+            offset < payload.len(),
+            "the later tail field must be left untouched"
+        );
+    }
+
+    #[test]
+    fn decodes_every_tail_prefix() {
+        for fields in 0..=5 {
+            let agent_info = decode_agent(&payload_with_tail_prefix(fields), 4096).unwrap();
+
+            assert_eq!(
+                agent_info.capabilities,
+                if fields >= 1 {
+                    capabilities()
+                } else {
+                    BTreeSet::new()
+                },
+                "tail prefix of {fields} field(s)"
+            );
+            assert_eq!(
+                agent_info.active_trust_epoch,
+                (fields >= 2).then_some(TRUST_EPOCH),
+                "tail prefix of {fields} field(s)"
+            );
+            assert_eq!(
+                agent_info.manifest_formats,
+                (fields >= 3).then(manifest_formats),
+                "tail prefix of {fields} field(s)"
+            );
+            assert_eq!(
+                agent_info.provisioning_fingerprint,
+                (fields >= 4).then(provisioning_fingerprint),
+                "tail prefix of {fields} field(s)"
+            );
+            assert_eq!(
+                agent_info.audit_health,
+                (fields >= 5).then(audit_health),
+                "tail prefix of {fields} field(s)"
+            );
+        }
+    }
+
+    /// A tail field the peer sent as absent is skipped, not read as the end
+    /// of the tail: the fields after it still decode.
+    ///
+    /// Every other case pairs an absent field with absent successors, so a
+    /// decoder that stopped at the first `None` would pass them all. This
+    /// one interleaves the two readings and fails if the tail is ever
+    /// terminated early rather than walked to the end.
+    #[test]
+    fn absent_tail_field_does_not_end_the_tail() {
+        let agent_info = AgentInfo {
+            capabilities: capabilities(),
+            active_trust_epoch: None,
+            manifest_formats: Some(manifest_formats()),
+            provisioning_fingerprint: None,
+            audit_health: Some(audit_health()),
+            ..without_tail()
+        };
+
+        let mut payload = base_bytes();
+        payload.extend_from_slice(&encode(&agent_info.capabilities));
+        payload.extend_from_slice(&encode(Option::<u64>::None));
+        payload.extend_from_slice(&encode(agent_info.manifest_formats));
+        payload.extend_from_slice(&encode(Option::<ProvisioningFingerprint>::None));
+        payload.extend_from_slice(&encode(agent_info.audit_health));
+
+        assert_eq!(encode(&agent_info), payload);
+        assert_eq!(decode_agent(&payload, 4096).unwrap(), agent_info);
+    }
+
+    /// The other half of the forward-compatibility story: a peer that
+    /// appends a sixth field this decoder does not know about is decoded to
+    /// the five it does, and the unknown bytes are left alone.
+    #[test]
+    fn ignores_a_future_tail_field() {
+        let mut payload = payload_with_tail_prefix(5);
+        payload.extend_from_slice(&encode(Some("a field from the future")));
+
+        let agent_info = decode_agent(&payload, 4096).unwrap();
+
+        assert_eq!(agent_info, with_full_tail());
+    }
+
+    /// A tail that is present but does not decode fails the decode; it is
+    /// never read as an absent tail.
+    #[test]
+    fn truncated_tail_fails() {
+        // A two-element set whose second element is missing.
+        let mut payload = base_bytes();
+        payload.extend_from_slice(&[0x02, 0x01, b'a']);
+
+        let err = decode_agent(&payload, 4096).unwrap_err();
+        assert!(
+            matches!(err, SessionError::Malformed { .. }),
+            "unexpected error: {err}"
+        );
+
+        // A `Some(u64)` whose value is missing, after a complete
+        // `capabilities` field.
+        let mut payload = payload_with_tail_prefix(1);
+        payload.push(0x01);
+
+        let err = decode_agent(&payload, 4096).unwrap_err();
+        assert!(
+            matches!(err, SessionError::Malformed { .. }),
+            "unexpected error: {err}"
+        );
+
+        // The same payloads without the corrupt bytes decode, so the
+        // failure is the corruption and not the absence of a tail.
+        assert!(decode_agent(&base_bytes(), 4096).is_ok());
+        assert!(decode_agent(&payload_with_tail_prefix(1), 4096).is_ok());
+    }
+
+    #[test]
+    fn truncated_base_fails() {
+        let payload = base_bytes();
+        let err = decode_agent(&payload[..payload.len() - 1], 4096).unwrap_err();
+
+        assert!(
+            matches!(err, SessionError::Malformed { .. }),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// An unknown tag survives a round trip untouched, and the set's
+    /// ordering is stable.
+    #[test]
+    fn preserves_unknown_capability_tags() {
+        let tags = [
+            "future:thing",
+            crate::types::capability::ROLLBACK_SUPERVISOR,
+            crate::types::capability::COLOCATED_REVIEW,
+        ];
+        let agent_info = AgentInfo {
+            capabilities: tags.iter().map(ToString::to_string).collect(),
+            ..without_tail()
+        };
+
+        let decoded = decode_agent(&encode(&agent_info), 4096).unwrap();
+
+        assert_eq!(decoded.capabilities, agent_info.capabilities);
+        assert!(decoded.capabilities.contains("future:thing"));
+        assert_eq!(
+            decoded.capabilities.iter().collect::<Vec<_>>(),
+            vec!["colocated:review", "future:thing", "rollback-supervisor"]
+        );
     }
 }

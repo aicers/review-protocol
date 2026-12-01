@@ -546,9 +546,8 @@ Where the crate handles key material or secrets:
 - `review-protocol` is a library. There are no binaries, so `pub` on an
   item re-exported from `lib.rs` is the public API and is deliberate;
   everything else starts at `pub(crate)`.
-- Errors are `thiserror`, and callers match on the variants. `anyhow` is
-  a dependency of the `server` feature only — do not reach for it in
-  code that builds without that feature.
+- Errors are `thiserror`, and callers match on the variants. There is no
+  `anyhow` dependency.
 - No custom certificate verifier exists here. The TLS rule above is what
   keeps it that way: this crate carries QUIC with client certificates,
   where the tempting fix for a failing handshake is the one that must

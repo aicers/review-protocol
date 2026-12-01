@@ -13,7 +13,6 @@ client = [
   "async-trait",
   "bincode",
   "oinq",
-  "quinn",
   "rustls",
   "rustls-pemfile",
   "semver",
@@ -25,10 +24,8 @@ client = [
 ]
 server = [
   "async-trait",
-  "anyhow",
   "bincode",
   "oinq",
-  "quinn",
   "rustls",
   "semver",
   "thiserror",
@@ -43,20 +40,12 @@ test-support = ["client", "server", "rcgen", "tokio/rt-multi-thread"]
 rcgen = ["dep:rcgen"]
 
 [dependencies]
-anyhow = { version = "1", optional = true }
 async-trait = { version = "0.1", optional = true }
 bincode = { version = "2", features = ["serde"], optional = true }
 ipnet = { version = "2", features = ["serde"] }
 jiff = { version = "1", features = ["serde"] }
 num_enum = { version = "0.7" }
 oinq = { git = "https://github.com/petabi/oinq.git", tag = "0.14.2", optional = true }
-quinn = { version = "0.11", default-features = false, features = [
-  "log",
-  "platform-verifier",
-  "runtime-tokio",
-  "rustls-aws-lc-rs",
-  "bloom",
-], optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"], optional = true }
 rustls-pemfile = { version = "2", optional = true }
@@ -73,22 +62,15 @@ uuid = { version = "1", features = ["serde"] }
 # and network `Http` and `Arp` copies in `types::raw_event`, against the tag
 # those copies follow. giganto-client is `publish = false`, so it is a git dependency.
 giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.33.0" }
-quinn = { version = "0.11", default-features = false, features = [
-  "log",
-  "platform-verifier",
-  "runtime-tokio",
-  "rustls-aws-lc-rs",
-  "bloom",
-] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Deliberately compiles a second rustls provider (ring) into test builds, so
-# `build_endpoint` is tested the way applications such as roxyd and piglet
-# build it. Do not remove it.
+# `pem_ignores_installed_ring_provider` verifies the PEM helper selects
+# aws-lc-rs explicitly even when another provider has been installed.
 rustls = { version = "0.23", default-features = false, features = ["std", "ring"] }
-rustls-pemfile = "2"
 serde_json = "1"
 serde_bytes = "0.11"
-tokio = { version = "1", features = ["macros", "rt"] }
+# The session lifecycle race test uses a multi-thread runtime even without test-support.
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tokio-test = "0.4.4"
 
 [[example]]

@@ -2,8 +2,7 @@
 //!
 //! Every request frame is compared with bytes written out here by hand: the
 //! little-endian request code followed by the bincode 2 standard encoding of
-//! the argument, as the legacy `server::Connection` method of the same name
-//! sends it. None of them comes from `wire::request` or the session encoder.
+//! the argument. None of them comes from `wire::request` or the session encoder.
 
 use std::{
     net::{IpAddr, Ipv4Addr},
