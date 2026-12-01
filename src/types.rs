@@ -688,8 +688,8 @@ pub struct HostNetworkGroup {
 /// The library's suggested floor, `MIN_PROTOCOL_VERSION_REQ`, still admits
 /// `0.49.0`, so the list surfaces that hold the handshake versions check them:
 ///
-/// - The session agent's `get_exclusion_list` and `get_watchlist`, and the legacy
-///   `client::Connection`'s, refuse locally, sending nothing, unless both the
+/// - The session agent's `get_exclusion_list` and `get_watchlist`
+///   refuse locally, sending nothing, unless both the
 ///   protocol version the agent advertised and the manager's handshake reply
 ///   are `0.50.0` or later.
 /// - A session manager's request stream, in both its runner and its

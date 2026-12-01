@@ -617,8 +617,8 @@ pub trait Handler: Send {
     /// Handles agent request 15, the exclusion-list entries in the order sent.
     ///
     /// The peer must speak protocol `0.50.0` or later: a `0.49.0` payload can
-    /// decode as a different item list. The dispatcher has no handshake
-    /// version to check, so the caller checks it; see [`NetworkListItem`].
+    /// decode as a different item list. The application must ensure version
+    /// compatibility before dispatching list pushes; see [`NetworkListItem`].
     async fn exclusion_list(&mut self, _list: Vec<NetworkListItem>) -> Result<(), String> {
         return Err("not supported".to_string());
     }
@@ -626,8 +626,8 @@ pub trait Handler: Send {
     /// Handles agent request 16, the watchlist entries in the order sent.
     ///
     /// The peer must speak protocol `0.50.0` or later: a `0.49.0` payload can
-    /// decode as a different item list. The dispatcher has no handshake
-    /// version to check, so the caller checks it; see [`NetworkListItem`].
+    /// decode as a different item list. The application must ensure version
+    /// compatibility before dispatching list pushes; see [`NetworkListItem`].
     async fn watchlist(&mut self, _list: Vec<NetworkListItem>) -> Result<(), String> {
         return Err("not supported".to_string());
     }
@@ -651,7 +651,7 @@ pub trait Handler: Send {
     // ── Unsupervised Engine methods ────────────────────────────
     //
     // `Ok(())` means the engine accepted the request; the run's later
-    // states arrive through `client::Connection::report_run`.
+    // states arrive through `session::AgentHandle::report_run`.
 
     /// Starts the training run the request describes.
     ///

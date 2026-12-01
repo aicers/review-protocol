@@ -3091,6 +3091,16 @@ async fn agent_package_reader_preserves_legacy_io_error_kinds() {
                     Ok(false) => panic!("payload ended before the expected error"),
                     Err(error) => {
                         self.0.lock().unwrap().push(error.kind());
+                        let remaining = reader.remaining();
+                        let retry = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            reader.next_chunk(&mut chunk),
+                        )
+                        .await
+                        .expect("a failed reader must not wait for another chunk")
+                        .unwrap_err();
+                        assert_eq!(retry.kind(), std::io::ErrorKind::InvalidData);
+                        assert_eq!(reader.remaining(), remaining);
                         break;
                     }
                 }
@@ -3099,22 +3109,26 @@ async fn agent_package_reader_preserves_legacy_io_error_kinds() {
         }
     }
 
-    for (size, payload, expected) in [
+    for (size, payload, reset, expected) in [
         (
             3_u64,
             vec![0, 0, 0, 1, b'a'],
+            false,
             std::io::ErrorKind::UnexpectedEof,
         ),
         (
             1_u64,
             vec![0, 0, 0, 2, b'a', b'b'],
+            false,
             std::io::ErrorKind::InvalidData,
         ),
         (
             3_u64,
             vec![0, 0, 0, 2, b'a'],
+            false,
             std::io::ErrorKind::UnexpectedEof,
         ),
+        (3_u64, vec![], true, std::io::ErrorKind::UnexpectedEof),
     ] {
         let (_, mut incoming, manager, _) = raw_sessions(SessionOptions::legacy_compatible()).await;
         let (send, recv) = manager.open_bi().await.unwrap();
@@ -3125,46 +3139,66 @@ async fn agent_package_reader_preserves_legacy_io_error_kinds() {
         let mut handler = Handler(seen.clone());
         let context = AuthorizationContext::from_peer_context(&PeerContext::new("manager"));
         let policy = AuthorizerV2Adapter::new(NoopAuthorizer);
-        let (result, ()) = tokio::join!(
-            async {
-                incoming
-                    .accept()
-                    .await
-                    .unwrap()
-                    .run_node_authorized(&mut handler, &context, &policy)
-                    .await
-            },
-            async {
-                writer
-                    .start((109_u32.to_le_bytes(), install_request(size)))
-                    .unwrap();
-                writer.flush().await.unwrap();
-                assert_eq!(
-                    reader
-                        .read()
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                async {
+                    incoming
+                        .accept()
                         .await
                         .unwrap()
-                        .unwrap()
-                        .decode::<Result<InstallPreflight, String>>()
-                        .unwrap(),
-                    Ok(InstallPreflight::Proceed)
-                );
-                let mut send = writer.into_inner();
-                send.write_all(&payload).await.unwrap();
-                send.finish().unwrap();
-                assert_eq!(
-                    reader
-                        .read()
+                        .run_node_authorized(&mut handler, &context, &policy)
                         .await
-                        .unwrap()
-                        .unwrap()
-                        .decode::<Result<NodePackageResponse, String>>()
-                        .unwrap(),
-                    Err("handler failure".into())
-                );
-            }
-        );
-        result.unwrap();
+                },
+                async {
+                    writer
+                        .start((109_u32.to_le_bytes(), install_request(size)))
+                        .unwrap();
+                    writer.flush().await.unwrap();
+                    assert_eq!(
+                        reader
+                            .read()
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .decode::<Result<InstallPreflight, String>>()
+                            .unwrap(),
+                        Ok(InstallPreflight::Proceed)
+                    );
+                    let mut send = writer.into_inner();
+                    send.write_all(&payload).await.unwrap();
+                    if reset {
+                        send.reset(oinq::ApplicationCode::new(1).unwrap()).unwrap();
+                    } else if expected == std::io::ErrorKind::UnexpectedEof {
+                        send.finish().unwrap();
+                    }
+                    assert_eq!(
+                        reader
+                            .read()
+                            .await
+                            .unwrap()
+                            .unwrap()
+                            .decode::<Result<NodePackageResponse, String>>()
+                            .unwrap(),
+                        Err("handler failure".into())
+                    );
+                    if !reset && expected == std::io::ErrorKind::InvalidData {
+                        // The rejection must arrive even while an overrun peer
+                        // keeps its stream open without sending more bytes.
+                        send.finish().unwrap();
+                    }
+                }
+            )
+        })
+        .await
+        .expect("a failed package transfer must receive a terminal rejection");
+        if reset {
+            assert!(matches!(
+                result,
+                Ok(()) | Err(review_protocol::session::AgentRunError::Session(_))
+            ));
+        } else {
+            result.unwrap();
+        }
         assert_eq!(*seen.lock().unwrap(), [expected]);
     }
 }

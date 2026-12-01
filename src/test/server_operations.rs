@@ -1265,7 +1265,7 @@ async fn node_enroll_typed_failure() {
     test_env.teardown(&server_conn);
 }
 
-/// `Remove` round-trips through `Connection::node_package`.
+/// `Remove` round-trips through `ServerHandle::node_package`.
 #[cfg(all(feature = "client", feature = "server"))]
 #[tokio::test]
 async fn node_package_remove() {
@@ -1292,7 +1292,7 @@ async fn node_package_remove() {
     test_env.teardown(&server_conn);
 }
 
-/// `ListInstalled` round-trips through `Connection::node_package`,
+/// `ListInstalled` round-trips through `ServerHandle::node_package`,
 /// carrying two entries that differ only in `instance`.
 #[cfg(all(feature = "client", feature = "server"))]
 #[tokio::test]
@@ -1316,7 +1316,7 @@ async fn node_package_list_installed() {
     test_env.teardown(&server_conn);
 }
 
-/// `Status` round-trips through `Connection::node_package`.
+/// `Status` round-trips through `ServerHandle::node_package`.
 #[cfg(all(feature = "client", feature = "server"))]
 #[tokio::test]
 async fn node_package_status() {

@@ -240,6 +240,8 @@ streams, encapsulating protocol details behind a clean trait-based interface.
 Implement the `DetectionEventStreamHandler` trait to process detection events:
 
 ```rust
+use std::io;
+
 use review_protocol::{server::DetectionEventStreamHandler, types::DetectionEvent};
 
 struct MyEventHandler;
@@ -256,55 +258,45 @@ impl DetectionEventStreamHandler for MyEventHandler {
 }
 ```
 
-Then handle incoming streams. For a single stream:
+After admitting a session, dispatch the streams from its `ServerIncoming` owner.
+`request_handler` is an `Arc` holding the application's `server::Handler`:
 
 ```rust
-connection.accept_detection_event_stream(MyEventHandler).await?;
-```
+use review_protocol::session::ServerStream;
 
-For multiple concurrent streams, drive `accept_uni` and dispatch each
-stream to `Connection::handle_detection_event_stream` inside a `tokio::spawn`.
-The caller owns the spawn lifetime, concurrency policy, and error handling:
-
-```rust
-use std::sync::Arc;
-use review_protocol::server::Connection;
-
-let semaphore = Arc::new(tokio::sync::Semaphore::new(10));
-while let Ok(recv) = connection.accept_uni().await {
-    let permit = semaphore.clone().acquire_owned().await?;
-    let handler = MyEventHandler;
-    tokio::spawn(async move {
-        let _permit = permit;
-        let result = Connection::handle_detection_event_stream(recv, handler).await;
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "event stream ended with error");
+while let Some(stream) = incoming.accept_next().await? {
+    match stream {
+        ServerStream::DetectionEvents(receiver) => receiver.run(MyEventHandler).await?,
+        ServerStream::Requests(requests) => {
+            requests.run(request_handler.clone()).await?;
         }
-    });
+    }
 }
 ```
 
-For more details, see:
-
-- [API Documentation](src/server.rs) - Comprehensive API documentation with
-  examples
+For concurrent processing, supervise each accepted stream in a `JoinSet`, bound
+the number of active tasks, and join the tasks during shutdown. The
+[session server example](examples/session_server.rs) demonstrates admission,
+concurrency limits and task shutdown. See the [session API documentation](src/session.rs)
+for detection-event callback and error semantics.
 
 ### Integration Tests
 
 Comprehensive integration tests are available in
 `tests/unidirectional_streams.rs`, covering:
 
-- Single and multiple concurrent streams
-- Error handling and recovery
-- Protocol compatibility verification
-- Malformed data handling
+- Single, empty and multiple concurrent streams
+- Handler failure and stream-end callbacks
+- Delivery without implicit event validation
 - Large event processing
-- Concurrency limiting
+
+`tests/session_transport.rs` also covers wire compatibility, malformed frames,
+transport failures and error recovery with deliberately abnormal peers.
 
 Run tests with:
 
 ```bash
-cargo test --features client,server
+cargo test --features test-support
 ```
 
 ## License
