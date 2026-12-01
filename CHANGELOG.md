@@ -5,6 +5,17 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.0](https://github.com/aicers/review-protocol/compare/0.38.0...0.39.0) - 2026-12-01
+
+### Added
+
+- *(session)* [**breaking**] add shared graceful drain and active-exchange tracking for both roles ([#400](https://github.com/aicers/review-protocol/pull/400))
+
+### Other
+
+- *(session)* describe agent accept errors after local close ([#407](https://github.com/aicers/review-protocol/pull/407))
+- update shared instruction blocks to 0.6.6 ([#406](https://github.com/aicers/review-protocol/pull/406))
+
 ## [0.38.0](https://github.com/aicers/review-protocol/compare/0.37.0...0.38.0) - 2026-11-29
 
 ### Added
