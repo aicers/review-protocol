@@ -959,6 +959,13 @@ pub enum RawEventKind {
 
     // Network kinds appended after the existing variants.
     Arp = 70,
+
+    // Endpoint kinds added in giganto-client 0.35.0.
+    SysmonServiceStateChange = 34,
+    SysmonConfigChange = 46,
+    SysmonError = 285,
+    Amsi = 84,
+    Etw = 85,
 }
 
 impl RawEventKind {
@@ -989,6 +996,11 @@ impl RawEventKind {
                 | Self::WindowsEventLog
                 | Self::Journald
                 | Self::Auditd
+                | Self::SysmonServiceStateChange
+                | Self::SysmonConfigChange
+                | Self::SysmonError
+                | Self::Amsi
+                | Self::Etw
         )
     }
 }
@@ -1045,6 +1057,11 @@ pub enum RawEventBody {
     Journald(raw_event::Journald),
     Auditd(raw_event::Auditd),
     Arp(raw_event::Arp),
+    SysmonServiceStateChange(raw_event::SysmonServiceStateChange),
+    SysmonConfigChange(raw_event::SysmonConfigChange),
+    SysmonError(raw_event::SysmonError),
+    Amsi(raw_event::Amsi),
+    Etw(raw_event::Etw),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, Eq, PartialEq, Serialize_repr)]
@@ -5752,14 +5769,15 @@ mod host_kind_tests {
 
     #[test]
     fn host_predicate_covers_every_kind() {
-        const HOST_NUMBERS: [u32; 22] = [
-            31, 32, 33, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 47, 52, 53, 55, 56, 80, 81, 82,
+        const HOST_NUMBERS: [u32; 27] = [
+            31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 52, 53, 55, 56, 80,
+            81, 82, 84, 85, 285,
         ];
         let kinds = (0..=u32::from(u16::MAX))
             .filter_map(|n| RawEventKind::try_from(n).ok())
             .collect::<Vec<_>>();
-        assert_eq!(kinds.len(), 45);
-        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 22);
+        assert_eq!(kinds.len(), 50);
+        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 27);
         for kind in kinds {
             assert_eq!(
                 kind.is_host_kind(),

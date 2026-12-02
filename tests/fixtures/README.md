@@ -277,3 +277,14 @@ literal source boundaries `[1, 2]` and `[3, 4, 5]`. The terminal responses are
 the literal frame bodies for Proceed, terminal preflight and final success.
 These expected bytes were written from those declarations, not produced by the
 session encoder under test, and the existing fixtures are unchanged.
+
+## Raw event bodies before E1d
+
+`current/raw-event-bodies-before-e1d.json` and
+`current/raw-event-bodies-before-e1d.bin` capture the 45 bodies returned by
+`raw_event::tests::bodies()` at commit
+`bf475939defbd781304e14155c4d2cfd12ae0974`, before the five E1d variants were
+appended. They were written by a temporary capture test against those unchanged
+declarations, using `serde_json::to_vec` and bincode 2.0.1 standard serde encoding
+of the whole vector. Tests compare every existing body's current bytes against
+these snapshots and decode them back. Do not regenerate them from changed types.
