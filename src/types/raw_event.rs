@@ -18,6 +18,8 @@
 //! - [`Http`] follows tag `0.32.0`, which appends six request header fields
 //!   after `state`.
 //! - [`Arp`] follows tag `0.33.0`.
+//! - [`SysmonServiceStateChange`], [`SysmonConfigChange`], [`SysmonError`],
+//!   [`Amsi`] and [`Etw`] follow tag `0.35.0`.
 //! - [`Kerberos`] and [`Dhcp`] follow tag `0.29.2` by deliberate exception:
 //!   the fields giganto-client `0.30.0` appended to them are not copied.
 //! - Every other copy follows tag `0.29.2`.
@@ -26,8 +28,8 @@
 //!
 //! `Debug` is derived on every type except [`Http`], [`Ftp`], [`Ldap`],
 //! [`Dhcp`], [`Radius`], [`ProcessCreate`], [`RegistryValueSet`],
-//! [`FileCreateStreamHash`], [`WindowsEventLog`], [`EventData`] and
-//! [`LogField`], whose fields that can carry credentials are printed as
+//! [`FileCreateStreamHash`], [`WindowsEventLog`], [`EventData`], [`LogField`]
+//! and [`Amsi`], whose fields that can carry credentials are printed as
 //! `<redacted>`.
 
 use std::{fmt, net::IpAddr};
@@ -37,6 +39,127 @@ use uuid::Uuid;
 
 /// What a hand-written `Debug` prints in place of a credential field.
 const REDACTED: &str = "<redacted>";
+
+/// The `SysmonServiceStateChange` raw event body, copying
+/// giganto-client's `ingest::sysmon::SysmonServiceStateChange`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysmonServiceStateChange {
+    pub agent_name: String,
+    pub agent_id: String,
+    pub state: String,
+    pub version: String,
+    pub schema_version: String,
+    pub endpoint: Option<EndpointHeader>,
+}
+
+/// The `SysmonConfigChange` raw event body, copying
+/// giganto-client's `ingest::sysmon::SysmonConfigChange`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysmonConfigChange {
+    pub agent_name: String,
+    pub agent_id: String,
+    pub configuration: String,
+    pub configuration_file_hash: String,
+    pub endpoint: Option<EndpointHeader>,
+}
+
+/// The `SysmonError` raw event body, copying
+/// giganto-client's `ingest::sysmon::SysmonError`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysmonError {
+    pub agent_name: String,
+    pub agent_id: String,
+    pub id: String,
+    pub description: String,
+    pub endpoint: Option<EndpointHeader>,
+}
+
+/// The `Amsi` raw event body, copying giganto-client's `ingest::log::Amsi`.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Amsi {
+    pub app_name: String,
+    pub app_family: String,
+    pub content_name: Option<String>,
+    pub session: Option<u64>,
+    pub process_id: Option<u32>,
+    pub process_start_time: Option<i64>,
+    pub process_image: Option<String>,
+    pub user_sid: Option<String>,
+    pub content_state: String,
+    pub content_text: Option<String>,
+    pub content_bytes: Option<Vec<u8>>,
+    pub original_size: u64,
+    pub truncated: bool,
+    pub content_sha256: String,
+    pub stored_sha256: Option<String>,
+    pub suppressed_count: Option<u64>,
+    pub provider_dropped: u64,
+    pub endpoint: EndpointHeader,
+}
+
+/// The `Etw` raw event body, copying giganto-client's `ingest::log::Etw`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Etw {
+    pub provider: String,
+    pub provider_guid: Uuid,
+    pub event_id: u16,
+    pub version: u8,
+    pub level: u8,
+    pub opcode: u8,
+    pub task: u16,
+    pub keywords: u64,
+    pub process_id: u32,
+    pub thread_id: u32,
+    pub process_start_time: Option<i64>,
+    pub process_image: Option<String>,
+    pub properties: Vec<LogField>,
+    pub endpoint: EndpointHeader,
+}
+
+impl fmt::Debug for Amsi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            app_name,
+            app_family,
+            content_name: _,
+            session,
+            process_id,
+            process_start_time,
+            process_image,
+            user_sid,
+            content_state,
+            content_text: _,
+            content_bytes: _,
+            original_size,
+            truncated,
+            content_sha256,
+            stored_sha256,
+            suppressed_count,
+            provider_dropped,
+            endpoint,
+        } = self;
+        f.debug_struct("Amsi")
+            .field("app_name", app_name)
+            .field("app_family", app_family)
+            .field("content_name", &REDACTED)
+            .field("session", session)
+            .field("process_id", process_id)
+            .field("process_start_time", process_start_time)
+            .field("process_image", process_image)
+            .field("user_sid", user_sid)
+            .field("content_state", content_state)
+            .field("content_text", &REDACTED)
+            .field("content_bytes", &REDACTED)
+            .field("original_size", original_size)
+            .field("truncated", truncated)
+            .field("content_sha256", content_sha256)
+            .field("stored_sha256", stored_sha256)
+            .field("suppressed_count", suppressed_count)
+            .field("provider_dropped", provider_dropped)
+            .field("endpoint", endpoint)
+            .finish()
+    }
+}
 
 /// The `Arp` raw event body, copying giganto-client's `ingest::network::Arp`.
 ///
@@ -1715,7 +1838,7 @@ pub(super) mod tests {
     const AUDITD_BYTES: &[u8] = b"curl\0-u\0user:auditd-bytes-secret";
 
     /// The kinds and numbers the schema commits to.
-    const TABLE: [(RawEventKind, u32); 45] = [
+    const TABLE: [(RawEventKind, u32); 50] = [
         (RawEventKind::Conn, 0),
         (RawEventKind::Dns, 1),
         (RawEventKind::Http, 3),
@@ -1739,6 +1862,7 @@ pub(super) mod tests {
         (RawEventKind::ProcessCreate, 31),
         (RawEventKind::FileCreateTime, 32),
         (RawEventKind::NetworkConnect, 33),
+        (RawEventKind::SysmonServiceStateChange, 34),
         (RawEventKind::ProcessTerminate, 35),
         (RawEventKind::DriverLoad, 36),
         (RawEventKind::ImageLoad, 37),
@@ -1750,6 +1874,7 @@ pub(super) mod tests {
         (RawEventKind::RegistryValueSet, 43),
         (RawEventKind::RegistryKeyRename, 44),
         (RawEventKind::FileCreateStreamHash, 45),
+        (RawEventKind::SysmonConfigChange, 46),
         (RawEventKind::PipeEvent, 47),
         (RawEventKind::DnsQuery, 52),
         (RawEventKind::FileDelete, 53),
@@ -1761,11 +1886,14 @@ pub(super) mod tests {
         (RawEventKind::WindowsEventLog, 80),
         (RawEventKind::Journald, 81),
         (RawEventKind::Auditd, 82),
+        (RawEventKind::Amsi, 84),
+        (RawEventKind::Etw, 85),
+        (RawEventKind::SysmonError, 285),
     ];
 
     /// The kinds appended since the original body enum, in
     /// `RawEventBody` declaration order, with their numbers.
-    pub(super) const NEW_KINDS: [(RawEventKind, u8); 9] = [
+    pub(super) const NEW_KINDS: [(RawEventKind, u32); 14] = [
         (RawEventKind::DriverLoad, 36),
         (RawEventKind::CreateRemoteThread, 38),
         (RawEventKind::RawAccessRead, 39),
@@ -1775,6 +1903,11 @@ pub(super) mod tests {
         (RawEventKind::Journald, 81),
         (RawEventKind::Auditd, 82),
         (RawEventKind::Arp, 70),
+        (RawEventKind::SysmonServiceStateChange, 34),
+        (RawEventKind::SysmonConfigChange, 46),
+        (RawEventKind::SysmonError, 285),
+        (RawEventKind::Amsi, 84),
+        (RawEventKind::Etw, 85),
     ];
 
     /// Returns every `RawEventKind`, found by scanning the numbers the enum
@@ -1799,24 +1932,7 @@ pub(super) mod tests {
 
     #[test]
     fn try_from_rejects_numbers_outside_the_subset() {
-        for n in [
-            2,
-            5,
-            11,
-            12,
-            13,
-            20,
-            26,
-            30,
-            34,
-            46,
-            57,
-            62,
-            79,
-            83,
-            1000,
-            u32::MAX,
-        ] {
+        for n in [2, 5, 11, 12, 13, 20, 26, 30, 57, 62, 79, 83, 1000, u32::MAX] {
             assert!(RawEventKind::try_from(n).is_err(), "{n} was accepted");
         }
         let accepted = (0..=u32::from(u16::MAX))
@@ -1856,13 +1972,79 @@ pub(super) mod tests {
         }
     }
 
+    #[test]
+    fn existing_bodies_keep_their_json_bytes() {
+        // Captured from bf475939, before appending E1d bodies.
+        let existing: Vec<_> = bodies().into_iter().take(45).collect();
+        let fixture =
+            include_bytes!("../../tests/fixtures/current/raw-event-bodies-before-e1d.json");
+        assert_eq!(serde_json::to_vec(&existing).expect("serializes"), fixture);
+        let decoded: Vec<RawEventBody> = serde_json::from_slice(fixture).expect("deserializes");
+        assert_eq!(decoded, existing);
+    }
+
+    #[test]
+    fn amsi_debug_redacts_content_and_keeps_every_other_field() {
+        let mut checked = 0;
+        for body in bodies_with_and_without_endpoint() {
+            let RawEventBody::Amsi(copy) = body else {
+                continue;
+            };
+            checked += 1;
+            let upstream: giganto_client::ingest::log::Amsi =
+                serde_json::from_str(&serde_json::to_string(&copy).expect("serializes"))
+                    .expect("upstream reads AMSI");
+            let mut expected = format!("{upstream:?}");
+            for (name, value) in [
+                ("content_name", format!("{:?}", copy.content_name)),
+                ("content_text", format!("{:?}", copy.content_text)),
+                ("content_bytes", format!("{:?}", copy.content_bytes)),
+            ] {
+                expected = expected.replace(
+                    &format!("{name}: {value}"),
+                    &format!("{name}: {REDACTED:?}"),
+                );
+            }
+            assert_eq!(format!("{copy:?}"), expected);
+            for rendered in [format!("{copy:?}"), format!("{copy:#?}")] {
+                assert_eq!(rendered.matches(REDACTED).count(), 3, "{rendered}");
+                for secret in ["amsi-content-name-secret", "amsi-content-text-secret"] {
+                    assert!(!rendered.contains(secret), "{rendered}");
+                }
+                assert!(
+                    !rendered.contains(&format!("{:?}", b"amsi-content-bytes-secret".to_vec()))
+                );
+            }
+        }
+        assert_eq!(checked, 2);
+    }
+
+    #[test]
+    fn etw_debug_redacts_property_values_and_keeps_names() {
+        let mut checked = 0;
+        for body in bodies() {
+            let RawEventBody::Etw(copy) = body else {
+                continue;
+            };
+            checked += 1;
+            for rendered in [format!("{copy:?}"), format!("{copy:#?}")] {
+                assert_eq!(rendered.matches(REDACTED).count(), 2, "{rendered}");
+                assert!(rendered.contains("CommandLine"), "{rendered}");
+                assert!(rendered.contains("Payload"), "{rendered}");
+                assert!(!rendered.contains("etw-text-secret"), "{rendered}");
+                assert!(!rendered.contains(&format!("{:?}", b"etw-bytes-secret".to_vec())));
+            }
+        }
+        assert_eq!(checked, 1);
+    }
+
     /// Checks one direction only: every kind here exists in giganto-client
     /// under the same number and name. Kinds only giganto-client has are not
     /// checked, so giganto-client adding a kind never breaks this crate.
     #[test]
     fn kinds_exist_in_giganto_client_with_same_number_and_name() {
         let kinds = scanned_kinds();
-        assert_eq!(kinds.len(), 45);
+        assert_eq!(kinds.len(), 50);
         for kind in kinds {
             let number = u32::from(kind);
             let giganto = giganto_client::RawEventKind::try_from(number)
@@ -1951,6 +2133,10 @@ pub(super) mod tests {
             RawEventBody::RawAccessRead(body) => body.endpoint = None,
             RawEventBody::ProcessAccess(body) => body.endpoint = None,
             RawEventBody::RegistryObjectAddDel(body) => body.endpoint = None,
+            RawEventBody::SysmonServiceStateChange(body) => body.endpoint = None,
+            RawEventBody::SysmonConfigChange(body) => body.endpoint = None,
+            RawEventBody::SysmonError(body) => body.endpoint = None,
+
             RawEventBody::Conn(_)
             | RawEventBody::Dns(_)
             | RawEventBody::Http(_)
@@ -1976,7 +2162,9 @@ pub(super) mod tests {
             | RawEventBody::WindowsEventLog(_)
             | RawEventBody::Journald(_)
             | RawEventBody::Auditd(_)
-            | RawEventBody::Arp(_) => {}
+            | RawEventBody::Arp(_)
+            | RawEventBody::Amsi(_)
+            | RawEventBody::Etw(_) => {}
         }
         body
     }
@@ -2019,9 +2207,44 @@ pub(super) mod tests {
         variants
     }
 
+    /// Returns AMSI and ETW with optional fields absent and ETW properties empty.
+    fn e1d_log_bodies_without_options() -> Vec<RawEventBody> {
+        bodies()
+            .into_iter()
+            .filter_map(|body| match body {
+                RawEventBody::Amsi(mut body) => {
+                    body.endpoint.clock_offset = None;
+                    body.endpoint.default_route_ip = None;
+                    body.endpoint.process_key = None;
+                    body.content_name = None;
+                    body.session = None;
+                    body.process_id = None;
+                    body.process_start_time = None;
+                    body.process_image = None;
+                    body.user_sid = None;
+                    body.content_text = None;
+                    body.content_bytes = None;
+                    body.stored_sha256 = None;
+                    body.suppressed_count = None;
+                    Some(RawEventBody::Amsi(body))
+                }
+                RawEventBody::Etw(mut body) => {
+                    body.endpoint.clock_offset = None;
+                    body.endpoint.default_route_ip = None;
+                    body.endpoint.process_key = None;
+                    body.process_start_time = None;
+                    body.process_image = None;
+                    body.properties.clear();
+                    Some(RawEventBody::Etw(body))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Returns [`bodies`] followed by every body that [`without_endpoint`]
     /// changes, so that each Sysmon kind appears with its header `Some` and
-    /// `None`.
+    /// `None`, plus the E1d bodies with their optional fields absent.
     pub(in crate::types) fn bodies_with_and_without_endpoint() -> Vec<RawEventBody> {
         let bodies = bodies();
         let stripped: Vec<_> = bodies
@@ -2030,7 +2253,11 @@ pub(super) mod tests {
             .map(without_endpoint)
             .filter(|body| !bodies.contains(body))
             .collect();
-        bodies.into_iter().chain(stripped).collect()
+        bodies
+            .into_iter()
+            .chain(stripped)
+            .chain(e1d_log_bodies_without_options())
+            .collect()
     }
 
     #[allow(clippy::too_many_lines)] // One synthetic body per kind.
@@ -2893,6 +3120,73 @@ pub(super) mod tests {
                 endpoint: endpoint_header(22),
             }),
             RawEventBody::Arp(arp()),
+            RawEventBody::SysmonServiceStateChange(SysmonServiceStateChange {
+                agent_name: s("sysmon-service-agent"),
+                agent_id: s("sysmon-service-id"),
+                state: s("Started"),
+                version: s("15.15"),
+                schema_version: s("4.90"),
+                endpoint: Some(endpoint_header(23)),
+            }),
+            RawEventBody::SysmonConfigChange(SysmonConfigChange {
+                agent_name: s("sysmon-config-agent"),
+                agent_id: s("sysmon-config-id"),
+                configuration: s("sysmon.xml"),
+                configuration_file_hash: s("SHA256=config-hash"),
+                endpoint: Some(endpoint_header(24)),
+            }),
+            RawEventBody::SysmonError(SysmonError {
+                agent_name: s("sysmon-error-agent"),
+                agent_id: s("sysmon-error-id"),
+                id: s("error-id"),
+                description: s("error-description"),
+                endpoint: Some(endpoint_header(25)),
+            }),
+            RawEventBody::Amsi(Amsi {
+                app_name: s("PowerShell"),
+                app_family: s("script"),
+                content_name: Some(s("amsi-content-name-secret")),
+                session: Some(0x1_0000_0001),
+                process_id: Some(1234),
+                process_start_time: Some(-1_700_000_000_000_000_000),
+                process_image: Some(s("powershell.exe")),
+                user_sid: Some(s("S-1-5-21")),
+                content_state: s("captured"),
+                content_text: Some(s("amsi-content-text-secret")),
+                content_bytes: Some(b"amsi-content-bytes-secret".to_vec()),
+                original_size: 4096,
+                truncated: true,
+                content_sha256: s("content-sha256"),
+                stored_sha256: Some(s("stored-sha256")),
+                suppressed_count: Some(13),
+                provider_dropped: 17,
+                endpoint: endpoint_header(26),
+            }),
+            RawEventBody::Etw(Etw {
+                provider: s("etw-provider"),
+                provider_guid: Uuid::from_bytes([0x12; 16]),
+                event_id: 513,
+                version: 2,
+                level: 3,
+                opcode: 4,
+                task: 1025,
+                keywords: 0x1_0000_0002,
+                process_id: 5678,
+                thread_id: 9012,
+                process_start_time: Some(1_700_000_000_000_000_001),
+                process_image: Some(s("etw.exe")),
+                properties: vec![
+                    LogField {
+                        name: s("CommandLine"),
+                        value: LogValue::Text(s("etw-text-secret")),
+                    },
+                    LogField {
+                        name: s("Payload"),
+                        value: LogValue::Bytes(b"etw-bytes-secret".to_vec()),
+                    },
+                ],
+                endpoint: endpoint_header(27),
+            }),
         ]
     }
 
@@ -2920,6 +3214,11 @@ pub(super) mod tests {
             format!("{:?}", JOURNALD_BYTES.to_vec()),
             format!("{AUDITD_TEXT:?}"),
             format!("{:?}", AUDITD_BYTES.to_vec()),
+            format!("{:?}", "amsi-content-name-secret"),
+            format!("{:?}", "amsi-content-text-secret"),
+            format!("{:?}", b"amsi-content-bytes-secret".to_vec()),
+            format!("{:?}", "etw-text-secret"),
+            format!("{:?}", b"etw-bytes-secret".to_vec()),
         ];
         for body in bodies_with_and_without_endpoint() {
             let rendered = format!("{body:?}");
@@ -2949,6 +3248,10 @@ pub(super) mod tests {
                     true,
                     r#"records: Some([AuditRecord { record_type: "EXECVE", fields: [LogField { name: "a1", value: "<redacted>" }] }, AuditRecord { record_type: "PROCTITLE", fields: [LogField { name: "proctitle", value: "<redacted>" }] }])"#,
                 ),
+                RawEventBody::Amsi(_) => (true, r#"app_name: "PowerShell""#),
+                RawEventBody::Etw(body) => {
+                    (!body.properties.is_empty(), r#"provider: "etw-provider""#)
+                }
                 _ => (false, ""),
             };
             assert_eq!(rendered.contains(REDACTED), has_credentials, "{rendered}");
@@ -3067,9 +3370,10 @@ pub(super) mod tests {
     }
 }
 
-/// Maps giganto-client 0.33.0's host header, Sysmon, log, `Http` and `Arp`
+/// Maps giganto-client 0.35.0's host header, Sysmon, log, `Http` and `Arp`
 /// structs to their copies here; the first three still follow 0.31.0 and
-/// `Http` follows 0.32.0. Every conversion destructures without `..` and every
+/// `Http` follows 0.32.0 and `Arp` follows 0.33.0. The E1d copies follow
+/// 0.35.0. Every conversion destructures without `..` and every
 /// enum match has no wildcard, so a field or variant giganto-client adds or
 /// renames fails to compile here. Kerberos and Dhcp are not mapped: their
 /// copies deliberately stay at giganto-client 0.29.2.
@@ -3222,6 +3526,92 @@ mod giganto_field_mapping {
                 }
             }
         };
+    }
+
+    sysmon!(sysmon_service_state_change: g_sysmon::SysmonServiceStateChange => SysmonServiceStateChange {
+        agent_name, agent_id, state, version, schema_version,
+    });
+    sysmon!(sysmon_config_change: g_sysmon::SysmonConfigChange => SysmonConfigChange {
+        agent_name, agent_id, configuration, configuration_file_hash,
+    });
+    sysmon!(sysmon_error: g_sysmon::SysmonError => SysmonError {
+        agent_name, agent_id, id, description,
+    });
+    fn amsi(value: g_log::Amsi) -> Amsi {
+        let g_log::Amsi {
+            app_name,
+            app_family,
+            content_name,
+            session,
+            process_id,
+            process_start_time,
+            process_image,
+            user_sid,
+            content_state,
+            content_text,
+            content_bytes,
+            original_size,
+            truncated,
+            content_sha256,
+            stored_sha256,
+            suppressed_count,
+            provider_dropped,
+            endpoint,
+        } = value;
+        Amsi {
+            app_name,
+            app_family,
+            content_name,
+            session,
+            process_id,
+            process_start_time,
+            process_image,
+            user_sid,
+            content_state,
+            content_text,
+            content_bytes,
+            original_size,
+            truncated,
+            content_sha256,
+            stored_sha256,
+            suppressed_count,
+            provider_dropped,
+            endpoint: header(endpoint),
+        }
+    }
+    fn etw(value: g_log::Etw) -> Etw {
+        let g_log::Etw {
+            provider,
+            provider_guid,
+            event_id,
+            version,
+            level,
+            opcode,
+            task,
+            keywords,
+            process_id,
+            thread_id,
+            process_start_time,
+            process_image,
+            properties,
+            endpoint,
+        } = value;
+        Etw {
+            provider,
+            provider_guid,
+            event_id,
+            version,
+            level,
+            opcode,
+            task,
+            keywords,
+            process_id,
+            thread_id,
+            process_start_time,
+            process_image,
+            properties: properties.into_iter().map(log_field).collect(),
+            endpoint: header(endpoint),
+        }
     }
 
     sysmon!(process_create: g_sysmon::ProcessCreate => ProcessCreate {
@@ -3572,6 +3962,14 @@ mod giganto_field_mapping {
                 RawEventBody::WindowsEventLog(copy) => assert_maps(copy, windows_event_log),
                 RawEventBody::Journald(copy) => assert_maps(copy, journald),
                 RawEventBody::Auditd(copy) => assert_maps(copy, auditd),
+                RawEventBody::SysmonServiceStateChange(copy) => {
+                    assert_maps(copy, sysmon_service_state_change);
+                }
+                RawEventBody::SysmonConfigChange(copy) => assert_maps(copy, sysmon_config_change),
+                RawEventBody::SysmonError(copy) => assert_maps(copy, sysmon_error),
+                RawEventBody::Amsi(copy) => assert_maps(copy, amsi),
+                RawEventBody::Etw(copy) => assert_maps(copy, etw),
+
                 RawEventBody::Conn(_)
                 | RawEventBody::Dns(_)
                 | RawEventBody::Http(_)
@@ -3598,8 +3996,9 @@ mod giganto_field_mapping {
             }
             mapped += 1;
         }
-        // 19 Sysmon bodies with a header and without, and 3 log bodies.
-        assert_eq!(mapped, 19 * 2 + 3);
+        // 22 Sysmon bodies with and without headers, 3 logs, and 2 E1d
+        // log bodies with all optional fields present and absent.
+        assert_eq!(mapped, 22 * 2 + 3 + 2 * 2);
     }
 
     #[test]
@@ -3711,11 +4110,13 @@ mod bincode_tests {
 
     #[test]
     fn kind_serializes_as_number_in_bincode() {
+        assert_eq!(encode(&RawEventKind::SysmonError), [0xfb, 0x1d, 0x01]);
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 45);
+        assert_eq!(kinds.len(), 50);
         for (kind, number) in NEW_KINDS {
-            assert_eq!(encode(&kind), [number], "{kind:?}");
-            assert_eq!(decode::<RawEventKind>(&[number]), kind);
+            let bytes = encode(&number);
+            assert_eq!(encode(&kind), bytes, "{kind:?}");
+            assert_eq!(decode::<RawEventKind>(&bytes), kind);
         }
         for kind in kinds {
             let bytes = encode(&kind);
@@ -3786,7 +4187,73 @@ mod bincode_tests {
             RawEventBody::Journald(_) => RawEventKind::Journald,
             RawEventBody::Auditd(_) => RawEventKind::Auditd,
             RawEventBody::Arp(_) => RawEventKind::Arp,
+            RawEventBody::SysmonServiceStateChange(_) => RawEventKind::SysmonServiceStateChange,
+            RawEventBody::SysmonConfigChange(_) => RawEventKind::SysmonConfigChange,
+            RawEventBody::SysmonError(_) => RawEventKind::SysmonError,
+            RawEventBody::Amsi(_) => RawEventKind::Amsi,
+            RawEventBody::Etw(_) => RawEventKind::Etw,
         }
+    }
+
+    #[test]
+    fn existing_bodies_keep_their_bincode_bytes() {
+        // Captured from bf475939, before appending E1d bodies.
+        let existing: Vec<_> = bodies().into_iter().take(45).collect();
+        let fixture =
+            include_bytes!("../../tests/fixtures/current/raw-event-bodies-before-e1d.bin");
+        assert_eq!(encode(&existing), fixture);
+        assert_eq!(decode::<Vec<RawEventBody>>(fixture), existing);
+    }
+
+    #[test]
+    fn e1d_bodies_follow_tag_0_35_0_wire_layout() {
+        macro_rules! check {
+            ($body:expr, $copy:expr, $upstream:ty, $index:expr) => {{
+                let upstream: $upstream =
+                    serde_json::from_str(&serde_json::to_string($copy).expect("serializes"))
+                        .expect("upstream reads the copy");
+                let payload = encode(&upstream);
+                assert_eq!(encode($copy), payload, "tag 0.35.0 field order");
+                let mut expected = vec![$index];
+                expected.extend(payload);
+                assert_eq!(encode($body), expected);
+                assert_eq!(&decode::<RawEventBody>(&expected), $body);
+            }};
+        }
+        let mut checked = 0;
+        for body in bodies_with_and_without_endpoint() {
+            match &body {
+                RawEventBody::SysmonServiceStateChange(copy) => check!(
+                    &body,
+                    copy,
+                    giganto_client::ingest::sysmon::SysmonServiceStateChange,
+                    45
+                ),
+                RawEventBody::SysmonConfigChange(copy) => {
+                    check!(
+                        &body,
+                        copy,
+                        giganto_client::ingest::sysmon::SysmonConfigChange,
+                        46
+                    );
+                }
+                RawEventBody::SysmonError(copy) => {
+                    check!(&body, copy, giganto_client::ingest::sysmon::SysmonError, 47);
+                }
+                RawEventBody::Amsi(copy) => {
+                    check!(&body, copy, giganto_client::ingest::log::Amsi, 48);
+                }
+                RawEventBody::Etw(copy) => {
+                    check!(&body, copy, giganto_client::ingest::log::Etw, 49);
+                }
+                _ => continue,
+            }
+            checked += 1;
+        }
+        assert_eq!(
+            checked, 10,
+            "each new body with and without optional fields"
+        );
     }
 
     #[test]

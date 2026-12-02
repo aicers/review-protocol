@@ -900,7 +900,8 @@ impl DetectionEvent {
     ///     (`endpoint_id.to_string()`).
     /// 12. For [`Target::RawEvent`] whose body has a host header (a Sysmon
     ///     body whose `endpoint` is `Some`, or a [`WindowsEventLog`],
-    ///     [`Journald`] or [`Auditd`] body): `sensor` equals the header's
+    ///     [`Journald`], [`Auditd`], [`super::raw_event::Amsi`] or
+    ///     [`super::raw_event::Etw`] body): `sensor` equals the header's
     ///     `endpoint_id` as a lowercase hyphenated UUID string. A Sysmon body
     ///     whose `endpoint` is `None` is not checked by this rule, and a
     ///     Sysmon body's `agent_id` is never compared.
@@ -1116,12 +1117,17 @@ fn raw_event_body_kind(body: &RawEventBody) -> RawEventKind {
         RawEventBody::Journald(_) => RawEventKind::Journald,
         RawEventBody::Auditd(_) => RawEventKind::Auditd,
         RawEventBody::Arp(_) => RawEventKind::Arp,
+        RawEventBody::SysmonServiceStateChange(_) => RawEventKind::SysmonServiceStateChange,
+        RawEventBody::SysmonConfigChange(_) => RawEventKind::SysmonConfigChange,
+        RawEventBody::SysmonError(_) => RawEventKind::SysmonError,
+        RawEventBody::Amsi(_) => RawEventKind::Amsi,
+        RawEventBody::Etw(_) => RawEventKind::Etw,
     }
 }
 
 /// Returns the host header of a raw event body: the `endpoint` of a Sysmon
-/// body when it is `Some`, and that of a log body always. The match has no
-/// wildcard, so a variant added to `RawEventBody` must be handled here.
+/// body when it is `Some`, and that of a log, AMSI or ETW body always.
+/// The match has no wildcard, so a variant added to `RawEventBody` must be handled here.
 fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
     match body {
         RawEventBody::Conn(_)
@@ -1169,6 +1175,11 @@ fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
         RawEventBody::WindowsEventLog(body) => Some(&body.endpoint),
         RawEventBody::Journald(body) => Some(&body.endpoint),
         RawEventBody::Auditd(body) => Some(&body.endpoint),
+        RawEventBody::SysmonServiceStateChange(body) => body.endpoint.as_ref(),
+        RawEventBody::SysmonConfigChange(body) => body.endpoint.as_ref(),
+        RawEventBody::SysmonError(body) => body.endpoint.as_ref(),
+        RawEventBody::Amsi(body) => Some(&body.endpoint),
+        RawEventBody::Etw(body) => Some(&body.endpoint),
     }
 }
 
@@ -2342,7 +2353,7 @@ mod tests {
         covered.sort_unstable();
         covered.dedup();
         assert_eq!(covered.len(), total, "one body per kind");
-        assert_eq!(covered.len(), 45, "every raw event kind");
+        assert_eq!(covered.len(), 50, "every raw event kind");
     }
 
     #[test]
@@ -2425,16 +2436,18 @@ mod tests {
                 DetectionEventError::RawEventWithoutSensor
             );
         }
-        // 19 Sysmon bodies with a header, and 3 log bodies.
-        assert_eq!(checked, 22);
+        // 22 Sysmon bodies with headers, 3 logs, and AMSI/ETW with
+        // optional fields present and absent.
+        assert_eq!(checked, 22 + 3 + 2 * 2);
     }
 
     #[test]
     fn validate_skips_rule_12_for_sysmon_bodies_without_header() {
         let mut checked = 0;
         for body in raw_event::tests::bodies_with_and_without_endpoint() {
-            // The Sysmon kinds are numbered 31 to 56.
-            let sysmon = (31..=56).contains(&u32::from(raw_event_body_kind(&body)));
+            // Sysmon error is 285; the other Sysmon kinds are 31 to 56.
+            let number = u32::from(raw_event_body_kind(&body));
+            let sysmon = (31..=56).contains(&number) || number == 285;
             if !sysmon || raw_event_body_endpoint(&body).is_some() {
                 continue;
             }
@@ -2459,7 +2472,7 @@ mod tests {
             );
         }
         // Every Sysmon kind, without its header.
-        assert_eq!(checked, 19);
+        assert_eq!(checked, 22);
     }
 
     #[test]
@@ -3252,7 +3265,12 @@ mod bincode_tests {
             | RawEventBody::WindowsEventLog(_)
             | RawEventBody::Journald(_)
             | RawEventBody::Auditd(_)
-            | RawEventBody::Arp(_) => false,
+            | RawEventBody::Arp(_)
+            | RawEventBody::SysmonServiceStateChange(_)
+            | RawEventBody::SysmonConfigChange(_)
+            | RawEventBody::SysmonError(_)
+            | RawEventBody::Amsi(_)
+            | RawEventBody::Etw(_) => false,
         }
     }
 
