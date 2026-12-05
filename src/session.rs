@@ -26,8 +26,9 @@
 //! With the client feature, `AgentConnector::bind` or `AgentConnector::from_socket`
 //! accepts TLS policy, transport windows, and explicit session limits.
 //! `client_config_from_pem` builds client-authenticated rustls configuration from
-//! PEM chain, key, and roots using an explicit aws-lc-rs provider; `ClientPemError`
-//! distinguishes missing chain, key, roots, PEM parsing, and rustls rejection.
+//! PEM chain, key, and roots, offering only X25519MLKEM768 over TLS 1.3 using an
+//! explicit aws-lc-rs provider; `ClientPemError` distinguishes missing chain, key,
+//! roots, PEM parsing, and rustls rejection.
 //! `connect` takes the server name used for TLS verification and the complete agent
 //! handshake claims. Established sessions retain endpoint resources after the
 //! connector is dropped. Use `local_addr`, `close`, and `wait_idle` for endpoint

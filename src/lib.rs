@@ -8,10 +8,11 @@
 //! Sessions provide agent defaults (5-second keepalive,
 //! maximum connection receive credit, and a 30-second idle timeout); server
 //! defaults are unchanged. With `client`, `session::client_config_from_pem` builds
-//! client TLS using an explicit aws-lc-rs provider. Detection event senders offer
-//! `finish_and_wait` for transport receipt through FIN, with a matchable peer stop
-//! code. Agent runners distinguish response write failures from failures outside
-//! response writing through `AgentRunError`. See [`session`] for lifecycle details.
+//! client TLS offering only X25519MLKEM768 over TLS 1.3 using an explicit aws-lc-rs
+//! provider. Detection event senders offer `finish_and_wait` for transport receipt
+//! through FIN, with a matchable peer stop code. Agent runners distinguish response
+//! write failures from failures outside response writing through `AgentRunError`.
+//! See [`session`] for lifecycle details.
 //!
 //! ## Public modules
 //!

@@ -29,9 +29,10 @@ With the `client` feature, `session::AgentTransportOptions::default()` uses
 30-second idle timeout. Server defaults are unchanged.
 `session::client_config_from_pem(chain, key, roots)` accepts PEM bytes and returns
 an `Arc<rustls::ClientConfig>` for `AgentConnector`, using an explicit aws-lc-rs
-provider. Each root input may contain several certificates; `ClientPemError`
-distinguishes missing chain, key or roots, malformed PEM, and rustls rejection.
-Applications still select their rustls dependency and features.
+provider offering only X25519MLKEM768 over TLS 1.3. Each root input may contain
+several certificates; `ClientPemError` distinguishes missing chain, key or roots,
+malformed PEM, and rustls rejection.
+Applications may also supply their own TLS configuration to `AgentConnector`.
 
 `DetectionEventSender::finish` flushes and queues FIN. Use `finish_and_wait` to
 also wait for transport receipt through FIN. A peer stop during flushing,

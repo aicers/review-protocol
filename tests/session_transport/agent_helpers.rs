@@ -176,6 +176,8 @@ fn pem_ignores_installed_ring_provider() {
     const CHILD: &str = "REVIEW_PROTOCOL_PEM_PROVIDER_CHILD";
     const NAME: &str = "agent_helpers::pem_ignores_installed_ring_provider";
     if std::env::var_os(CHILD).is_some() {
+        // Ring is deliberately the process default to test provider independence.
+        #[allow(deprecated)]
         rustls::crypto::ring::default_provider()
             .install_default()
             .unwrap();

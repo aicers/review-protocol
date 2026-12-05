@@ -553,6 +553,15 @@ Where the crate handles key material or secrets:
   where the tempting fix for a failing handshake is the one that must
   never be taken.
 
+## TLS key exchange settings
+
+1. Default profile: `default_profile_provider` in `src/session/pem.rs` defines
+   X25519MLKEM768 with only TLS 1.3 cipher suites; `client_config_from_pem` uses
+   this provider with TLS 1.3 only.
+2. Clients toward external services that keep library defaults, with the reason:
+   None.
+3. Remaining exceptions: None.
+
 ## Features
 
 `client`, `server`, `tokio`, `test-support`, and `rcgen`. They are not

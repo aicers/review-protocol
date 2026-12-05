@@ -87,18 +87,22 @@ fn server_tls(
     )
 }
 
+// Keep testing application-supplied TLS policy with a different crypto provider.
+#[allow(deprecated)]
+fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 fn client_endpoint(trusted_server: &Certificate, certificate: &Certificate) -> Endpoint {
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots(trusted_server))
-    .with_client_auth_cert(
-        vec![certificate.der.clone()],
-        PrivatePkcs8KeyDer::from(certificate.key.clone()).into(),
-    )
-    .unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots(trusted_server))
+        .with_client_auth_cert(
+            vec![certificate.der.clone()],
+            PrivatePkcs8KeyDer::from(certificate.key.clone()).into(),
+        )
+        .unwrap();
     Endpoint::client(Arc::new(config), LOOPBACK, TransportOptions::default()).unwrap()
 }
 
@@ -1019,17 +1023,15 @@ async fn agent_connector_deadline_covers_connection_establishment() {
 
     let server = Certificate::generate();
     let client = Certificate::generate();
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots(&server))
-    .with_client_auth_cert(
-        vec![client.der.clone()],
-        PrivatePkcs8KeyDer::from(client.key.clone()).into(),
-    )
-    .unwrap();
+    let tls = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots(&server))
+        .with_client_auth_cert(
+            vec![client.der.clone()],
+            PrivatePkcs8KeyDer::from(client.key.clone()).into(),
+        )
+        .unwrap();
     let mut session = SessionOptions::legacy_compatible();
     session.operation_timeout = Some(Duration::from_millis(50));
     let connector = AgentConnector::bind(
@@ -1073,17 +1075,15 @@ async fn agent_connector_preserves_tls_name_and_session_lifetime() {
     let server = Certificate::generate();
     let client = Certificate::generate();
     let listener = ServerListener::bind(LOOPBACK, server_tls(&server, &client), options()).unwrap();
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots(&server))
-    .with_client_auth_cert(
-        vec![client.der.clone()],
-        PrivatePkcs8KeyDer::from(client.key.clone()).into(),
-    )
-    .unwrap();
+    let tls = rustls::ClientConfig::builder_with_provider(ring_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots(&server))
+        .with_client_auth_cert(
+            vec![client.der.clone()],
+            PrivatePkcs8KeyDer::from(client.key.clone()).into(),
+        )
+        .unwrap();
     let connector = AgentConnector::bind(
         LOOPBACK,
         Arc::new(tls),
