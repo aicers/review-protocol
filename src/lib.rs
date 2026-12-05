@@ -199,7 +199,7 @@ pub use server::DetectionEventStreamHandler;
 pub use self::protocol_error::ProtocolErrorKind;
 use crate::types::{AuditHealth, ManifestFormatRange, ProvisioningFingerprint, Status};
 
-/// The wire protocol version this crate's surface implements (`0.55.0`).
+/// The wire protocol version this crate's surface implements (`0.56.0`).
 ///
 /// This is the **protocol** version, and it is neither the crate version nor
 /// derived from it. The two namespaces are unrelated in meaning and decades
@@ -217,7 +217,7 @@ use crate::types::{AuditHealth, ManifestFormatRange, ProvisioningFingerprint, St
 ///
 /// The value is maintained by hand, and nothing in this crate can check it
 /// against the deployed fleet.
-pub const PROTOCOL_VERSION: &str = "0.55.0";
+pub const PROTOCOL_VERSION: &str = "0.56.0";
 
 /// The protocol version requirement a manager that intends to route the
 /// `node.package` (code 109) and `node.enroll` (code 110) request families
@@ -404,7 +404,7 @@ struct AgentInfoBase {
 mod tests {
     #[test]
     fn protocol_version_constants() {
-        assert_eq!(crate::PROTOCOL_VERSION, "0.55.0");
+        assert_eq!(crate::PROTOCOL_VERSION, "0.56.0");
         assert_eq!(crate::MIN_PROTOCOL_VERSION_REQ, ">=0.49.0");
     }
 }

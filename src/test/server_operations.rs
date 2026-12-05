@@ -919,6 +919,139 @@ async fn node_time_sync() {
 
 #[cfg(all(feature = "client", feature = "server"))]
 #[tokio::test]
+async fn node_hosts() {
+    use crate::types::node::{
+        NodeHostsConflict, NodeHostsEntry, NodeHostsRequest, NodeHostsResponse,
+    };
+
+    fn request() -> NodeHostsRequest {
+        NodeHostsRequest::Replace {
+            entries: vec![NodeHostsEntry {
+                host: "sensor".into(),
+                address: Some("192.0.2.1".parse().unwrap()),
+                names: vec!["sensor.example.com".into()],
+            }],
+        }
+    }
+    fn response() -> NodeHostsResponse {
+        NodeHostsResponse::Done {
+            conflicts: vec![NodeHostsConflict {
+                name: "sensor.example.com".into(),
+                existing: "2001:db8::1".parse().unwrap(),
+                requested: "192.0.2.1".parse().unwrap(),
+            }],
+        }
+    }
+    struct HostsHandler;
+    #[async_trait::async_trait]
+    impl crate::request::Handler for HostsHandler {
+        async fn node_hosts(&mut self, req: NodeHostsRequest) -> Result<NodeHostsResponse, String> {
+            if req == (NodeHostsRequest::Replace { entries: vec![] }) {
+                return Err("host table is read-only".into());
+            }
+            assert_eq!(req, request());
+            Ok(response())
+        }
+    }
+
+    let env = TEST_ENV.lock().await;
+    let (server, _requests, _agent, mut incoming) = env.setup().await;
+    let task = tokio::spawn(async move {
+        for _ in 0..3 {
+            incoming
+                .accept()
+                .await
+                .unwrap()
+                .run(&mut HostsHandler, |command| {
+                    assert_eq!(command.service_id(), crate::service_id::NODE_HOSTS_REPLACE);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+    });
+    assert_eq!(server.node_hosts(request()).await.unwrap(), response());
+    assert!(
+        matches!(server.node_hosts(NodeHostsRequest::Replace { entries: vec![] }).await,
+        Err(crate::session::SessionError::RemoteRejection(reason)) if reason == "host table is read-only")
+    );
+    let invalid = NodeHostsRequest::Replace {
+        entries: vec![NodeHostsEntry {
+            host: "bad#name".into(),
+            address: None,
+            names: vec![],
+        }],
+    };
+    let expected = invalid.validate().unwrap_err().to_string();
+    assert!(matches!(server.node_hosts(invalid).await,
+        Err(crate::session::SessionError::RemoteRejection(reason)) if reason == expected));
+    task.await.unwrap();
+    env.teardown(&server);
+}
+
+#[tokio::test]
+async fn node_hosts_manual_and_node_only_dispatch() {
+    use crate::{
+        auth::{AuthorizationContext, AuthorizerV2Adapter, NoopAuthorizer, PeerContext},
+        session::AgentRequest,
+        types::node::{NodeHostsRequest, NodeHostsResponse},
+    };
+
+    struct NodeOnly;
+    #[async_trait::async_trait]
+    impl crate::request::NodeHandler for NodeOnly {
+        async fn node_hosts(
+            &mut self,
+            request: NodeHostsRequest,
+        ) -> Result<NodeHostsResponse, String> {
+            assert_eq!(request, NodeHostsRequest::Replace { entries: vec![] });
+            Ok(NodeHostsResponse::Done { conflicts: vec![] })
+        }
+    }
+
+    let env = TEST_ENV.lock().await;
+    for node_only in [false, true] {
+        let (server, _requests, _agent, mut incoming) = env.setup().await;
+        let task = tokio::spawn(async move {
+            let mut stream = incoming.accept().await.unwrap();
+            if node_only {
+                let context = AuthorizationContext::from_peer_context(&PeerContext::new("manager"));
+                stream
+                    .run_node_authorized(
+                        &mut NodeOnly,
+                        &context,
+                        &AuthorizerV2Adapter::new(NoopAuthorizer),
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                let Some(AgentRequest::Hosts { request, reply }) = stream.next().await.unwrap()
+                else {
+                    panic!("expected node.hosts");
+                };
+                assert_eq!(request, NodeHostsRequest::Replace { entries: vec![] });
+                request.validate().unwrap();
+                reply
+                    .respond(Ok(NodeHostsResponse::Done { conflicts: vec![] }))
+                    .await
+                    .unwrap();
+                stream.finish().unwrap();
+            }
+        });
+        assert_eq!(
+            server
+                .node_hosts(NodeHostsRequest::Replace { entries: vec![] })
+                .await
+                .unwrap(),
+            NodeHostsResponse::Done { conflicts: vec![] }
+        );
+        task.await.unwrap();
+        env.teardown(&server);
+    }
+}
+
+#[cfg(all(feature = "client", feature = "server"))]
+#[tokio::test]
 async fn node_logging() {
     use crate::types::node::{NodeLoggingRequest, NodeLoggingResponse};
 
@@ -1726,7 +1859,7 @@ async fn applied_but_unhealthy_is_a_typed_terminal_install_outcome() {
 #[tokio::test]
 async fn node_runner_dispatches_default_refusals_for_every_family() {
     use crate::types::node::{
-        NodeHostnameRequest, NodeLoggingRequest, NodeNetworkInterfaceRequest,
+        NodeHostnameRequest, NodeHostsRequest, NodeLoggingRequest, NodeNetworkInterfaceRequest,
         NodeObservationRequest, NodePackageRequest, NodePowerRequest, NodeRemoteAccessRequest,
         NodeServiceRequest, NodeTimeSyncRequest, NodeVersionRequest,
     };
@@ -1737,7 +1870,7 @@ async fn node_runner_dispatches_default_refusals_for_every_family() {
     let env = TEST_ENV.lock().await;
     let (server, _requests, _agent, mut incoming) = env.setup().await;
     let task = tokio::spawn(async move {
-        for _ in 0..12 {
+        for _ in 0..13 {
             incoming
                 .accept()
                 .await
@@ -1759,6 +1892,7 @@ async fn node_runner_dispatches_default_refusals_for_every_family() {
     refused!(server.node_network_interface(NodeNetworkInterfaceRequest::List { prefix: None }));
     refused!(server.node_hostname(NodeHostnameRequest::Get));
     refused!(server.node_time_sync(NodeTimeSyncRequest::Get));
+    refused!(server.node_hosts(NodeHostsRequest::Replace { entries: vec![] }));
     refused!(server.node_logging(NodeLoggingRequest::Get));
     refused!(server.node_remote_access(NodeRemoteAccessRequest::Get));
     refused!(server.node_power(NodePowerRequest::GracefulReboot));

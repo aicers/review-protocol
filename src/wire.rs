@@ -72,6 +72,7 @@ mod tests {
             (crate::client::RequestCode::NodeVersion, 108_u32),
             (crate::client::RequestCode::NodePackage, 109_u32),
             (crate::client::RequestCode::NodeEnroll, 110_u32),
+            (crate::client::RequestCode::NodeHosts, 111_u32),
             (crate::client::RequestCode::TrainModel, 23_u32),
             (crate::client::RequestCode::CloneModel, 24_u32),
             (crate::client::RequestCode::CancelRun, 25_u32),

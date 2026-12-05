@@ -112,6 +112,9 @@ pub(crate) enum RequestCode {
     /// Node service-enrollment family.
     NodeEnroll = 110,
 
+    /// Node host-table management family.
+    NodeHosts = 111,
+
     // ── Unsupervised Engine request codes ──────────────────────
     //
     // Non-node codes, numbered after `DeleteCustomerData`. They are

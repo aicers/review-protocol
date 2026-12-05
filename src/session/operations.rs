@@ -24,11 +24,11 @@ use super::{ServerRunError, ServerSessionClose, ServerSessionControl, listener::
 use crate::types::node::NodePowerResponse;
 use crate::types::node::{
     NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest, NodeHostnameResponse,
-    NodeLoggingRequest, NodeLoggingResponse, NodeNetworkInterfaceRequest,
-    NodeNetworkInterfaceResponse, NodeObservationRequest, NodeObservationResponse,
-    NodePackageRequest, NodePackageResponse, NodePowerRequest, NodeRemoteAccessRequest,
-    NodeRemoteAccessResponse, NodeServiceRequest, NodeServiceResponse, NodeTimeSyncRequest,
-    NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
+    NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest, NodeLoggingResponse,
+    NodeNetworkInterfaceRequest, NodeNetworkInterfaceResponse, NodeObservationRequest,
+    NodeObservationResponse, NodePackageRequest, NodePackageResponse, NodePowerRequest,
+    NodeRemoteAccessRequest, NodeRemoteAccessResponse, NodeServiceRequest, NodeServiceResponse,
+    NodeTimeSyncRequest, NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
 };
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, EndpointSources,
@@ -445,6 +445,7 @@ fn agent_serves(code: u32) -> bool {
             | C::NodeNetworkInterface
             | C::NodeHostname
             | C::NodeTimeSync
+            | C::NodeHosts
             | C::NodeLogging
             | C::NodeRemoteAccess
             | C::NodeObservation
@@ -501,6 +502,7 @@ fn node_serves(code: u32) -> bool {
             | C::NodeNetworkInterface
             | C::NodeHostname
             | C::NodeTimeSync
+            | C::NodeHosts
             | C::NodeLogging
             | C::NodeRemoteAccess
             | C::NodeObservation
@@ -1447,6 +1449,9 @@ impl AgentRequestStream {
             AgentCommand::TimeSync { request, reply } => {
                 Ok(Some(AgentRequest::TimeSync { request, reply }))
             }
+            AgentCommand::Hosts { request, reply } => {
+                Ok(Some(AgentRequest::Hosts { request, reply }))
+            }
             AgentCommand::Logging { request, reply } => {
                 Ok(Some(AgentRequest::Logging { request, reply }))
             }
@@ -1542,6 +1547,16 @@ impl AgentRequestStream {
                     reply: Reply {
                         exchange,
                         response: PhantomData::<NodeTimeSyncResponse>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::NodeHosts) => {
+                let request: NodeHostsRequest = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::Hosts {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<NodeHostsResponse>,
                     },
                 }
             }
@@ -1976,6 +1991,15 @@ pub enum AgentRequest<'a> {
         /// The response capability borrowing this request stream.
         reply: Reply<'a, NodeTimeSyncResponse>,
     },
+    /// The node host-table replacement family.
+    ///
+    /// Reject requests that fail [`NodeHostsRequest::validate`] before applying them.
+    Hosts {
+        /// The peer-supplied request.
+        request: NodeHostsRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, NodeHostsResponse>,
+    },
     /// The node logging-configuration family.
     Logging {
         /// The peer-supplied request.
@@ -2268,6 +2292,15 @@ pub enum AgentCommand<'a> {
         /// The response capability borrowing this request stream.
         reply: Reply<'a, NodeTimeSyncResponse>,
     },
+    /// The node host-table replacement family.
+    ///
+    /// Reject requests that fail [`NodeHostsRequest::validate`] before applying them.
+    Hosts {
+        /// The peer-supplied arguments.
+        request: NodeHostsRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, NodeHostsResponse>,
+    },
     /// The node logging-configuration family.
     Logging {
         /// The peer-supplied arguments.
@@ -2359,6 +2392,7 @@ impl AgentCommand<'_> {
             Self::NetworkInterface { request, .. } => request.service_id(),
             Self::Hostname { request, .. } => request.service_id(),
             Self::TimeSync { request, .. } => request.service_id(),
+            Self::Hosts { request, .. } => request.service_id(),
             Self::Logging { request, .. } => request.service_id(),
             Self::RemoteAccess { request, .. } => request.service_id(),
             Self::Observation { request, .. } => request.service_id(),
@@ -3307,6 +3341,17 @@ impl super::ServerHandle {
             .unary(u32::from(crate::client::RequestCode::NodeTimeSync), request)
             .await
     }
+    /// Sends a typed node host-table replacement operation.
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn node_hosts(
+        &self,
+        request: NodeHostsRequest,
+    ) -> Result<NodeHostsResponse, SessionError> {
+        self.0
+            .unary(u32::from(crate::client::RequestCode::NodeHosts), request)
+            .await
+    }
     /// Sends a typed node logging operation.
     /// # Errors
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
@@ -3696,7 +3741,7 @@ mod tests {
     ///
     /// - the `ServerHandle` method that sends it: the ten configuration and list
     ///   pushes, the four engine commands, the signature rule push, and the
-    ///   eleven `node_*` families
+    ///   twelve `node_*` families
     ///   (`NodePackage` also covers `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
@@ -3726,6 +3771,7 @@ mod tests {
             RequestCode::NodeNetworkInterface => handle!(node_network_interface),
             RequestCode::NodeHostname => handle!(node_hostname),
             RequestCode::NodeTimeSync => handle!(node_time_sync),
+            RequestCode::NodeHosts => handle!(node_hosts),
             RequestCode::NodeLogging => handle!(node_logging),
             RequestCode::NodeRemoteAccess => handle!(node_remote_access),
             RequestCode::NodePower => handle!(node_power),
@@ -3770,7 +3816,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 26, "{methods:?}");
+        assert_eq!(methods.len(), 27, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -4057,6 +4103,12 @@ impl AgentRequestStream {
                 AgentCommand::TimeSync { request, reply } => {
                     dispatch!(reply, handler.node_time_sync(request))
                 }
+                AgentCommand::Hosts { request, reply } => {
+                    dispatch!(reply, async {
+                        request.validate().map_err(|error| error.to_string())?;
+                        handler.node_hosts(request).await
+                    })
+                }
                 AgentCommand::Logging { request, reply } => {
                     dispatch!(reply, handler.node_logging(request))
                 }
@@ -4199,6 +4251,9 @@ impl<H: crate::request::NodeHandler> crate::request::Handler for NodeHandlerAdap
         request: NodeTimeSyncRequest,
     ) -> Result<NodeTimeSyncResponse, String> {
         self.0.node_time_sync(request).await
+    }
+    async fn node_hosts(&mut self, request: NodeHostsRequest) -> Result<NodeHostsResponse, String> {
+        self.0.node_hosts(request).await
     }
     async fn node_logging(
         &mut self,
