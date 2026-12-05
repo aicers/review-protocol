@@ -16,6 +16,9 @@ pub use structured::ColumnStatistics;
 #[cfg(all(test, any(feature = "client", feature = "server")))]
 mod endpoint_tests;
 
+#[cfg(test)]
+mod node_hosts_tests;
+
 mod dai;
 mod detection;
 pub mod raw_event;
@@ -1350,12 +1353,20 @@ pub struct OutlierInfo {
 /// serialization encoding are **not** part of the public contract and
 /// may change without notice.
 pub mod node {
-    use std::{collections::BTreeMap, fmt, net::SocketAddr, time::Duration};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        fmt,
+        net::{IpAddr, SocketAddr},
+        time::Duration,
+    };
 
     use num_enum::{FromPrimitive, IntoPrimitive};
     use serde::{Deserialize, Serialize};
 
     use super::{ManifestFormatRange, Process, ResourceUsage};
+
+    const MAX_HOSTS_ENTRIES: usize = 1024;
+    const MAX_HOSTS_NAMES: usize = 64;
 
     // ── service control ─────────────────────────────────────────
 
@@ -1601,6 +1612,174 @@ pub mod node {
         },
         /// The operation completed successfully.
         Done,
+    }
+
+    // ── host table management ───────────────────────────────────
+
+    /// A request to replace the host table kept by an agent.
+    #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+    pub enum NodeHostsRequest {
+        /// Replaces every entry the agent keeps.
+        ///
+        /// Empty `entries` means the agent keeps no block at all.
+        Replace { entries: Vec<NodeHostsEntry> },
+    }
+
+    /// An entry in the agent's host table.
+    #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+    pub struct NodeHostsEntry {
+        /// The first name of the line.
+        pub host: String,
+        /// The address the names resolve to.
+        ///
+        /// `None` reuses the address of the line the agent already holds for
+        /// this host: the line carrying `host` or one of `names`. When the
+        /// agent holds no such line, it writes no line for this entry.
+        pub address: Option<IpAddr>,
+        /// The remaining names resolving to the same address, in order.
+        pub names: Vec<String>,
+    }
+
+    /// A response from replacing an agent's host table.
+    #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+    pub enum NodeHostsResponse {
+        /// The agent's block is as requested, including when nothing changed.
+        Done {
+            /// Names outside the agent's block at an address other than the
+            /// entry's `Some` address, once per (name, outside address) pair.
+            /// Outside loopback lines are not listed, and entries with `None`
+            /// report no conflict.
+            conflicts: Vec<NodeHostsConflict>,
+        },
+    }
+
+    /// A name already present outside the agent's block at another address.
+    #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+    pub struct NodeHostsConflict {
+        /// The name already present outside the block.
+        pub name: String,
+        /// The address of the outside line.
+        pub existing: IpAddr,
+        /// The address the request gave the name.
+        pub requested: IpAddr,
+    }
+
+    /// A host-table validation failure, with zero-based entry indices.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub enum NodeHostsInvalid {
+        /// The request exceeds the entry limit.
+        TooManyEntries { count: usize },
+        /// An entry exceeds the remaining-name limit.
+        TooManyNames { entry: usize, count: usize },
+        /// A host or remaining name has invalid syntax.
+        InvalidName { entry: usize, name: String },
+        /// A name occurs more than once, ignoring ASCII case.
+        DuplicateName { entry: usize, name: String },
+        /// An entry has an address in a forbidden class.
+        InvalidAddress { entry: usize, address: IpAddr },
+    }
+
+    impl fmt::Display for NodeHostsInvalid {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self {
+                Self::TooManyEntries { count } => write!(
+                    f,
+                    "host table has {count} entries, exceeding {MAX_HOSTS_ENTRIES} at entry {MAX_HOSTS_ENTRIES}"
+                ),
+                Self::TooManyNames { entry, count } => write!(
+                    f,
+                    "entry {entry} has {count} remaining names, exceeding {MAX_HOSTS_NAMES}"
+                ),
+                Self::InvalidName { entry, name } => write!(
+                    f,
+                    "entry {entry} name {name:?} must have 1–253 ASCII characters in dot-separated 1–63 character alphanumeric or hyphen labels, without leading or trailing hyphens"
+                ),
+                Self::DuplicateName { entry, name } => write!(
+                    f,
+                    "entry {entry} name {name:?} duplicates a name ignoring ASCII case"
+                ),
+                Self::InvalidAddress { entry, address } => write!(
+                    f,
+                    "entry {entry} address {address} must not be unspecified, loopback, multicast, or IPv4-mapped IPv6"
+                ),
+            }
+        }
+    }
+
+    impl std::error::Error for NodeHostsInvalid {}
+
+    /// Returns whether a name is safe to use in a host-table line.
+    ///
+    /// Names have 1–253 ASCII characters in dot-separated labels of 1–63
+    /// characters. Labels contain only letters, digits and hyphens, and begin
+    /// and end with a letter or digit. A trailing dot is not accepted.
+    #[must_use]
+    pub fn is_host_name(name: &str) -> bool {
+        (1..=253).contains(&name.len())
+            && name.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            })
+    }
+
+    impl NodeHostsRequest {
+        /// Validates the host table's size, names, uniqueness and addresses.
+        ///
+        /// Agents reject invalid requests before applying them. Managers use
+        /// the same rules to drop invalid entries before sending a table.
+        ///
+        /// # Errors
+        /// Returns the first size, name, duplicate or address violation with
+        /// its entry or name, using zero-based entry indices.
+        pub fn validate(&self) -> Result<(), NodeHostsInvalid> {
+            let Self::Replace { entries } = self;
+            if entries.len() > MAX_HOSTS_ENTRIES {
+                return Err(NodeHostsInvalid::TooManyEntries {
+                    count: entries.len(),
+                });
+            }
+            let mut seen = BTreeSet::new();
+            for (index, entry) in entries.iter().enumerate() {
+                if entry.names.len() > MAX_HOSTS_NAMES {
+                    return Err(NodeHostsInvalid::TooManyNames {
+                        entry: index,
+                        count: entry.names.len(),
+                    });
+                }
+                for name in std::iter::once(&entry.host).chain(&entry.names) {
+                    if !is_host_name(name) {
+                        return Err(NodeHostsInvalid::InvalidName {
+                            entry: index,
+                            name: name.clone(),
+                        });
+                    }
+                    if !seen.insert(name.to_ascii_lowercase()) {
+                        return Err(NodeHostsInvalid::DuplicateName {
+                            entry: index,
+                            name: name.clone(),
+                        });
+                    }
+                }
+                if let Some(address) = entry.address {
+                    let mapped = matches!(address, IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some());
+                    if address.is_unspecified()
+                        || address.is_loopback()
+                        || address.is_multicast()
+                        || mapped
+                    {
+                        return Err(NodeHostsInvalid::InvalidAddress {
+                            entry: index,
+                            address,
+                        });
+                    }
+                }
+            }
+            Ok(())
+        }
     }
 
     // ── logging configuration ───────────────────────────────────

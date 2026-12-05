@@ -211,6 +211,7 @@ pub const NODE_SERVICE: ServiceId = ServiceId::new("node.service", "");
 pub const NODE_NETWORK_INTERFACE: ServiceId = ServiceId::new("node.network_interface", "");
 pub const NODE_HOSTNAME: ServiceId = ServiceId::new("node.hostname", "");
 pub const NODE_TIME_SYNC: ServiceId = ServiceId::new("node.time_sync", "");
+pub const NODE_HOSTS: ServiceId = ServiceId::new("node.hosts", "");
 pub const NODE_LOGGING: ServiceId = ServiceId::new("node.logging", "");
 pub const NODE_REMOTE_ACCESS: ServiceId = ServiceId::new("node.remote_access", "");
 pub const NODE_POWER: ServiceId = ServiceId::new("node.power", "");
@@ -248,6 +249,10 @@ pub const NODE_TIME_SYNC_SET: ServiceId = ServiceId::new("node.time_sync", "set"
 pub const NODE_TIME_SYNC_ENABLE: ServiceId = ServiceId::new("node.time_sync", "enable");
 pub const NODE_TIME_SYNC_DISABLE: ServiceId = ServiceId::new("node.time_sync", "disable");
 pub const NODE_TIME_SYNC_STATUS: ServiceId = ServiceId::new("node.time_sync", "status");
+
+// ── node.hosts ───────────────────────────────────────────────
+
+pub const NODE_HOSTS_REPLACE: ServiceId = ServiceId::new("node.hosts", "replace");
 
 // ── node.logging ───────────────────────────────────────────────
 
@@ -470,9 +475,9 @@ pub const SERVER_DAI_REPORT_RANGE_LATE: ServiceId =
 // request is available (e.g. on the REview-to-agent path).
 
 use crate::types::node::{
-    NodeEnrollRequest, NodeHostnameRequest, NodeLoggingRequest, NodeNetworkInterfaceRequest,
-    NodeObservationRequest, NodePackageRequest, NodePowerRequest, NodeRemoteAccessRequest,
-    NodeServiceRequest, NodeTimeSyncRequest, NodeVersionRequest,
+    NodeEnrollRequest, NodeHostnameRequest, NodeHostsRequest, NodeLoggingRequest,
+    NodeNetworkInterfaceRequest, NodeObservationRequest, NodePackageRequest, NodePowerRequest,
+    NodeRemoteAccessRequest, NodeServiceRequest, NodeTimeSyncRequest, NodeVersionRequest,
 };
 
 impl NodeServiceRequest {
@@ -523,6 +528,16 @@ impl NodeTimeSyncRequest {
             Self::Enable => NODE_TIME_SYNC_ENABLE,
             Self::Disable => NODE_TIME_SYNC_DISABLE,
             Self::Status => NODE_TIME_SYNC_STATUS,
+        }
+    }
+}
+
+impl NodeHostsRequest {
+    /// Returns the method-level [`ServiceId`] for this request.
+    #[must_use]
+    pub fn service_id(&self) -> ServiceId {
+        match self {
+            Self::Replace { .. } => NODE_HOSTS_REPLACE,
         }
     }
 }
@@ -675,6 +690,7 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::NodeNetworkInterface => Some(NODE_NETWORK_INTERFACE),
         ClientRequestCode::NodeHostname => Some(NODE_HOSTNAME),
         ClientRequestCode::NodeTimeSync => Some(NODE_TIME_SYNC),
+        ClientRequestCode::NodeHosts => Some(NODE_HOSTS),
         ClientRequestCode::NodeLogging => Some(NODE_LOGGING),
         ClientRequestCode::NodeRemoteAccess => Some(NODE_REMOTE_ACCESS),
         ClientRequestCode::NodePower => Some(NODE_POWER),
@@ -780,6 +796,7 @@ pub fn all() -> &'static [ServiceId] {
         NODE_NETWORK_INTERFACE,
         NODE_HOSTNAME,
         NODE_TIME_SYNC,
+        NODE_HOSTS,
         NODE_LOGGING,
         NODE_REMOTE_ACCESS,
         NODE_POWER,
@@ -807,6 +824,8 @@ pub fn all() -> &'static [ServiceId] {
         NODE_TIME_SYNC_ENABLE,
         NODE_TIME_SYNC_DISABLE,
         NODE_TIME_SYNC_STATUS,
+        // node.hosts
+        NODE_HOSTS_REPLACE,
         // node.logging
         NODE_LOGGING_GET,
         NODE_LOGGING_SET,
@@ -1113,6 +1132,7 @@ mod tests {
             ClientRequestCode::NodeNetworkInterface,
             ClientRequestCode::NodeHostname,
             ClientRequestCode::NodeTimeSync,
+            ClientRequestCode::NodeHosts,
             ClientRequestCode::NodeLogging,
             ClientRequestCode::NodeRemoteAccess,
             ClientRequestCode::NodePower,
@@ -1274,6 +1294,24 @@ mod tests {
             ids.len(),
             strings.len(),
             "duplicate ServiceId string representations found"
+        );
+    }
+
+    #[test]
+    fn node_hosts_service_ids() {
+        assert_eq!(NODE_HOSTS, ServiceId::new("node.hosts", ""));
+        assert_eq!(NODE_HOSTS_REPLACE, ServiceId::new("node.hosts", "replace"));
+        assert!(NODE_HOSTS.is_family());
+        assert!(!NODE_HOSTS_REPLACE.is_family());
+        assert!(all().contains(&NODE_HOSTS));
+        assert!(all().contains(&NODE_HOSTS_REPLACE));
+        assert_eq!(
+            from_client_request_code(ClientRequestCode::NodeHosts),
+            Some(NODE_HOSTS)
+        );
+        assert_eq!(
+            NodeHostsRequest::Replace { entries: vec![] }.service_id(),
+            NODE_HOSTS_REPLACE
         );
     }
 

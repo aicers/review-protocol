@@ -373,8 +373,11 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.55.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.55.0` appends the ARP raw event body and the `ArpDhcpMismatch`
+//! The protocol is `0.56.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.56.0` adds the `node.hosts` family, agent request 111 and its
+//! request and response types. Existing payloads keep their bytes; a peer that
+//! predates `0.56.0` answers it with the unknown-code answer.
+//! `0.55.0` appends the ARP raw event body and the `ArpDhcpMismatch`
 //! and `RogueDhcpServer` detection contracts without changing request codes or
 //! existing payload bytes. Earlier peers cannot decode the new variants.
 //! `0.54.0` adds endpoint source lookup and training/round record-filter

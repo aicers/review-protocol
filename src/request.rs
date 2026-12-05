@@ -14,11 +14,12 @@ use crate::types::{
     TrainModelRequest,
     node::{
         InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
-        NodeHostnameResponse, NodeLoggingRequest, NodeLoggingResponse, NodeNetworkInterfaceRequest,
-        NodeNetworkInterfaceResponse, NodeObservationRequest, NodeObservationResponse,
-        NodePackageRequest, NodePackageResponse, NodePowerRequest, NodePowerResponse,
-        NodeRemoteAccessRequest, NodeRemoteAccessResponse, NodeServiceRequest, NodeServiceResponse,
-        NodeTimeSyncRequest, NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
+        NodeHostnameResponse, NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest,
+        NodeLoggingResponse, NodeNetworkInterfaceRequest, NodeNetworkInterfaceResponse,
+        NodeObservationRequest, NodeObservationResponse, NodePackageRequest, NodePackageResponse,
+        NodePowerRequest, NodePowerResponse, NodeRemoteAccessRequest, NodeRemoteAccessResponse,
+        NodeServiceRequest, NodeServiceResponse, NodeTimeSyncRequest, NodeTimeSyncResponse,
+        NodeVersionRequest, NodeVersionResponse,
     },
 };
 
@@ -227,6 +228,16 @@ pub trait NodeHandler: Send {
         &mut self,
         _req: NodeTimeSyncRequest,
     ) -> Result<NodeTimeSyncResponse, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Handles a node host-table replacement request.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the underlying operation fails.
+    async fn node_hosts(&mut self, _req: NodeHostsRequest) -> Result<NodeHostsResponse, String> {
         Err("not supported".to_string())
     }
 
@@ -732,6 +743,16 @@ pub trait Handler: Send {
         Err("not supported".to_string())
     }
 
+    /// Handles a node host-table replacement request.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the underlying operation fails.
+    async fn node_hosts(&mut self, _req: NodeHostsRequest) -> Result<NodeHostsResponse, String> {
+        Err("not supported".to_string())
+    }
+
     /// Handles a node logging-configuration request.
     ///
     /// # Errors
@@ -943,6 +964,10 @@ impl<T: Handler + ?Sized> NodeHandler for T {
         Handler::node_time_sync(self, req).await
     }
 
+    async fn node_hosts(&mut self, req: NodeHostsRequest) -> Result<NodeHostsResponse, String> {
+        Handler::node_hosts(self, req).await
+    }
+
     async fn node_logging(
         &mut self,
         req: NodeLoggingRequest,
@@ -1059,6 +1084,7 @@ mod tests {
             (RequestCode::NodeVersion, 108),
             (RequestCode::NodePackage, 109),
             (RequestCode::NodeEnroll, 110),
+            (RequestCode::NodeHosts, 111),
         ];
         for &(code, num) in cases {
             assert_eq!(u32::from(code), num);
@@ -1091,7 +1117,7 @@ mod tests {
             "110 is now assigned to the node.enroll family"
         );
         // The first value past the assigned node codes.
-        assert_eq!(RequestCode::from_primitive(111), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(112), RequestCode::Unknown);
     }
 
     #[cfg(feature = "server")]
@@ -1100,6 +1126,57 @@ mod tests {
     #[cfg(feature = "server")]
     #[async_trait::async_trait]
     impl super::Handler for NoopHandler {}
+
+    #[tokio::test]
+    async fn node_hosts_trait_defaults_and_blanket_forwarding() {
+        use crate::types::node::{NodeHostsRequest, NodeHostsResponse};
+
+        struct NodeOnly;
+        #[async_trait::async_trait]
+        impl super::NodeHandler for NodeOnly {}
+
+        struct DefaultHandler;
+        #[async_trait::async_trait]
+        impl super::Handler for DefaultHandler {}
+
+        struct HostsHandler;
+        #[async_trait::async_trait]
+        impl super::Handler for HostsHandler {
+            async fn node_hosts(
+                &mut self,
+                req: NodeHostsRequest,
+            ) -> Result<NodeHostsResponse, String> {
+                assert_eq!(req, NodeHostsRequest::Replace { entries: vec![] });
+                Ok(NodeHostsResponse::Done { conflicts: vec![] })
+            }
+        }
+
+        let request = NodeHostsRequest::Replace { entries: vec![] };
+        assert_eq!(
+            super::NodeHandler::node_hosts(&mut NodeOnly, request.clone())
+                .await
+                .unwrap_err(),
+            "not supported"
+        );
+        assert_eq!(
+            super::Handler::node_hosts(&mut DefaultHandler, request.clone())
+                .await
+                .unwrap_err(),
+            "not supported"
+        );
+        assert_eq!(
+            super::NodeHandler::node_hosts(&mut DefaultHandler, request.clone())
+                .await
+                .unwrap_err(),
+            "not supported"
+        );
+        assert_eq!(
+            super::NodeHandler::node_hosts(&mut HostsHandler, request)
+                .await
+                .unwrap(),
+            NodeHostsResponse::Done { conflicts: vec![] }
+        );
+    }
 
     #[tokio::test]
     #[cfg(feature = "server")]

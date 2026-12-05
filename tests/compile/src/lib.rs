@@ -93,6 +93,7 @@ pub fn original_agent_request_name(
         AgentRequest::NetworkInterface { .. } => "network",
         AgentRequest::Hostname { .. } => "hostname",
         AgentRequest::TimeSync { .. } => "time",
+        AgentRequest::Hosts { .. } => "hosts",
         AgentRequest::Logging { .. } => "logging",
         AgentRequest::RemoteAccess { .. } => "remote",
         AgentRequest::Observation { .. } => "observation",
