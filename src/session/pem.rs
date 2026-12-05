@@ -27,10 +27,9 @@ pub enum ClientPemError {
 
 /// Builds client-authenticated TLS configuration from a PEM chain, key, and roots.
 ///
-/// Each root input may contain multiple certificates. Uses the explicit aws-lc-rs
-/// provider and safe default protocol versions, independently of the process
-/// default provider. Applications retain control of their rustls dependency and
-/// features (including `prefer-post-quantum`), or may supply their own config to
+/// Each root input may contain multiple certificates. Offers only X25519MLKEM768
+/// over TLS 1.3 using an explicit aws-lc-rs provider, independently of the process
+/// default provider. Applications may supply their own config to
 /// [`super::AgentConnector`].
 ///
 /// # Errors
@@ -56,11 +55,19 @@ pub fn client_config_from_pem(
     if store.is_empty() {
         return Err(ClientPemError::NoRootCertificate);
     }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_root_certificates(store)
-    .with_client_auth_cert(chain, key)?;
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(default_profile_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_root_certificates(store)
+        .with_client_auth_cert(chain, key)?;
     Ok(Arc::new(config))
+}
+
+/// Builds the default-profile provider for connections to `REview` components.
+fn default_profile_provider() -> rustls::crypto::CryptoProvider {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
+    provider
+        .cipher_suites
+        .retain(|suite| suite.tls13().is_some());
+    provider
 }
