@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.42.0](https://github.com/aicers/review-protocol/compare/0.41.1...0.42.0) - 2026-12-05
+
+### Added
+
+- [**breaking**] add node.hosts requests for distributing host tables ([#419](https://github.com/aicers/review-protocol/pull/419))
+
 ## [0.41.1](https://github.com/aicers/review-protocol/compare/0.41.0...0.41.1) - 2026-12-05
 
 ### Fixed
