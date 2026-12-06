@@ -3216,13 +3216,13 @@ mod bincode_tests {
     }
 
     /// Returns whether a body's variant was released with its current
-    /// fields: every network and Netflow body except `Http`. A Sysmon body
-    /// gained its header in protocol `0.52.0`, the log bodies are new, and
-    /// `Http` gained six request header fields in protocol `0.53.0`.
+    /// fields: every network and Netflow body except `Http` and `Dns`. Sysmon
+    /// bodies gained their header in protocol `0.52.0`, log bodies are new, and
+    /// `Http` gained six request header fields in protocol `0.53.0`, and
+    /// `Dns` gained structured records in protocol `0.57.0`.
     fn released_unchanged(body: &RawEventBody) -> bool {
         match body {
             RawEventBody::Conn(_)
-            | RawEventBody::Dns(_)
             | RawEventBody::Rdp(_)
             | RawEventBody::Smtp(_)
             | RawEventBody::Ntlm(_)
@@ -3242,7 +3242,8 @@ mod bincode_tests {
             | RawEventBody::Icmp(_)
             | RawEventBody::Netflow5(_)
             | RawEventBody::Netflow9(_) => true,
-            RawEventBody::Http(_)
+            RawEventBody::Dns(_)
+            | RawEventBody::Http(_)
             | RawEventBody::ProcessCreate(_)
             | RawEventBody::FileCreateTime(_)
             | RawEventBody::NetworkConnect(_)
@@ -3313,11 +3314,24 @@ mod bincode_tests {
             .filter(released_unchanged)
             .map(released_raw_event)
             .collect();
-        assert_eq!(events.len(), 21);
+        assert_eq!(events.len(), 20);
         for event in &events {
             assert_eq!(event.validate(), Ok(()));
         }
-        assert_encodes_to(&events, RELEASED_RAW_EVENTS);
+        // The captured DNS detection event occupies 108..230. Leave its old
+        // bytes pinned, and compare every other event without an old decoder.
+        let mut unchanged = RELEASED_RAW_EVENTS[..108].to_vec();
+        unchanged.extend_from_slice(&RELEASED_RAW_EVENTS[230..]);
+        assert_encodes_to(&events, &unchanged);
+    }
+
+    #[test]
+    fn structured_dns_detection_events_round_trip() {
+        for dns in raw_event::tests::dns_variants() {
+            let event = released_raw_event(RawEventBody::Dns(dns));
+            assert_eq!(event.validate(), Ok(()));
+            assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+        }
     }
 
     #[test]

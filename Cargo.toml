@@ -59,10 +59,10 @@ uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 # Checks `types::RawEventKind`, and the fields of the host header, Sysmon, log,
-# AMSI, ETW and network `Http` and `Arp` copies in `types::raw_event`.
-# Copies keep the layouts documented there; the E1d copies follow 0.35.0.
+# AMSI, ETW and network `Http`, `Arp` and `Dns` copies in `types::raw_event`.
+# Copies keep the layouts documented there; `Dns` follows 0.36.0.
 # giganto-client is `publish = false`, so it is a git dependency.
-giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.35.0" }
+giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.36.0" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Deliberately compiles a second rustls provider (ring) into test builds, so
 # `pem_ignores_installed_ring_provider` verifies the PEM helper selects
