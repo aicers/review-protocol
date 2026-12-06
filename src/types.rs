@@ -1198,16 +1198,6 @@ pub struct AuditHealth {
     pub intent_without_outcome: u64,
 }
 
-/// Threat level of a detection event.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub enum ThreatLevel {
-    VeryLow,
-    Low,
-    Medium,
-    High,
-    VeryHigh,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ColumnStatisticsUpdate {
     pub cluster_id: u32,
@@ -5664,65 +5654,6 @@ mod tests {
             format!("{whole:?}"),
             "TimeCount { time: 2026-03-15T15:00:04, count: 42 }"
         );
-    }
-
-    #[cfg(any(feature = "client", feature = "server"))]
-    #[test]
-    fn threat_level_serialization_round_trip() {
-        // Test that all ThreatLevel variants can be serialized and deserialized
-        let test_cases = vec![
-            ThreatLevel::VeryLow,
-            ThreatLevel::Low,
-            ThreatLevel::Medium,
-            ThreatLevel::High,
-            ThreatLevel::VeryHigh,
-        ];
-
-        for level in test_cases {
-            // Serialize with bincode (used in the protocol)
-            let serialized = bincode::serde::encode_to_vec(
-                level,
-                bincode::config::standard().with_fixed_int_encoding(),
-            )
-            .expect("serialization should succeed");
-
-            // Deserialize back
-            let (deserialized, _len): (ThreatLevel, usize) = bincode::serde::decode_from_slice(
-                &serialized,
-                bincode::config::standard().with_fixed_int_encoding(),
-            )
-            .expect("deserialization should succeed");
-
-            // Verify round-trip
-            assert_eq!(
-                level, deserialized,
-                "ThreatLevel {level:?} failed round-trip"
-            );
-        }
-    }
-
-    #[test]
-    fn threat_level_as_hash_key() {
-        use std::collections::HashMap;
-
-        use super::ThreatLevel;
-
-        let mut counts: HashMap<ThreatLevel, usize> = HashMap::new();
-        let events = [
-            ThreatLevel::Low,
-            ThreatLevel::High,
-            ThreatLevel::Low,
-            ThreatLevel::Medium,
-            ThreatLevel::High,
-            ThreatLevel::High,
-        ];
-        for level in &events {
-            *counts.entry(*level).or_insert(0) += 1;
-        }
-        assert_eq!(counts[&ThreatLevel::Low], 2);
-        assert_eq!(counts[&ThreatLevel::High], 3);
-        assert_eq!(counts[&ThreatLevel::Medium], 1);
-        assert_eq!(counts.get(&ThreatLevel::VeryLow), None);
     }
 
     #[test]
