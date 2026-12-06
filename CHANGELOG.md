@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.45.0](https://github.com/aicers/review-protocol/compare/0.44.0...0.45.0) - 2026-12-06
+
+### Added
+
+- [**breaking**] add indicator-list delivery and shared detection status ([#428](https://github.com/aicers/review-protocol/pull/428))
+
 ## [0.44.0](https://github.com/aicers/review-protocol/compare/0.43.0...0.44.0) - 2026-12-06
 
 ### Added
