@@ -373,8 +373,11 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.57.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.57.0` changes the `Dns` raw event body to structured resource
+//! The protocol is `0.58.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.58.0` adds indicator list push/pull requests 28/58, models
+//! 24–26 and a shared rule/indicator status report on request 57. This is a
+//! breaking wire change with no old-engine fallback; callers set their floor.
+//! `0.57.0` changes the `Dns` raw event body to structured resource
 //! records, header flags and EDNS metadata. Its bytes differ from `0.56.0`,
 //! and earlier peers cannot decode the new layout.
 //! `0.56.0` adds the `node.hosts` family, agent request 111 and its

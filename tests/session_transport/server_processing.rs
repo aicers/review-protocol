@@ -1948,3 +1948,128 @@ async fn runner_serves_endpoint_operations() {
         );
     }
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn runner_serves_indicator_list_pulls() {
+    use review_protocol::{test::indicator_lists, types::IndicatorLists};
+    struct ListsHandler;
+    #[async_trait::async_trait]
+    impl Handler for ListsHandler {
+        async fn get_indicator_lists(
+            &self,
+            peer: &str,
+            revision: Option<u64>,
+        ) -> Result<Option<IndicatorLists>, String> {
+            assert_eq!(peer, "verified-peer");
+            if revision == Some(2) {
+                return Err("list unavailable".into());
+            }
+            let mut lists = indicator_lists();
+            let empty = lists.pop().unwrap();
+            let full = lists.pop().unwrap();
+            Ok(match revision {
+                Some(rev) if rev == full.revision => None,
+                Some(1) => Some(empty),
+                None | Some(_) => Some(full),
+            })
+        }
+    }
+    let revisions = [None, Some(u64::MAX), Some(3), Some(2), Some(1)];
+    let requests = revisions
+        .iter()
+        .map(|revision| request_frame(58, revision))
+        .collect::<Vec<_>>()
+        .concat();
+    let (incoming, _, _, node) = raw_sessions_at(
+        SessionOptions::legacy_compatible(),
+        review_protocol::PROTOCOL_VERSION,
+    )
+    .await;
+    let policy = Policy::default();
+    let trace = policy.trace.clone();
+    let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+    let (mut send, mut recv) = open_requests(&node, &requests).await;
+    send.finish().unwrap();
+    assert!(matches!(
+        request_stream(&mut incoming)
+            .await
+            .run(Arc::new(ListsHandler))
+            .await,
+        Ok(ServerRequestOutcome::Finished)
+    ));
+    let mut responses = Vec::new();
+    recv.read_to_end(&mut responses).await.unwrap();
+    let mut lists = indicator_lists();
+    let empty = lists.pop().unwrap();
+    let full = lists.pop().unwrap();
+    let frames = response_frames(&responses);
+    assert_eq!(frames.len(), revisions.len());
+    for (frame, expected) in frames.iter().zip([
+        Ok(Some(full.clone())),
+        Ok(None),
+        Ok(Some(full)),
+        Err("list unavailable".into()),
+        Ok(Some(empty)),
+    ]) {
+        assert_eq!(decode_response::<Option<IndicatorLists>>(frame), expected);
+    }
+    assert_eq!(
+        *trace.lock().unwrap(),
+        revisions
+            .iter()
+            .map(|_| Observation::Authorization(service_id::SERVER_INDICATOR_LISTS_GET))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn runner_denies_indicator_list_pull_before_parsing_or_dispatch() {
+    struct UnreachableHandler;
+    #[async_trait::async_trait]
+    impl Handler for UnreachableHandler {
+        async fn get_indicator_lists(
+            &self,
+            _: &str,
+            _: Option<u64>,
+        ) -> Result<Option<review_protocol::types::IndicatorLists>, String> {
+            panic!("a denied pull must not reach the handler")
+        }
+    }
+
+    let (incoming, _, _, node) = raw_sessions(SessionOptions::legacy_compatible()).await;
+    let service = service_id::SERVER_INDICATOR_LISTS_GET;
+    let policy = Policy {
+        deny: Some(service),
+        ..Policy::default()
+    };
+    let trace = policy.trace.clone();
+    let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+    // A missing Option tag is malformed, but authorization must happen first.
+    let requests = [request_frame(58, &()).as_slice(), GET_CONFIG].concat();
+    let (mut send, mut recv) = open_requests(&node, &requests).await;
+    send.finish().unwrap();
+    let result = request_stream(&mut incoming)
+        .await
+        .run(Arc::new(UnreachableHandler))
+        .await;
+    assert!(matches!(
+        result,
+        Err(ServerRunError::AuthorizationDenied { service: actual, source })
+            if actual == service && source.reason() == "private policy reason"
+    ));
+    let mut responses = Vec::new();
+    recv.read_to_end(&mut responses).await.unwrap();
+    let frames = response_frames(&responses);
+    let [answer] = frames.as_slice() else {
+        panic!("expected only the denial response");
+    };
+    assert_eq!(
+        decode_response::<()>(answer),
+        Err("authorization denied".into())
+    );
+    assert_eq!(
+        *trace.lock().unwrap(),
+        [Observation::Authorization(service)]
+    );
+}

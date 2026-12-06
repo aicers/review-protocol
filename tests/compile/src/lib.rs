@@ -89,6 +89,7 @@ pub fn original_agent_request_name(
         AgentRequest::CancelRun { .. } => "cancel",
         AgentRequest::RunDetectorOnce { .. } => "run",
         AgentRequest::SignatureRules { .. } => "signature",
+        AgentRequest::IndicatorLists { .. } => "indicators",
         AgentRequest::Service { .. } => "service",
         AgentRequest::NetworkInterface { .. } => "network",
         AgentRequest::Hostname { .. } => "hostname",
@@ -184,6 +185,7 @@ pub async fn server(
             | ServerRequest::ReportDetectorStatus { .. }
             | ServerRequest::ReportExclusionCounts { .. }
             | ServerRequest::GetSignatureRules { .. }
+            | ServerRequest::GetIndicatorLists { .. }
             | ServerRequest::GetEndpointSources { .. }
             | ServerRequest::ReportTrainingFilter { .. }
             | ServerRequest::ReportRoundFilter { .. }
@@ -464,4 +466,36 @@ pub fn runner_phase(error: review_protocol::session::AgentRunError) -> bool {
         AgentRunError::ResponseWrite(_) => true,
         AgentRunError::Session(_) | AgentRunError::AuthorizationDenied { .. } => false,
     }
+}
+
+/// Indicator schemas need no transport dependencies.
+pub fn indicator_schema(
+    detail: review_protocol::types::IndicatorMatchDetail,
+) -> review_protocol::types::Detail {
+    let _: Option<review_protocol::types::IndicatorContext> = detail.context.clone();
+    let _: review_protocol::types::TruncationKey =
+        review_protocol::types::TruncationKey::Indicator {
+            list_id: detail.list_id.clone(),
+            indicator_kind: detail.indicator_kind,
+            indicator: detail.indicator.clone(),
+        };
+    let _: Option<review_protocol::types::IndicatorListSet> = None;
+    let _: Option<review_protocol::types::LoadedIndicatorList> = None;
+    review_protocol::types::Detail::AgenticAttackIndicator(detail)
+}
+
+#[cfg(feature = "client")]
+pub async fn indicator_pull(
+    handle: &review_protocol::session::AgentHandle,
+) -> Result<Option<review_protocol::types::IndicatorLists>, review_protocol::session::SessionError>
+{
+    handle.get_indicator_lists(None).await
+}
+
+#[cfg(feature = "server")]
+pub async fn indicator_push(
+    handle: &review_protocol::session::ServerHandle,
+    lists: &review_protocol::types::IndicatorLists,
+) -> Result<(), review_protocol::session::SessionError> {
+    handle.send_indicator_lists(lists).await
 }
