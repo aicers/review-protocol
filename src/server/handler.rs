@@ -6,9 +6,10 @@ use crate::types::{
     ColumnStatisticsUpdate, CustomerDataDeletionReport, DaiCursors, DaiExtractorConfig,
     DaiObservationBatch, DaiRangeDay, DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit,
     DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectorStatusReport, EndpointSources,
-    EndpointSourcesRequest, EngineExclusionReport, HostNetworkGroup, LabelDb, NetworkListItem,
-    OutlierInfo, ReportedRunState, RoundFilterReport, SignatureRules, SignatureStatusReport,
-    TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrainingFilterReport, UpdateClusterRequest,
+    EndpointSourcesRequest, EngineExclusionReport, HostNetworkGroup, IndicatorLists, LabelDb,
+    NetworkListItem, OutlierInfo, ReportedRunState, RoundFilterReport, SignatureRules,
+    SignatureStatusReport, TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrainingFilterReport,
+    UpdateClusterRequest,
 };
 
 /// A request handler that can handle a request to the server.
@@ -449,7 +450,26 @@ pub trait Handler {
         Err("not supported".to_string())
     }
 
-    /// Records the status of the signature matching the Semi-supervised
+    /// Answers request 58 with the complete indicator list set for engine `peer`.
+    ///
+    /// `known_revision` is the revision of the list set the engine has, if
+    /// any. The manager answers `None` when `known_revision` is its current
+    /// revision, and the current list set otherwise. A missing known revision
+    /// requests the full set, including an empty set that removes all lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager refuses it.
+    async fn get_indicator_lists(
+        &self,
+        _peer: &str,
+        _known_revision: Option<u64>,
+    ) -> Result<Option<IndicatorLists>, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Records the shared rule and indicator matching status the Semi-supervised
     /// Engine `peer` reports with request 57.
     ///
     /// # Errors

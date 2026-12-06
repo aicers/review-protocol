@@ -319,6 +319,16 @@ async fn get_signature_rules_default_is_not_supported() {
     }
 }
 
+#[tokio::test]
+async fn get_indicator_lists_default_is_not_supported() {
+    for known_revision in [None, Some(1)] {
+        run_test_with(DefaultHandler, |client_conn| async move {
+            assert_not_supported(client_conn.get_indicator_lists(known_revision).await);
+        })
+        .await;
+    }
+}
+
 /// Every signature status report, one with every list non-empty and one
 /// with every list empty, reaches the handler as sent.
 #[tokio::test]

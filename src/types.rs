@@ -33,11 +33,12 @@ pub use self::dai::{
 pub use self::detection::{
     ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, Detail, DetectionEvent,
     DetectionEventError, DetectionModel, EndpointRole, ExternalDdosDetail, FarOutlierDetail,
-    FtpBruteForceDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_RELATED_IPS,
-    MultiHostPortScanDetail, PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp,
-    RepeatedHttpSessionsDetail, RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource,
-    SlotDeviation, Target, ThreatRole, TimeWindow, UnusualDestinationPatternDetail,
-    WatchlistMatchDetail, WindowOutlierDetail, WindowOutlierViolation,
+    FtpBruteForceDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail, LabelDbMatchDetail,
+    LdapBruteForceDetail, MAX_RELATED_IPS, MultiHostPortScanDetail, PortScanDetail, PrimarySubject,
+    RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail, RogueDhcpServerDetail,
+    SignatureMatchDetail, SignatureSource, SlotDeviation, Target, ThreatRole, TimeWindow,
+    UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail,
+    WindowOutlierViolation,
 };
 
 /// A request to delete data belonging to a customer from a service.
@@ -494,14 +495,47 @@ pub struct SignatureRuleSet {
     pub rules: Vec<u8>,
 }
 
-/// The status of a Semi-supervised Engine's signature matching.
+/// The complete current indicator list set, pushed with request 28 or pulled
+/// with request 58. An empty set removes all lists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IndicatorLists {
+    /// The manager's revision, returned as the known revision on a pull.
+    pub revision: u64,
+    /// Every currently published list.
+    pub lists: Vec<IndicatorListSet>,
+}
+
+/// One opaque compiled indicator list in an [`IndicatorLists`] delivery.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IndicatorListSet {
+    /// The list identifier.
+    pub list_id: String,
+    /// The list name.
+    pub list_name: String,
+    /// The detection model that uses this list.
+    pub model: DetectionModel,
+    /// The source version identifier.
+    pub version_id: u64,
+    /// The applied version time.
+    pub version_time: i64,
+    /// The default indicator score, unless an indicator supplies its own.
+    pub score: f32,
+    /// SHA-256 of the bundle bytes, independent of `version_id`, including
+    /// reparsing that changes the bundle without changing the version id.
+    pub indicators_sha256: [u8; 32],
+    /// An opaque rulec-serialized bundle; parsing and hash computation belong
+    /// to callers, as does revision selection.
+    pub indicators: Vec<u8>,
+}
+
+/// The shared status of a Semi-supervised Engine's rule and indicator matching.
 ///
 /// The engine sends it with server request 57.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureStatusReport {
     /// The rule sets the engine has loaded.
     pub loaded: Vec<LoadedSignatureSet>,
-    /// The detection events the engine cut, counted per model, rule,
+    /// The detection events the engine cut, counted per model, rule or indicator,
     /// originator address and window.
     ///
     /// Producers send at most 1,000 entries. The limit is not checked here.
@@ -514,6 +548,8 @@ pub struct SignatureStatusReport {
     pub os_gated_skipped: Vec<(RawEventKind, u64)>,
     /// Whether the home network was replaced by the private address ranges.
     pub home_net_fallback: bool,
+    /// The indicator lists the engine has loaded.
+    pub indicator_lists: Vec<LoadedIndicatorList>,
 }
 
 /// One signature rule set a Semi-supervised Engine has loaded, in a
@@ -541,16 +577,49 @@ pub struct LoadedSignatureSet {
     pub load_error: Option<String>,
 }
 
-/// The number of detection events of one model and rule, about one
+/// One indicator list's load status in a [`SignatureStatusReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadedIndicatorList {
+    /// The list identifier.
+    pub list_id: String,
+    /// The applied version identifier.
+    pub version_id: u64,
+    /// The number of indicators loaded.
+    pub indicators: u64,
+    /// Why loading failed; `None` on success.
+    pub load_error: Option<String>,
+}
+
+/// The rule or normalized indicator whose detections were truncated.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TruncationKey {
+    /// A rule identified by its source and rule id.
+    Rule {
+        /// The source of the rule.
+        source: SignatureSource,
+        /// The rule's identifier within its source.
+        rule_id: String,
+    },
+    /// An indicator identified by list, kind and normalized value together.
+    /// Same-text indicators of different kinds remain distinct.
+    Indicator {
+        /// The list identifier.
+        list_id: String,
+        /// The indicator kind.
+        indicator_kind: IndicatorKind,
+        /// The normalized list value.
+        indicator: String,
+    },
+}
+
+/// The number of detection events of one model and rule or indicator, about one
 /// originator address, that a Semi-supervised Engine cut in one window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TruncatedCount {
     /// The model whose detection events were cut.
     pub detection_model: DetectionModel,
-    /// The source of the rule.
-    pub source: SignatureSource,
-    /// The rule's id within its source.
-    pub rule_id: String,
+    /// The rule or normalized indicator identity.
+    pub key: TruncationKey,
     /// The originator address of the cut detection events.
     pub orig_addr: IpAddr,
     /// The start of the window, in nanoseconds since the Unix epoch, UTC.
@@ -5523,6 +5592,81 @@ pub mod node {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn indicator_deliveries_and_shared_status_round_trip_json() {
+        for lists in crate::test::indicator_lists() {
+            let json = serde_json::to_vec(&lists).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<super::IndicatorLists>(&json).unwrap(),
+                lists
+            );
+        }
+        for report in crate::test::signature_status_reports() {
+            let json = serde_json::to_vec(&report).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<super::SignatureStatusReport>(&json).unwrap(),
+                report
+            );
+            let indicators: std::collections::HashSet<_> = report
+                .truncated
+                .iter()
+                .filter_map(|entry| match &entry.key {
+                    super::TruncationKey::Indicator { .. } => Some(&entry.key),
+                    super::TruncationKey::Rule { .. } => None,
+                })
+                .collect();
+            assert_eq!(
+                indicators.len(),
+                if report.truncated.is_empty() { 0 } else { 2 }
+            );
+        }
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn indicator_delivery_wire_field_order() {
+        fn encode(value: &impl serde::Serialize) -> Vec<u8> {
+            bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
+        }
+        for lists in crate::test::indicator_lists() {
+            assert_eq!(encode(&lists), encode(&(lists.revision, &lists.lists)));
+            for list in &lists.lists {
+                assert_eq!(
+                    encode(list),
+                    encode(&(
+                        &list.list_id,
+                        &list.list_name,
+                        list.model,
+                        list.version_id,
+                        list.version_time,
+                        list.score,
+                        list.indicators_sha256,
+                        &list.indicators,
+                    ))
+                );
+            }
+        }
+        for report in crate::test::signature_status_reports() {
+            let bytes = encode(&report);
+            assert_eq!(
+                bytes,
+                encode(&(
+                    &report.loaded,
+                    &report.truncated,
+                    report.truncated_overflow,
+                    &report.os_gated_skipped,
+                    report.home_net_fallback,
+                    &report.indicator_lists
+                ))
+            );
+            let (decoded, used): (super::SignatureStatusReport, usize) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+            assert_eq!(used, bytes.len());
+            assert_eq!(decoded, report);
+        }
+    }
+
     #[cfg(any(feature = "client", feature = "server"))]
     use super::*;
 

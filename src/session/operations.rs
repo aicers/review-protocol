@@ -32,8 +32,8 @@ use crate::types::node::{
 };
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, EndpointSources,
-    EndpointSourcesRequest, EngineExclusionReport, NetworkListItem, ReportedRunState,
-    RoundFilterReport, SignatureRules, SignatureStatusReport, TrainModelRequest,
+    EndpointSourcesRequest, EngineExclusionReport, IndicatorLists, NetworkListItem,
+    ReportedRunState, RoundFilterReport, SignatureRules, SignatureStatusReport, TrainModelRequest,
     TrainingFilterReport,
 };
 #[cfg(feature = "server")]
@@ -458,6 +458,7 @@ fn agent_serves(code: u32) -> bool {
             | C::CancelRun
             | C::RunDetectorOnce
             | C::SignatureRules
+            | C::IndicatorLists
     )
 }
 
@@ -1135,6 +1136,8 @@ server_operations! {
             => |h, peer, (detector_id, model, report)| h.report_round_filter(peer, detector_id, &model, &report).await,
         GetSignatureRules(Option<u64>) -> Option<SignatureRules>
             => |h, peer, known_revision| h.get_signature_rules(peer, known_revision).await,
+        GetIndicatorLists(Option<u64>) -> Option<IndicatorLists>
+            => |h, peer, known_revision| h.get_indicator_lists(peer, known_revision).await,
         ReportSignatureStatus(SignatureStatusReport) -> ()
             => |h, peer, report| h.report_signature_status(peer, &report).await,
         GetConfig(()) -> String
@@ -1437,6 +1440,9 @@ impl AgentRequestStream {
             AgentCommand::SignatureRules { request, reply } => {
                 Ok(Some(AgentRequest::SignatureRules { request, reply }))
             }
+            AgentCommand::IndicatorLists { request, reply } => {
+                Ok(Some(AgentRequest::IndicatorLists { request, reply }))
+            }
             AgentCommand::Service { request, reply } => {
                 Ok(Some(AgentRequest::Service { request, reply }))
             }
@@ -1693,6 +1699,16 @@ impl AgentRequestStream {
             code if code == u32::from(crate::client::RequestCode::SignatureRules) => {
                 let request: SignatureRules = exchange.arguments(code, frame, limit).await?;
                 AgentCommand::SignatureRules {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::IndicatorLists) => {
+                let request: IndicatorLists = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::IndicatorLists {
                     request,
                     reply: Reply {
                         exchange,
@@ -1960,6 +1976,13 @@ pub enum AgentRequest<'a> {
     SignatureRules {
         /// The peer-supplied rule sets.
         request: SignatureRules,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The indicator-list push to a Semi-supervised Engine.
+    IndicatorLists {
+        /// The peer-supplied complete list set.
+        request: IndicatorLists,
         /// The response capability borrowing this request stream.
         reply: Reply<'a, ()>,
     },
@@ -2264,6 +2287,15 @@ pub enum AgentCommand<'a> {
         reply: Reply<'a, ()>,
     },
 
+    /// The `IndicatorLists` push: the complete indicator list set a Semi-supervised
+    /// Engine replaces its own with.
+    IndicatorLists {
+        /// The peer-supplied arguments.
+        request: IndicatorLists,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
     /// The node service family.
     Service {
         /// The peer-supplied arguments.
@@ -2383,6 +2415,7 @@ impl AgentCommand<'_> {
             Self::Shutdown { .. } => crate::service_id::NODE_POWER_SHUTDOWN,
             Self::SemiSupervisedModels { .. } => crate::service_id::COMMON_SEMI_SUPERVISED_MODELS,
             Self::SignatureRules { .. } => crate::service_id::COMMON_SIGNATURE_RULES,
+            Self::IndicatorLists { .. } => crate::service_id::COMMON_INDICATOR_LISTS,
             Self::UpdateConfig { .. } => crate::service_id::COMMON_UPDATE_CONFIG,
             Self::TrainModel { .. } => crate::service_id::ENGINE_TRAIN_MODEL,
             Self::CloneModel { .. } => crate::service_id::ENGINE_CLONE_MODEL,
@@ -2917,8 +2950,29 @@ impl super::AgentHandle {
             .await
     }
 
+    /// Sends the `get_indicator_lists` engine operation, pulling the
+    /// complete indicator list set.
+    ///
+    /// `known_revision` is the revision of the list set the engine has, if
+    /// any. The manager answers `None` when it is the manager's current
+    /// revision, and the current list set otherwise.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn get_indicator_lists(
+        &self,
+        known_revision: Option<u64>,
+    ) -> Result<Option<IndicatorLists>, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::GetIndicatorLists),
+                known_revision,
+            )
+            .await
+    }
+
     /// Sends the `report_signature_status` engine operation, the status of a
-    /// Semi-supervised Engine's signature matching.
+    /// Semi-supervised Engine's rule and indicator matching.
     /// # Errors
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
     pub async fn report_signature_status(
@@ -3155,6 +3209,17 @@ impl super::ServerHandle {
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
     pub async fn send_signature_rules(&self, rules: &SignatureRules) -> Result<(), SessionError> {
         self.push(crate::client::RequestCode::SignatureRules, rules)
+            .await
+    }
+
+    /// Pushes the complete indicator list set to a Semi-supervised Engine.
+    ///
+    /// `Ok(())` means the engine accepted the list set.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn send_indicator_lists(&self, lists: &IndicatorLists) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::IndicatorLists, lists)
             .await
     }
 
@@ -3740,8 +3805,8 @@ mod tests {
     /// compile until it is classified here. Each code maps to exactly one of:
     ///
     /// - the `ServerHandle` method that sends it: the ten configuration and list
-    ///   pushes, the four engine commands, the signature rule push, and the
-    ///   twelve `node_*` families
+    ///   pushes, the four engine commands, the signature rule and indicator list
+    ///   pushes, and the twelve `node_*` families
     ///   (`NodePackage` also covers `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
@@ -3767,6 +3832,7 @@ mod tests {
             RequestCode::CancelRun => handle!(send_cancel_run),
             RequestCode::RunDetectorOnce => handle!(send_run_detector_once),
             RequestCode::SignatureRules => handle!(send_signature_rules),
+            RequestCode::IndicatorLists => handle!(send_indicator_lists),
             RequestCode::NodeService => handle!(node_service),
             RequestCode::NodeNetworkInterface => handle!(node_network_interface),
             RequestCode::NodeHostname => handle!(node_hostname),
@@ -3816,7 +3882,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 27, "{methods:?}");
+        assert_eq!(methods.len(), 28, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -4075,6 +4141,9 @@ impl AgentRequestStream {
                 }
                 AgentCommand::SignatureRules { request, reply } => {
                     dispatch!(reply, handler.signature_rules(request))
+                }
+                AgentCommand::IndicatorLists { request, reply } => {
+                    dispatch!(reply, handler.indicator_lists(request))
                 }
                 AgentCommand::UpdateConfig { reply, .. } => {
                     dispatch!(reply, handler.update_config())

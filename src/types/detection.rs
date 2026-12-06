@@ -30,9 +30,7 @@ const REDACTED: &str = "<redacted>";
 /// The numbers are permanent once released. A later model is appended at the
 /// end with the next unused number, and a released number is never renumbered
 /// or reused for another model, even after its model is removed.
-/// Numbers 24–26 are reserved for the later models `ThreatFeedMatch`,
-/// `AgenticAttackSignature` and `AgenticAttackIndicator`, respectively, and
-/// are never assigned to another model.
+/// Explicit numbers are independent of declaration and detail variant order.
 #[derive(
     Clone,
     Copy,
@@ -163,6 +161,27 @@ pub enum DetectionModel {
     ArpDhcpMismatch = 27,
     /// An unauthorized DHCP server OFFER or ACK response.
     RogueDhcpServer = 28,
+    /// Threat-feed indicators matched against raw events.
+    ///
+    /// Producers emit a [`Target::RawEvent`] and [`Detail::ThreatFeedMatch`].
+    /// The score comes from the list unless the indicator has its own score.
+    /// Domain and URL indicators use [`EventCategory::InitialAccess`]; IP,
+    /// JA3 and User-Agent indicators use [`EventCategory::CommandAndControl`].
+    ThreatFeedMatch = 24,
+    /// Agentic attack detection rules matched against raw events.
+    ///
+    /// Producers emit a [`Target::RawEvent`] and [`Detail::AgenticAttackSignature`]
+    /// with the existing [`SignatureMatchDetail`] contract. The score is the
+    /// rule's severity on a 0 to 1 scale; the category is the rule's first MITRE
+    /// tactic (see [`EventCategory::from_mitre_tactic_id`]), or `None`.
+    AgenticAttackSignature = 25,
+    /// Agentic attack indicators matched against raw events.
+    ///
+    /// Producers emit a [`Target::RawEvent`] and [`Detail::AgenticAttackIndicator`].
+    /// The score comes from the list unless the indicator has its own score.
+    /// Domain and URL indicators use [`EventCategory::InitialAccess`]; IP,
+    /// JA3 and User-Agent indicators use [`EventCategory::CommandAndControl`].
+    AgenticAttackIndicator = 26,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -355,6 +374,9 @@ pub enum Detail {
     SigmaSignature(SignatureMatchDetail),
     ArpDhcpMismatch(ArpDhcpMismatchDetail),
     RogueDhcpServer(RogueDhcpServerDetail),
+    ThreatFeedMatch(IndicatorMatchDetail),
+    AgenticAttackSignature(SignatureMatchDetail),
+    AgenticAttackIndicator(IndicatorMatchDetail),
 }
 
 impl Detail {
@@ -388,6 +410,9 @@ impl Detail {
             Self::SigmaSignature(_) => DetectionModel::SigmaSignature,
             Self::ArpDhcpMismatch(_) => DetectionModel::ArpDhcpMismatch,
             Self::RogueDhcpServer(_) => DetectionModel::RogueDhcpServer,
+            Self::ThreatFeedMatch(_) => DetectionModel::ThreatFeedMatch,
+            Self::AgenticAttackSignature(_) => DetectionModel::AgenticAttackSignature,
+            Self::AgenticAttackIndicator(_) => DetectionModel::AgenticAttackIndicator,
         }
     }
 
@@ -425,7 +450,10 @@ impl Detail {
             | Self::EtPolicySignature(_)
             | Self::SigmaSignature(_)
             | Self::ArpDhcpMismatch(_)
-            | Self::RogueDhcpServer(_) => None,
+            | Self::RogueDhcpServer(_)
+            | Self::ThreatFeedMatch(_)
+            | Self::AgenticAttackSignature(_)
+            | Self::AgenticAttackIndicator(_) => None,
         }
     }
 }
@@ -788,6 +816,64 @@ pub struct WindowOutlierDetail {
     pub pcap_truncated: Option<u64>,
 }
 
+/// The kind of a normalized indicator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IndicatorKind {
+    /// An IP network in CIDR notation.
+    IpNetwork,
+    /// A domain, including matches on its subdomains.
+    Domain,
+    /// A URL.
+    Url,
+    /// A JA3 TLS fingerprint.
+    Ja3,
+    /// A User-Agent value.
+    UserAgent,
+}
+
+/// Optional metadata from an agent-indicator source.
+///
+/// Producers represent missing or blank source cells as `None`. The context
+/// object itself is optional independently of its fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndicatorContext {
+    /// The source framework.
+    pub framework: Option<String>,
+    /// The actor named by the source.
+    pub actor: Option<String>,
+    /// The source name.
+    pub source: Option<String>,
+    /// The source URL.
+    pub source_url: Option<String>,
+    /// The source's UTC `YYYY-MM-DD` date, without timestamp conversion.
+    pub review_by: Option<String>,
+}
+
+/// The normalized list indicator that matched a raw event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndicatorMatchDetail {
+    /// The list identifier.
+    pub list_id: String,
+    /// The list name.
+    pub list_name: String,
+    /// The applied list version time.
+    pub list_version_time: i64,
+    /// The kind of indicator that matched.
+    pub indicator_kind: IndicatorKind,
+    /// The normalized list value: the CIDR or matched parent domain rather
+    /// than the observed IP or subdomain.
+    pub indicator: String,
+    /// The raw kind and field, for example `conn.orig_addr`, `dns.query`,
+    /// `tls.server_name`, `http.host` or `http.host+uri`.
+    pub matched_field: String,
+    /// The source or destination for an IP match.
+    pub matched_side: Option<EndpointRole>,
+    /// The source reference identifier.
+    pub reference: Option<String>,
+    /// Optional agent-indicator metadata.
+    pub context: Option<IndicatorContext>,
+}
+
 /// The publisher of a signature rule set.
 ///
 /// A source is serialized as its number in every format, never as its name or
@@ -813,10 +899,13 @@ pub enum SignatureSource {
     SigmaHq = 1,
     /// The `SigmaHQ` emerging threats rules.
     SigmaHqEmerging = 2,
+    /// Agentic attack detection rules.
+    AgenticAttackDetections = 3,
 }
 
 /// The detail of a [`DetectionModel::EtSignature`],
-/// [`DetectionModel::EtPolicySignature`] or [`DetectionModel::SigmaSignature`]
+/// [`DetectionModel::EtPolicySignature`], [`DetectionModel::SigmaSignature`]
+/// or [`DetectionModel::AgenticAttackSignature`]
 /// detection: the rule that matched and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureMatchDetail {
@@ -1398,7 +1487,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 26] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 29] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -1423,15 +1512,19 @@ mod tests {
         (DetectionModel::EtSignature, 21),
         (DetectionModel::EtPolicySignature, 22),
         (DetectionModel::SigmaSignature, 23),
+        (DetectionModel::ThreatFeedMatch, 24),
+        (DetectionModel::AgenticAttackSignature, 25),
+        (DetectionModel::AgenticAttackIndicator, 26),
         (DetectionModel::ArpDhcpMismatch, 27),
         (DetectionModel::RogueDhcpServer, 28),
     ];
 
     /// The signature sources and numbers the schema commits to.
-    pub(super) const SOURCES: [(SignatureSource, u32); 3] = [
+    pub(super) const SOURCES: [(SignatureSource, u32); 4] = [
         (SignatureSource::EtOpen, 0),
         (SignatureSource::SigmaHq, 1),
         (SignatureSource::SigmaHqEmerging, 2),
+        (SignatureSource::AgenticAttackDetections, 3),
     ];
 
     /// 2026-03-15T15:00:04.12Z.
@@ -1645,6 +1738,33 @@ mod tests {
         }
     }
 
+    pub(super) fn indicator_match() -> IndicatorMatchDetail {
+        IndicatorMatchDetail {
+            list_id: "agent-indicators".into(),
+            list_name: "Agent indicators".into(),
+            list_version_time: -1,
+            indicator_kind: IndicatorKind::Domain,
+            indicator: "evil.example".into(),
+            matched_field: "dns.query".into(),
+            matched_side: None,
+            reference: Some("ref-7".into()),
+            context: Some(IndicatorContext {
+                framework: Some("ATT&CK".into()),
+                actor: Some("actor".into()),
+                source: Some("source".into()),
+                source_url: Some("https://example.com/source".into()),
+                review_by: Some("2026-12-07".into()),
+            }),
+        }
+    }
+
+    pub(super) fn agentic_signature() -> SignatureMatchDetail {
+        SignatureMatchDetail {
+            source: SignatureSource::AgenticAttackDetections,
+            ..et_signature()
+        }
+    }
+
     /// Returns one detail per model, in [`TABLE`] order.
     pub(super) fn details() -> Vec<Detail> {
         vec![
@@ -1712,6 +1832,9 @@ mod tests {
             Detail::EtSignature(et_signature()),
             Detail::EtPolicySignature(et_signature()),
             Detail::SigmaSignature(sigma_signature()),
+            Detail::ThreatFeedMatch(indicator_match()),
+            Detail::AgenticAttackSignature(agentic_signature()),
+            Detail::AgenticAttackIndicator(indicator_match()),
             Detail::ArpDhcpMismatch(arp_dhcp_mismatch()),
             Detail::RogueDhcpServer(rogue_dhcp_server()),
         ]
@@ -1879,13 +2002,13 @@ mod tests {
     }
 
     #[test]
-    fn model_numbers_match_table_with_reserved_gap() {
+    fn model_numbers_match_table() {
         for (index, (model, number)) in TABLE.iter().enumerate() {
             assert_eq!(u32::from(*model), *number, "{model:?}");
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
-                if index < 24 { index } else { index + 3 },
-                "numbers are 0-23, then 27 and 28; 24-26 remain reserved"
+                index,
+                "numbers are contiguous from 0 through 28"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -1907,9 +2030,7 @@ mod tests {
             DetectionModel::try_from(23_u32).ok(),
             Some(DetectionModel::SigmaSignature)
         );
-        for number in [24_u32, 25, 26, 29] {
-            assert!(DetectionModel::try_from(number).is_err());
-        }
+        assert!(DetectionModel::try_from(29_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -1960,7 +2081,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("24").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("29").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -1976,8 +2097,8 @@ mod tests {
                 Some(source)
             );
         }
-        assert!(SignatureSource::try_from(3_u32).is_err());
-        assert!(serde_json::from_str::<SignatureSource>("3").is_err());
+        assert!(SignatureSource::try_from(4_u32).is_err());
+        assert!(serde_json::from_str::<SignatureSource>("4").is_err());
         assert!(serde_json::from_str::<SignatureSource>("\"EtOpen\"").is_err());
     }
 
@@ -2102,6 +2223,96 @@ mod tests {
             event.detail = detail;
             assert_eq!(event.validate(), Ok(()));
         }
+    }
+
+    #[test]
+    fn indicator_metadata_and_new_detection_events_round_trip() {
+        let contexts = [
+            None,
+            Some(IndicatorContext::default()),
+            Some(IndicatorContext {
+                framework: Some("ATT&CK".into()),
+                ..Default::default()
+            }),
+            Some(IndicatorContext {
+                actor: Some("actor".into()),
+                ..Default::default()
+            }),
+            Some(IndicatorContext {
+                source: Some("source".into()),
+                ..Default::default()
+            }),
+            Some(IndicatorContext {
+                source_url: Some("https://example.com".into()),
+                ..Default::default()
+            }),
+            Some(IndicatorContext {
+                review_by: Some("2026-12-07".into()),
+                ..Default::default()
+            }),
+            indicator_match().context,
+        ];
+        for (kind, value, field) in [
+            (IndicatorKind::IpNetwork, "192.0.2.0/24", "conn.orig_addr"),
+            (IndicatorKind::Domain, "evil.example", "dns.query"),
+            (
+                IndicatorKind::Url,
+                "https://evil.example/path",
+                "http.host+uri",
+            ),
+            (IndicatorKind::Ja3, "ja3-fingerprint", "tls.ja3"),
+            (IndicatorKind::UserAgent, "evil.example", "http.user_agent"),
+        ] {
+            for context in &contexts {
+                for side in [
+                    None,
+                    Some(EndpointRole::Source),
+                    Some(EndpointRole::Destination),
+                ] {
+                    for reference in [None, Some("ref-7".to_string())] {
+                        let detail = IndicatorMatchDetail {
+                            indicator_kind: kind,
+                            indicator: value.into(),
+                            matched_field: field.into(),
+                            matched_side: side,
+                            reference,
+                            context: context.clone(),
+                            ..indicator_match()
+                        };
+                        for detail in [
+                            Detail::ThreatFeedMatch(detail.clone()),
+                            Detail::AgenticAttackIndicator(detail),
+                        ] {
+                            check_new_detection_round_trip(detail);
+                        }
+                    }
+                }
+            }
+        }
+        check_new_detection_round_trip(Detail::AgenticAttackSignature(agentic_signature()));
+    }
+
+    fn check_new_detection_round_trip(detail: Detail) {
+        let mut event = raw_event_target();
+        event.detection_model = detail.detection_model();
+        event.detail = detail;
+        assert_eq!(event.detail.time_series_id(), None);
+        assert_eq!(event.validate(), Ok(()));
+        let json = serde_json::to_vec(&event).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<DetectionEvent>(&json).unwrap(),
+            event
+        );
+        #[cfg(any(feature = "client", feature = "server"))]
+        {
+            let bytes = bincode::serde::encode_to_vec(&event, bincode::config::standard()).unwrap();
+            let (decoded, used): (DetectionEvent, usize) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+            assert_eq!(used, bytes.len());
+            assert_eq!(decoded, event);
+        }
+        event.detection_model = DetectionModel::NonBrowser;
+        assert_eq!(event.validate().unwrap_err().rule(), 1);
     }
 
     #[test]
@@ -3446,7 +3657,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&24_u32),
+                &encode(&29_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -3462,11 +3673,27 @@ mod bincode_tests {
         assert_eq!(encode(&SignatureSource::SigmaHqEmerging), [2]);
         assert!(
             bincode::serde::decode_from_slice::<SignatureSource, _>(
-                &encode(&3_u32),
+                &encode(&4_u32),
                 bincode::config::standard(),
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn indicator_details_append_after_arp_and_dhcp() {
+        use super::tests::{agentic_signature, indicator_match};
+        for (tag, detail) in [
+            (24, Detail::ArpDhcpMismatch(arp_dhcp_mismatch())),
+            (25, Detail::RogueDhcpServer(rogue_dhcp_server())),
+            (26, Detail::ThreatFeedMatch(indicator_match())),
+            (27, Detail::AgenticAttackSignature(agentic_signature())),
+            (28, Detail::AgenticAttackIndicator(indicator_match())),
+        ] {
+            let bytes = encode(&detail);
+            assert_eq!(bytes.first(), Some(&tag));
+            assert_eq!(decode::<Detail>(&bytes), detail);
+        }
     }
 
     #[test]
@@ -3959,17 +4186,17 @@ mod bincode_tests {
         ));
 
         // Every detail variant appears, by its encoded tag; the three signature
-        // events and two ARP/DHCP events follow the endpoint event.
+        // events, two ARP/DHCP events and three indicator/agentic events follow it.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
             .collect();
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
-        assert_eq!(appended, [Some(21), Some(22), Some(23), Some(24), Some(25)]);
+        assert_eq!(appended, (21..29).map(Some).collect::<Vec<_>>());
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..26).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..29).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 

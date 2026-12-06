@@ -332,6 +332,8 @@ pub const COMMON_TRUSTED_USER_AGENT_LIST: ServiceId =
 pub const COMMON_SEMI_SUPERVISED_MODELS: ServiceId =
     ServiceId::new("common", "semi_supervised_models");
 pub const COMMON_RENEW_CERTIFICATE: ServiceId = ServiceId::new("common", "renew_certificate");
+/// The complete indicator list push, request 28.
+pub const COMMON_INDICATOR_LISTS: ServiceId = ServiceId::new("common", "indicator_lists");
 pub const COMMON_SIGNATURE_RULES: ServiceId = ServiceId::new("common", "signature_rules");
 
 // ── engine ─────────────────────────────────────────────────────
@@ -437,9 +439,11 @@ pub const SERVER_EXCLUSION_LIST_REPORT_COUNTS: ServiceId =
 
 // ── server.signature_rules ────────────────────────────────────
 //
-// The signature rule sets a Semi-supervised Engine pulls, and the status of
-// its signature matching it reports.
+// The signature rule sets and indicator lists a Semi-supervised Engine pulls,
+// and the shared matching status it reports.
 
+/// The complete indicator list pull, request 58.
+pub const SERVER_INDICATOR_LISTS_GET: ServiceId = ServiceId::new("server.indicator_lists", "get");
 pub const SERVER_SIGNATURE_RULES_GET: ServiceId = ServiceId::new("server.signature_rules", "get");
 pub const SERVER_SIGNATURE_RULES_REPORT_STATUS: ServiceId =
     ServiceId::new("server.signature_rules", "report_status");
@@ -682,6 +686,7 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::SemiSupervisedModels => Some(COMMON_SEMI_SUPERVISED_MODELS),
         ClientRequestCode::Shutdown => Some(NODE_POWER_SHUTDOWN),
         ClientRequestCode::SignatureRules => Some(COMMON_SIGNATURE_RULES),
+        ClientRequestCode::IndicatorLists => Some(COMMON_INDICATOR_LISTS),
 
         // Node feature-family codes.  These map to the family
         // level; the specific method is determined by deserializing
@@ -764,6 +769,7 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::ReportDaiRangeLate => Some(SERVER_DAI_REPORT_RANGE_LATE),
         ServerRequestCode::ReportExclusionCounts => Some(SERVER_EXCLUSION_LIST_REPORT_COUNTS),
         ServerRequestCode::GetSignatureRules => Some(SERVER_SIGNATURE_RULES_GET),
+        ServerRequestCode::GetIndicatorLists => Some(SERVER_INDICATOR_LISTS_GET),
         ServerRequestCode::ReportSignatureStatus => Some(SERVER_SIGNATURE_RULES_REPORT_STATUS),
         ServerRequestCode::GetEndpointSources => Some(SERVER_ENDPOINT_SOURCES_GET),
         ServerRequestCode::ReportTrainingFilter => Some(SERVER_RECORD_FILTER_REPORT_TRAINING),
@@ -877,6 +883,7 @@ pub fn all() -> &'static [ServiceId] {
         COMMON_SEMI_SUPERVISED_MODELS,
         COMMON_RENEW_CERTIFICATE,
         COMMON_SIGNATURE_RULES,
+        COMMON_INDICATOR_LISTS,
         // engine
         ENGINE_TRAIN_MODEL,
         ENGINE_CLONE_MODEL,
@@ -898,6 +905,8 @@ pub fn all() -> &'static [ServiceId] {
         // server.signature_rules
         SERVER_SIGNATURE_RULES_GET,
         SERVER_SIGNATURE_RULES_REPORT_STATUS,
+        // server.indicator_lists
+        SERVER_INDICATOR_LISTS_GET,
         // server.dai
         SERVER_DAI_GET_EXTRACTOR_CONFIG,
         SERVER_DAI_GET_CURSORS,
@@ -1145,6 +1154,7 @@ mod tests {
             ClientRequestCode::CancelRun,
             ClientRequestCode::RunDetectorOnce,
             ClientRequestCode::SignatureRules,
+            ClientRequestCode::IndicatorLists,
         ];
         for &code in codes {
             assert!(
@@ -1204,6 +1214,7 @@ mod tests {
             ServerRequestCode::ReportTrainingFilter,
             ServerRequestCode::ReportRoundFilter,
             ServerRequestCode::GetSignatureRules,
+            ServerRequestCode::GetIndicatorLists,
             ServerRequestCode::ReportSignatureStatus,
         ];
         for &code in codes {
@@ -1457,6 +1468,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn indicator_requests_map_to_their_service_ids() {
+        assert_eq!(
+            ClientRequestCode::from(28),
+            ClientRequestCode::IndicatorLists
+        );
+        assert_eq!(
+            from_client_request_code(ClientRequestCode::IndicatorLists),
+            Some(COMMON_INDICATOR_LISTS)
+        );
+        assert_eq!(COMMON_INDICATOR_LISTS.to_string(), "common.indicator_lists");
+        assert_eq!(
+            ServerRequestCode::from(58),
+            ServerRequestCode::GetIndicatorLists
+        );
+        assert_eq!(
+            from_server_request_code(ServerRequestCode::GetIndicatorLists),
+            Some(SERVER_INDICATOR_LISTS_GET)
+        );
+        assert_eq!(
+            SERVER_INDICATOR_LISTS_GET.to_string(),
+            "server.indicator_lists.get"
+        );
+    }
+
     /// Requests 27, 56 and 57 map to their own service IDs, whose categories
     /// and names are pinned, and `all()` lists them.
     #[test]
@@ -1495,7 +1531,9 @@ mod tests {
         assert_eq!(SERVER_SIGNATURE_RULES_REPORT_STATUS.method, "report_status");
         for id in [
             COMMON_SIGNATURE_RULES,
+            COMMON_INDICATOR_LISTS,
             SERVER_SIGNATURE_RULES_GET,
+            SERVER_INDICATOR_LISTS_GET,
             SERVER_SIGNATURE_RULES_REPORT_STATUS,
         ] {
             assert!(all().contains(&id), "{id}");

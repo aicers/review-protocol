@@ -391,8 +391,9 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// The first [`RELEASED_DETECTION_EVENTS`] events have shapes released before
 /// protocol `0.52.0`; the event after them, about an endpoint, was appended
 /// with the `Endpoint` primary subject, and the three after that, one per
-/// signature model, with protocol `0.53.0`. The final two host-subject events
-/// carry the ARP/DHCP security details added with protocol `0.55.0`.
+/// signature model, with protocol `0.53.0`. Two host-subject events carry the
+/// ARP/DHCP details added with protocol `0.55.0`, followed by three raw-event
+/// indicator/agentic detections added with protocol `0.58.0`.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -500,7 +501,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         detail,
     };
 
-    vec![
+    let mut events = vec![
         subject(
             0,
             Some("sensor-1"),
@@ -1020,7 +1021,46 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 }),
             )
         },
-    ]
+    ];
+    let template = events
+        .iter()
+        .find(|event| matches!(event.detail, Detail::EtSignature(_)))
+        .cloned()
+        .expect("the fixture contains an ET raw-event detection");
+    let Detail::EtSignature(signature) = template.detail.clone() else {
+        unreachable!()
+    };
+    let indicator = crate::types::IndicatorMatchDetail {
+        list_id: "feed".into(),
+        list_name: "Threat feed".into(),
+        list_version_time: -1,
+        indicator_kind: crate::types::IndicatorKind::IpNetwork,
+        indicator: "192.0.2.0/24".into(),
+        matched_field: "conn.orig_addr".into(),
+        matched_side: Some(EndpointRole::Source),
+        reference: Some("ref-7".into()),
+        context: Some(crate::types::IndicatorContext {
+            review_by: Some("2026-12-07".into()),
+            ..Default::default()
+        }),
+    };
+    events.extend(
+        [
+            Detail::ThreatFeedMatch(indicator.clone()),
+            Detail::AgenticAttackSignature(SignatureMatchDetail {
+                source: SignatureSource::AgenticAttackDetections,
+                ..signature
+            }),
+            Detail::AgenticAttackIndicator(indicator),
+        ]
+        .into_iter()
+        .map(|detail| DetectionEvent {
+            detection_model: detail.detection_model(),
+            detail,
+            ..template.clone()
+        }),
+    );
+    events
 }
 
 /// Returns synthetic signature rule pushes, as the Central Manager sends them
@@ -1065,6 +1105,45 @@ pub fn signature_rules() -> Vec<crate::types::SignatureRules> {
     ]
 }
 
+/// Returns complete indicator deliveries, including empty bundles and an empty set.
+#[must_use]
+pub fn indicator_lists() -> Vec<crate::types::IndicatorLists> {
+    use crate::types::{DetectionModel, IndicatorListSet, IndicatorLists};
+    vec![
+        IndicatorLists {
+            revision: u64::MAX,
+            lists: vec![
+                IndicatorListSet {
+                    list_id: "feed".into(),
+                    list_name: "Threat feed".into(),
+                    model: DetectionModel::ThreatFeedMatch,
+                    version_id: 9,
+                    version_time: -1,
+                    score: 0.75,
+                    indicators_sha256: std::array::from_fn(|i| {
+                        u8::try_from(i).expect("32 bytes fit u8")
+                    }),
+                    indicators: vec![0, 128, 255, 1],
+                },
+                IndicatorListSet {
+                    list_id: "agent".into(),
+                    list_name: "Agent indicators".into(),
+                    model: DetectionModel::AgenticAttackIndicator,
+                    version_id: u64::MAX,
+                    version_time: i64::MAX,
+                    score: 0.25,
+                    indicators_sha256: [255; 32],
+                    indicators: Vec::new(),
+                },
+            ],
+        },
+        IndicatorLists {
+            revision: 0,
+            lists: Vec::new(),
+        },
+    ]
+}
+
 /// Returns synthetic signature status reports, as a Semi-supervised Engine
 /// sends them with server request 57.
 ///
@@ -1075,8 +1154,8 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
     use std::net::Ipv4Addr;
 
     use crate::types::{
-        DetectionModel, LoadedSignatureSet, RawEventKind, SignatureSource, SignatureStatusReport,
-        TruncatedCount,
+        DetectionModel, IndicatorKind, LoadedIndicatorList, LoadedSignatureSet, RawEventKind,
+        SignatureSource, SignatureStatusReport, TruncatedCount, TruncationKey,
     };
 
     vec![
@@ -1102,22 +1181,62 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
             truncated: vec![
                 TruncatedCount {
                     detection_model: DetectionModel::EtSignature,
-                    source: SignatureSource::EtOpen,
-                    rule_id: "2027758".to_string(),
+                    key: TruncationKey::Rule {
+                        source: SignatureSource::EtOpen,
+                        rule_id: "2027758".to_string(),
+                    },
                     orig_addr: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
                     window_start: 1_773_586_800_000_000_000,
                     count: 40,
                 },
                 TruncatedCount {
                     detection_model: DetectionModel::SigmaSignature,
-                    source: SignatureSource::SigmaHqEmerging,
-                    rule_id: "5f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".to_string(),
+                    key: TruncationKey::Rule {
+                        source: SignatureSource::SigmaHqEmerging,
+                        rule_id: "5f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".to_string(),
+                    },
                     orig_addr: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 7)),
                     window_start: -1,
                     count: u64::MAX,
                 },
+                TruncatedCount {
+                    detection_model: DetectionModel::ThreatFeedMatch,
+                    key: TruncationKey::Indicator {
+                        list_id: "feed".into(),
+                        indicator_kind: IndicatorKind::Domain,
+                        indicator: "evil.example".into(),
+                    },
+                    orig_addr: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+                    window_start: -1,
+                    count: 3,
+                },
+                TruncatedCount {
+                    detection_model: DetectionModel::AgenticAttackIndicator,
+                    key: TruncationKey::Indicator {
+                        list_id: "feed".into(),
+                        indicator_kind: IndicatorKind::UserAgent,
+                        indicator: "evil.example".into(),
+                    },
+                    orig_addr: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+                    window_start: -1,
+                    count: 7,
+                },
             ],
             truncated_overflow: 1_234,
+            indicator_lists: vec![
+                LoadedIndicatorList {
+                    list_id: "feed".into(),
+                    version_id: 9,
+                    indicators: 23,
+                    load_error: None,
+                },
+                LoadedIndicatorList {
+                    list_id: "agent".into(),
+                    version_id: 0,
+                    indicators: 0,
+                    load_error: Some("invalid bundle".into()),
+                },
+            ],
             os_gated_skipped: vec![
                 (RawEventKind::ProcessCreate, 9),
                 (RawEventKind::Journald, 2),
@@ -1128,6 +1247,7 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
             loaded: Vec::new(),
             truncated: Vec::new(),
             truncated_overflow: 0,
+            indicator_lists: Vec::new(),
             os_gated_skipped: Vec::new(),
             home_net_fallback: false,
         },
