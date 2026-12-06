@@ -18,6 +18,7 @@
 //! - [`Http`] follows tag `0.32.0`, which appends six request header fields
 //!   after `state`.
 //! - [`Arp`] follows tag `0.33.0`.
+//! - [`Dns`] and its shared DNS types follow tag `0.36.0`.
 //! - [`SysmonServiceStateChange`], [`SysmonConfigChange`], [`SysmonError`],
 //!   [`Amsi`] and [`Etw`] follow tag `0.35.0`.
 //! - [`Kerberos`] and [`Dhcp`] follow tag `0.29.2` by deliberate exception:
@@ -211,10 +212,177 @@ pub struct Conn {
     pub resp_l2_bytes: u64,
 }
 
+/// A DNS question with its raw type and class.
+///
+/// Copies giganto-client's `ingest::network::DnsQuestion` at tag `0.36.0`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsQuestion {
+    /// The decompressed question name, without a trailing dot, with case as seen.
+    pub name: String,
+    /// The raw question type.
+    pub qtype: u16,
+    /// The raw QCLASS, preserving the mDNS QU bit (`0x8000`).
+    pub qclass: u16,
+}
+
+/// A DNS resource record with its owner, metadata and data.
+///
+/// Copies giganto-client's `ingest::network::DnsResourceRecord` at tag `0.36.0`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsResourceRecord {
+    /// The decompressed owner name, without a trailing dot, with case as seen.
+    pub name: String,
+    /// The raw RR TYPE (1 for A, 5 for CNAME, 33 for SRV, etc.); 0 when unknown.
+    pub rtype: u16,
+    /// The raw RR CLASS, preserving the mDNS cache-flush bit (`0x8000`).
+    pub class: u16,
+    /// The time to live in seconds.
+    pub ttl: u32,
+    /// The resource record's data.
+    pub data: DnsRecordData,
+}
+
+/// DNS resource record data in parsed, raw or imported text form.
+///
+/// Copies giganto-client's `ingest::network::DnsRecordData` at tag `0.36.0`.
+///
+/// Variant order is part of the bincode format. Append new variants only.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DnsRecordData {
+    /// An IPv4 or IPv6 address from an A or AAAA record.
+    Address(IpAddr),
+    /// A name from a CNAME, NS, PTR or DNAME record, as stored.
+    Name(String),
+    /// Mail exchange data from an MX record.
+    Mx {
+        /// The mail exchanger's preference.
+        preference: u16,
+        /// The mail exchanger's name.
+        exchange: String,
+    },
+    /// Service location data from an SRV record.
+    Srv {
+        /// The target's priority.
+        priority: u16,
+        /// The target's relative weight among records of equal priority.
+        weight: u16,
+        /// The service's port.
+        port: u16,
+        /// The target host's name.
+        target: String,
+    },
+    /// The raw bytes of each character-string in a TXT record.
+    Txt(Vec<Vec<u8>>),
+    /// Zone authority data from an SOA record.
+    Soa {
+        /// The primary name server's name.
+        mname: String,
+        /// The responsible mailbox's DNS name.
+        rname: String,
+        /// The zone's serial number.
+        serial: u32,
+        /// The refresh interval in seconds.
+        refresh: u32,
+        /// The retry interval in seconds.
+        retry: u32,
+        /// The expiry interval in seconds.
+        expire: u32,
+        /// The minimum TTL in seconds.
+        minimum: u32,
+    },
+    /// Raw RDATA bytes when the type is not parsed or parsing failed.
+    Raw(Vec<u8>),
+    /// A value known only as text, for example from imported logs.
+    Text(String),
+}
+
+impl fmt::Display for DnsRecordData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Address(address) => write!(f, "{address}"),
+            Self::Name(name) | Self::Text(name) => f.write_str(name),
+            Self::Mx {
+                preference,
+                exchange,
+            } => write!(f, "{preference} {exchange}"),
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                write!(f, "{priority} {weight} {port} {target}")
+            }
+            Self::Txt(strings) => {
+                for (index, string) in strings.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(" ")?;
+                    }
+                    f.write_str(&String::from_utf8_lossy(string))?;
+                }
+                Ok(())
+            }
+            Self::Soa {
+                mname,
+                rname,
+                serial,
+                refresh,
+                retry,
+                expire,
+                minimum,
+            } => {
+                write!(
+                    f,
+                    "{mname} {rname} {serial} {refresh} {retry} {expire} {minimum}"
+                )
+            }
+            Self::Raw(bytes) => {
+                for byte in bytes {
+                    write!(f, "{byte:02x}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// EDNS metadata from an OPT pseudo-record.
+///
+/// Copies giganto-client's `ingest::network::DnsEdns` at tag `0.36.0`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsEdns {
+    /// The advertised UDP payload size in bytes.
+    pub udp_payload_size: u16,
+    /// The extended response code from the OPT TTL field.
+    pub extended_rcode: u8,
+    /// The EDNS version from the OPT TTL field.
+    pub version: u8,
+    /// The DNSSEC OK (DO) bit from the OPT flags.
+    pub dnssec_ok: bool,
+    /// The EDNS options in wire order.
+    pub options: Vec<DnsEdnsOption>,
+}
+
+/// An EDNS option's code and raw payload.
+///
+/// Copies giganto-client's `ingest::network::DnsEdnsOption` at tag `0.36.0`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsEdnsOption {
+    /// The option code.
+    pub code: u16,
+    /// The raw option data.
+    pub data: Vec<u8>,
+}
+
 /// The `Dns` raw event body, copying giganto-client's `ingest::network::Dns`.
-// The fields mirror giganto-client, which allows this lint on the same struct.
+///
+/// Follows tag `0.36.0`, with resource records separated by response section.
+///
+/// The EDNS OPT pseudo-record is carried in `edns`, never in `additionals`.
+/// A query with no response has all three resource record sections empty.
+// DNS header bits are independent protocol flags.
 #[allow(clippy::struct_excessive_bools)]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Dns {
     pub orig_addr: IpAddr,
     pub orig_port: u16,
@@ -228,7 +396,6 @@ pub struct Dns {
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
     pub query: String,
-    pub answer: Vec<String>,
     pub trans_id: u16,
     pub rtt: i64,
     pub qclass: u16,
@@ -238,7 +405,36 @@ pub struct Dns {
     pub tc_flag: bool,
     pub rd_flag: bool,
     pub ra_flag: bool,
-    pub ttl: Vec<i32>,
+    /// The AD flag from the response, or from the query when there is no response.
+    pub ad_flag: bool,
+    /// The CD flag from the response, or from the query when there is no response.
+    pub cd_flag: bool,
+    /// The answer-section resource records in wire order.
+    pub answers: Vec<DnsResourceRecord>,
+    /// The authority-section resource records in wire order.
+    pub authorities: Vec<DnsResourceRecord>,
+    /// The additional-section resource records in wire order, excluding OPT.
+    pub additionals: Vec<DnsResourceRecord>,
+    /// EDNS from the response, or from the query when there is no response.
+    /// A response without OPT yields `None`, even if the query carried OPT.
+    pub edns: Option<DnsEdns>,
+}
+
+impl Dns {
+    /// Returns record data as text, derived from the answer section only.
+    #[must_use]
+    pub fn answer_texts(&self) -> Vec<String> {
+        self.answers
+            .iter()
+            .map(|record| record.data.to_string())
+            .collect()
+    }
+
+    /// Returns record TTLs, derived from the answer section only.
+    #[must_use]
+    pub fn answer_ttls(&self) -> Vec<u32> {
+        self.answers.iter().map(|record| record.ttl).collect()
+    }
 }
 
 /// The `MalformedDns` raw event body, copying giganto-client's `ingest::network::MalformedDns`.
@@ -1975,11 +2171,22 @@ pub(super) mod tests {
     #[test]
     fn existing_bodies_keep_their_json_bytes() {
         // Captured from bf475939, before appending E1d bodies.
-        let existing: Vec<_> = bodies().into_iter().take(45).collect();
         let fixture =
             include_bytes!("../../tests/fixtures/current/raw-event-bodies-before-e1d.json");
-        assert_eq!(serde_json::to_vec(&existing).expect("serializes"), fixture);
-        let decoded: Vec<RawEventBody> = serde_json::from_slice(fixture).expect("deserializes");
+        // The captured DNS entry and its leading comma occupy 300..711.
+        let mut unchanged = fixture[..300].to_vec();
+        unchanged.extend_from_slice(&fixture[711..]);
+        let existing: Vec<_> = bodies()
+            .into_iter()
+            .take(45)
+            .filter(|body| !matches!(body, RawEventBody::Dns(_)))
+            .collect();
+        assert_eq!(existing.len(), 44);
+        assert_eq!(
+            serde_json::to_vec(&existing).expect("serializes"),
+            unchanged
+        );
+        let decoded: Vec<RawEventBody> = serde_json::from_slice(&unchanged).expect("deserializes");
         assert_eq!(decoded, existing);
     }
 
@@ -2260,6 +2467,120 @@ pub(super) mod tests {
             .collect()
     }
 
+    pub(super) fn dns_records() -> Vec<DnsResourceRecord> {
+        let values = vec![
+            (1, DnsRecordData::Address(v4(42))),
+            (28, DnsRecordData::Address(v6(43))),
+            (5, DnsRecordData::Name(s("Alias.Example"))),
+            (
+                15,
+                DnsRecordData::Mx {
+                    preference: 10,
+                    exchange: s("mail.example"),
+                },
+            ),
+            (
+                33,
+                DnsRecordData::Srv {
+                    priority: 1,
+                    weight: 2,
+                    port: 443,
+                    target: s("service.example"),
+                },
+            ),
+            (
+                16,
+                DnsRecordData::Txt(vec![b"first".to_vec(), vec![0xff, b'x'], Vec::new()]),
+            ),
+            (16, DnsRecordData::Txt(Vec::new())),
+            (
+                6,
+                DnsRecordData::Soa {
+                    mname: s("ns.example"),
+                    rname: s("admin.example"),
+                    serial: 1234,
+                    refresh: 3600,
+                    retry: 600,
+                    expire: 86400,
+                    minimum: 60,
+                },
+            ),
+            (65000, DnsRecordData::Raw(vec![0, 15, 128, 255])),
+            (65001, DnsRecordData::Raw(Vec::new())),
+            (65002, DnsRecordData::Text(s("Imported Value"))),
+        ];
+        values
+            .into_iter()
+            .enumerate()
+            .map(|(index, (rtype, data))| DnsResourceRecord {
+                name: format!("record-{index}.example"),
+                rtype,
+                class: 1,
+                ttl: u32::MAX - u32::try_from(index).expect("eleven test records fit u32"),
+                data,
+            })
+            .collect()
+    }
+
+    pub(in crate::types) fn dns_variants() -> Vec<Dns> {
+        let full = bodies()
+            .into_iter()
+            .find_map(|body| match body {
+                RawEventBody::Dns(dns) => Some(dns),
+                _ => None,
+            })
+            .expect("bodies contains DNS");
+        vec![
+            full.clone(),
+            Dns {
+                edns: None,
+                ad_flag: false,
+                cd_flag: true,
+                ..full.clone()
+            },
+            Dns {
+                answers: Vec::new(),
+                ..full.clone()
+            },
+            Dns {
+                answers: Vec::new(),
+                authorities: Vec::new(),
+                additionals: Vec::new(),
+                edns: None,
+                ..full
+            },
+        ]
+    }
+
+    #[test]
+    fn dns_display_and_answer_section_values() {
+        let dns = dns_variants().remove(0);
+        assert_eq!(
+            dns.answer_texts(),
+            [
+                "192.0.2.42",
+                "2001:db8::2b",
+                "Alias.Example",
+                "10 mail.example",
+                "1 2 443 service.example",
+                "first \u{fffd}x ",
+                "",
+                "ns.example admin.example 1234 3600 600 86400 60",
+                "000f80ff",
+                "",
+                "Imported Value",
+            ]
+        );
+        assert_eq!(
+            dns.answer_ttls(),
+            (0..11).map(|index| u32::MAX - index).collect::<Vec<_>>()
+        );
+        for empty in dns_variants().into_iter().skip(2) {
+            assert_eq!(empty.answer_texts(), Vec::<String>::new());
+            assert_eq!(empty.answer_ttls(), Vec::<u32>::new());
+        }
+    }
+
     #[allow(clippy::too_many_lines)] // One synthetic body per kind.
     pub(in crate::types) fn bodies() -> Vec<RawEventBody> {
         vec![
@@ -2293,7 +2614,6 @@ pub(super) mod tests {
                 orig_l2_bytes: 80,
                 resp_l2_bytes: 120,
                 query: s("example.com"),
-                answer: strings("answer"),
                 trans_id: 0x1234,
                 rtt: 1000,
                 qclass: 1,
@@ -2303,7 +2623,33 @@ pub(super) mod tests {
                 tc_flag: false,
                 rd_flag: true,
                 ra_flag: false,
-                ttl: vec![60, -1, 3600],
+                ad_flag: true,
+                cd_flag: false,
+                answers: dns_records(),
+                authorities: vec![DnsResourceRecord {
+                    name: s("authority.example"),
+                    rtype: 2,
+                    class: 1,
+                    ttl: 86400,
+                    data: DnsRecordData::Name(s("ns.example")),
+                }],
+                additionals: vec![DnsResourceRecord {
+                    name: s("ns.example"),
+                    rtype: 1,
+                    class: 1,
+                    ttl: 123,
+                    data: DnsRecordData::Address(v4(99)),
+                }],
+                edns: Some(DnsEdns {
+                    udp_payload_size: 1232,
+                    extended_rcode: 1,
+                    version: 2,
+                    dnssec_ok: true,
+                    options: vec![DnsEdnsOption {
+                        code: 10,
+                        data: vec![0, 128, 255],
+                    }],
+                }),
             }),
             RawEventBody::Http(Http {
                 orig_addr: v4(5),
@@ -3370,13 +3716,13 @@ pub(super) mod tests {
     }
 }
 
-/// Maps giganto-client 0.35.0's host header, Sysmon, log, `Http` and `Arp`
+/// Maps giganto-client 0.36.0's host header, Sysmon, log, `Http`, `Arp` and DNS
 /// structs to their copies here; the first three still follow 0.31.0 and
 /// `Http` follows 0.32.0 and `Arp` follows 0.33.0. The E1d copies follow
-/// 0.35.0. Every conversion destructures without `..` and every
-/// enum match has no wildcard, so a field or variant giganto-client adds or
-/// renames fails to compile here. Kerberos and Dhcp are not mapped: their
-/// copies deliberately stay at giganto-client 0.29.2.
+/// 0.35.0, and DNS follows 0.36.0. Every conversion destructures without `..`
+/// and every enum match has no wildcard, so a field or variant giganto-client
+/// adds or renames fails to compile here. Kerberos, Dhcp and Radius are not
+/// mapped: their copies deliberately stay at giganto-client 0.29.2.
 #[cfg(test)]
 mod giganto_field_mapping {
     use std::fmt::Debug;
@@ -3389,6 +3735,203 @@ mod giganto_field_mapping {
     use super::super::RawEventBody;
     use super::tests::{bodies, bodies_with_and_without_endpoint, endpoint_header};
     use super::*;
+
+    fn dns_question(value: g_network::DnsQuestion) -> DnsQuestion {
+        let g_network::DnsQuestion {
+            name,
+            qtype,
+            qclass,
+        } = value;
+        DnsQuestion {
+            name,
+            qtype,
+            qclass,
+        }
+    }
+
+    fn dns_record(value: g_network::DnsResourceRecord) -> DnsResourceRecord {
+        let g_network::DnsResourceRecord {
+            name,
+            rtype,
+            class,
+            ttl,
+            data,
+        } = value;
+        DnsResourceRecord {
+            name,
+            rtype,
+            class,
+            ttl,
+            data: dns_data(data),
+        }
+    }
+
+    fn dns_edns_option(value: g_network::DnsEdnsOption) -> DnsEdnsOption {
+        let g_network::DnsEdnsOption { code, data } = value;
+        DnsEdnsOption { code, data }
+    }
+
+    fn dns_edns(value: g_network::DnsEdns) -> DnsEdns {
+        let g_network::DnsEdns {
+            udp_payload_size,
+            extended_rcode,
+            version,
+            dnssec_ok,
+            options,
+        } = value;
+        DnsEdns {
+            udp_payload_size,
+            extended_rcode,
+            version,
+            dnssec_ok,
+            options: options.into_iter().map(dns_edns_option).collect(),
+        }
+    }
+
+    fn dns(value: g_network::Dns) -> Dns {
+        let g_network::Dns {
+            orig_addr,
+            orig_port,
+            resp_addr,
+            resp_port,
+            proto,
+            start_time,
+            duration,
+            orig_pkts,
+            resp_pkts,
+            orig_l2_bytes,
+            resp_l2_bytes,
+            query,
+            trans_id,
+            rtt,
+            qclass,
+            qtype,
+            rcode,
+            aa_flag,
+            tc_flag,
+            rd_flag,
+            ra_flag,
+            ad_flag,
+            cd_flag,
+            answers,
+            authorities,
+            additionals,
+            edns,
+        } = value;
+        Dns {
+            orig_addr,
+            orig_port,
+            resp_addr,
+            resp_port,
+            proto,
+            start_time,
+            duration,
+            orig_pkts,
+            resp_pkts,
+            orig_l2_bytes,
+            resp_l2_bytes,
+            query,
+            trans_id,
+            rtt,
+            qclass,
+            qtype,
+            rcode,
+            aa_flag,
+            tc_flag,
+            rd_flag,
+            ra_flag,
+            ad_flag,
+            cd_flag,
+            answers: answers.into_iter().map(dns_record).collect(),
+            authorities: authorities.into_iter().map(dns_record).collect(),
+            additionals: additionals.into_iter().map(dns_record).collect(),
+            edns: edns.map(dns_edns),
+        }
+    }
+
+    fn dns_data(value: g_network::DnsRecordData) -> DnsRecordData {
+        match value {
+            g_network::DnsRecordData::Address(value) => DnsRecordData::Address(value),
+            g_network::DnsRecordData::Name(value) => DnsRecordData::Name(value),
+            g_network::DnsRecordData::Mx {
+                preference,
+                exchange,
+            } => DnsRecordData::Mx {
+                preference,
+                exchange,
+            },
+            g_network::DnsRecordData::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => DnsRecordData::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            },
+            g_network::DnsRecordData::Txt(value) => DnsRecordData::Txt(value),
+            g_network::DnsRecordData::Soa {
+                mname,
+                rname,
+                serial,
+                refresh,
+                retry,
+                expire,
+                minimum,
+            } => DnsRecordData::Soa {
+                mname,
+                rname,
+                serial,
+                refresh,
+                retry,
+                expire,
+                minimum,
+            },
+            g_network::DnsRecordData::Raw(value) => DnsRecordData::Raw(value),
+            g_network::DnsRecordData::Text(value) => DnsRecordData::Text(value),
+        }
+    }
+
+    #[test]
+    fn dns_maps_every_field_and_variant_from_tag_0_36_0() {
+        assert_maps(
+            &DnsQuestion {
+                name: "Question.Example".to_string(),
+                qtype: 28,
+                qclass: 0x8001,
+            },
+            dns_question,
+        );
+        for copy in super::tests::dns_variants() {
+            assert_maps(&copy, dns);
+            let upstream: g_network::Dns =
+                serde_json::from_value(serde_json::to_value(&copy).expect("serializes"))
+                    .expect("upstream reads DNS");
+            assert_eq!(copy.answer_texts(), upstream.answer_texts());
+            assert_eq!(copy.answer_ttls(), upstream.answer_ttls());
+            for record in copy
+                .answers
+                .iter()
+                .chain(&copy.authorities)
+                .chain(&copy.additionals)
+            {
+                assert_maps(record, dns_record);
+                assert_maps(&record.data, dns_data);
+                let upstream: g_network::DnsRecordData =
+                    serde_json::from_value(serde_json::to_value(&record.data).expect("serializes"))
+                        .expect("upstream reads record data");
+                assert_eq!(record.data.to_string(), upstream.to_string());
+            }
+            if let Some(edns) = &copy.edns {
+                assert_maps(edns, dns_edns);
+                for option in &edns.options {
+                    assert_maps(option, dns_edns_option);
+                }
+            }
+        }
+    }
 
     // Takes its value to fit `assert_maps`'s `fn(G) -> T`; every field is `Copy`.
     #[allow(clippy::needless_pass_by_value)]
@@ -3878,6 +4421,13 @@ mod giganto_field_mapping {
             json,
             "{copy:?}"
         );
+        #[cfg(any(feature = "client", feature = "server"))]
+        assert_eq!(
+            bincode::serde::encode_to_vec(copy, bincode::config::standard()).expect("serializes"),
+            bincode::serde::encode_to_vec(&giganto, bincode::config::standard())
+                .expect("serializes"),
+            "{copy:?} field and variant order",
+        );
         assert_eq!(&convert(giganto), copy);
     }
 
@@ -4198,11 +4748,32 @@ mod bincode_tests {
     #[test]
     fn existing_bodies_keep_their_bincode_bytes() {
         // Captured from bf475939, before appending E1d bodies.
-        let existing: Vec<_> = bodies().into_iter().take(45).collect();
         let fixture =
             include_bytes!("../../tests/fixtures/current/raw-event-bodies-before-e1d.bin");
-        assert_eq!(encode(&existing), fixture);
-        assert_eq!(decode::<Vec<RawEventBody>>(fixture), existing);
+        // The captured vector has 45 bodies; its old DNS body occupies 67..147.
+        // Compare the other 44 bodies without decoding the retired DNS layout.
+        let existing: Vec<_> = bodies()
+            .into_iter()
+            .take(45)
+            .filter(|body| !matches!(body, RawEventBody::Dns(_)))
+            .collect();
+        assert_eq!(existing.len(), 44);
+        let mut unchanged = vec![44];
+        unchanged.extend_from_slice(&fixture[1..67]);
+        unchanged.extend_from_slice(&fixture[147..]);
+        assert_eq!(encode(&existing), unchanged);
+        assert_eq!(decode::<Vec<RawEventBody>>(&unchanged), existing);
+    }
+
+    #[test]
+    fn dns_keeps_its_body_variant_index() {
+        for dns in super::tests::dns_variants() {
+            let mut expected = vec![1];
+            expected.extend(encode(&dns));
+            let body = RawEventBody::Dns(dns);
+            assert_eq!(encode(&body), expected);
+            assert_eq!(decode::<RawEventBody>(&expected), body);
+        }
     }
 
     #[test]
