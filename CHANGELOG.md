@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.43.0](https://github.com/aicers/review-protocol/compare/0.42.0...0.43.0) - 2026-12-06
+
+### Other
+
+- [**breaking**] remove the unused ThreatLevel enum ([#422](https://github.com/aicers/review-protocol/pull/422))
+
 ## [0.42.0](https://github.com/aicers/review-protocol/compare/0.41.1...0.42.0) - 2026-12-05
 
 ### Added
