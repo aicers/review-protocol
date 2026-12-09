@@ -3017,11 +3017,14 @@ impl super::AgentHandle {
     }
 
     /// Sends the `get_engine_endpoints` engine operation, pulling the
-    /// endpoints the calling engine node serves.
+    /// endpoints the calling engine node serves, each with its id and its
+    /// policy Sysmon configuration digests.
     ///
-    /// The manager answers the endpoints of the node's current customer that
-    /// are not revoked and have a last-received record, and an empty list
-    /// when the node has no applied profile.
+    /// The manager answers an entry for each endpoint of the node's current
+    /// customer that is not revoked and has a last-received record, and an
+    /// empty list when the node has no applied profile. See
+    /// [`EngineEndpoint`](crate::types::EngineEndpoint) for what the digests
+    /// hold.
     ///
     /// # Errors
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.

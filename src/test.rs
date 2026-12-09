@@ -1382,17 +1382,31 @@ pub fn indicator_lists() -> Vec<crate::types::IndicatorLists> {
 }
 
 /// Returns engine endpoint lists, as the Central Manager answers server
-/// request `GetEngineEndpoints` with them: one with several endpoints and an
-/// empty one, the answer for a node with no applied profile.
+/// request `GetEngineEndpoints` with them: one whose endpoints carry no, one
+/// and several policy Sysmon configuration digests, and an empty one, the
+/// answer for a node with no applied profile.
 #[must_use]
 pub fn engine_endpoints() -> Vec<crate::types::EngineEndpoints> {
-    use crate::types::EngineEndpoints;
+    use crate::types::{EngineEndpoint, EngineEndpoints};
     vec![
         EngineEndpoints {
             endpoints: vec![
-                uuid::Uuid::from_u128(0x6f1d_7a52_93c4_4b8e_a0f5_2c7e_9b41_d308),
-                uuid::Uuid::nil(),
-                uuid::Uuid::max(),
+                EngineEndpoint {
+                    id: uuid::Uuid::from_u128(0x6f1d_7a52_93c4_4b8e_a0f5_2c7e_9b41_d308),
+                    sysmon_config_sha256: Vec::new(),
+                },
+                EngineEndpoint {
+                    id: uuid::Uuid::nil(),
+                    sysmon_config_sha256: vec![[0x5a; 32]],
+                },
+                EngineEndpoint {
+                    id: uuid::Uuid::max(),
+                    sysmon_config_sha256: vec![
+                        std::array::from_fn(|i| u8::try_from(i).expect("index is below 32")),
+                        [0x00; 32],
+                        [0xff; 32],
+                    ],
+                },
             ],
         },
         EngineEndpoints {

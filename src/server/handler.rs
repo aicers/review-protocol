@@ -470,11 +470,13 @@ pub trait Handler {
     }
 
     /// Answers request `GetEngineEndpoints` with the endpoints engine node
-    /// `peer` serves.
+    /// `peer` serves, each with its id and its policy Sysmon configuration
+    /// digests.
     ///
-    /// The manager answers the endpoints of the calling engine node's
-    /// current customer that are not revoked and have a last-received
-    /// record, and an empty list when the node has no applied profile.
+    /// The manager answers an entry for each endpoint of the calling engine
+    /// node's current customer that is not revoked and has a last-received
+    /// record, and an empty list when the node has no applied profile. See
+    /// [`crate::types::EngineEndpoint`] for what the digests hold.
     ///
     /// # Errors
     ///

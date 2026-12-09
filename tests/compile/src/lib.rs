@@ -510,7 +510,7 @@ pub fn host_schema(
     quiet: &review_protocol::types::QuietEndpoints,
 ) -> review_protocol::types::Detail {
     use review_protocol::types::{
-        DefenderAlertDetail, EndpointTelemetryGapDetail, EngineEndpoints,
+        DefenderAlertDetail, EndpointTelemetryGapDetail, EngineEndpoint, EngineEndpoints,
         HostLogonBruteForceDetail, HostStateChange, KerberoastingDetail, PasswordSprayDetail,
         PasswordSpraySuccess, QuietEndpoint, RawEventKind, TruncatedCount, TruncationOrigin,
         raw_event::{HostStateValue, OsFamily},
@@ -520,7 +520,9 @@ pub fn host_schema(
     let _: fn(&DefenderAlertDetail) -> u32 = |detail| detail.event_id;
     let _: fn(&KerberoastingDetail) -> u64 = |detail| detail.services;
     let _: fn(&EndpointTelemetryGapDetail) -> i64 = |detail| detail.quiet_since;
-    let _: fn(&EngineEndpoints) -> usize = |list| list.endpoints.len();
+    let _: fn(&EngineEndpoints) -> &[EngineEndpoint] = |list| &list.endpoints;
+    let _: fn(&EngineEndpoint) -> (u128, &[[u8; 32]]) =
+        |entry| (entry.id.as_u128(), &entry.sysmon_config_sha256);
     let _: fn(&QuietEndpoint) -> i64 = |entry| entry.alive_until;
     let _: fn(&TruncatedCount) -> &TruncationOrigin = |count| &count.origin;
     let _: Option<HostStateValue> = detail.after.first().map(|(_, value)| value.clone());
