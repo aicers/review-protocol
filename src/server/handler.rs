@@ -6,10 +6,10 @@ use crate::types::{
     ColumnStatisticsUpdate, CustomerDataDeletionReport, DaiCursors, DaiExtractorConfig,
     DaiObservationBatch, DaiRangeDay, DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit,
     DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectorStatusReport, EndpointSources,
-    EndpointSourcesRequest, EngineExclusionReport, HostNetworkGroup, IndicatorLists, LabelDb,
-    NetworkListItem, OutlierInfo, ReportedRunState, RoundFilterReport, SignatureRules,
-    SignatureStatusReport, TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrainingFilterReport,
-    UpdateClusterRequest,
+    EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, HostNetworkGroup,
+    IndicatorLists, LabelDb, NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState,
+    RoundFilterReport, SignatureRules, SignatureStatusReport, TimeSeriesGenerationPolicy,
+    TimeSeriesUpdate, TrainingFilterReport, UpdateClusterRequest,
 };
 
 /// A request handler that can handle a request to the server.
@@ -466,6 +466,35 @@ pub trait Handler {
         _peer: &str,
         _known_revision: Option<u64>,
     ) -> Result<Option<IndicatorLists>, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers request `GetEngineEndpoints` with the endpoints engine node
+    /// `peer` serves.
+    ///
+    /// The manager answers the endpoints of the calling engine node's
+    /// current customer that are not revoked and have a last-received
+    /// record, and an empty list when the node has no applied profile.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager refuses it.
+    async fn get_engine_endpoints(&self, _peer: &str) -> Result<EngineEndpoints, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers request `GetQuietEndpoints` with the complete current quiet
+    /// endpoint list for engine node `peer`, without a revision.
+    ///
+    /// The list is never a difference; each entry's `alive_until` is the
+    /// latest liveness the manager observed for the endpoint.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager refuses it.
+    async fn get_quiet_endpoints(&self, _peer: &str) -> Result<QuietEndpoints, String> {
         Err("not supported".to_string())
     }
 

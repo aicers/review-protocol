@@ -393,7 +393,9 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// with the `Endpoint` primary subject, and the three after that, one per
 /// signature model, with protocol `0.53.0`. Two host-subject events carry the
 /// ARP/DHCP details added with protocol `0.55.0`, followed by three raw-event
-/// indicator/agentic detections added with protocol `0.58.0`.
+/// indicator/agentic detections added with protocol `0.58.0` and one event
+/// per host detection model added with protocol `0.59.0`, each built per its
+/// model's producer contract.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1060,7 +1062,242 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
             ..template.clone()
         }),
     );
+    events.extend(host_detection_events());
     events
+}
+
+/// Returns one detection event per host detection model, each built per its
+/// model's producer contract.
+#[allow(clippy::too_many_lines)] // One synthetic event per host detection model.
+fn host_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use std::net::Ipv4Addr;
+
+    use uuid::Uuid;
+
+    use crate::types::{
+        DefenderAlertDetail, Detail, DetectionEvent, EndpointRole, EndpointTelemetryGapDetail,
+        EventCategory, HostLogonBruteForceDetail, HostStateChange, HostStateChangeDetail,
+        KerberoastingDetail, PasswordSprayDetail, PasswordSpraySuccess, PrimarySubject,
+        RawEventBody, RawEventKind, RelatedIp, Target, ThreatRole, TimeWindow,
+        raw_event::{
+            CollectionMode, EndpointHeader, EventData, HostStateValue, NetStateSource, OsFamily,
+            WindowsEventLog,
+        },
+    };
+
+    const ENDPOINT_ID: Uuid = Uuid::from_u128(0x5e2a_91c4_7b3d_4f60_8a1e_c2d3_b4f5_a607);
+    const DC_ENDPOINT_ID: Uuid = Uuid::from_u128(0x0b1c_2d3e_4f50_4172_8394_a5b6_c7d8_e9f0);
+    const BASE: i128 = 1_773_590_000_000_000_000;
+
+    let at = |offset: i128| {
+        jiff::Timestamp::from_nanosecond(BASE + offset).expect("the test timestamps are in range")
+    };
+    let window = TimeWindow {
+        start: at(-600_000_000_000),
+        end: at(0),
+    };
+    let endpoint_ip = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 50));
+    let remote = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5));
+    let header = EndpointHeader {
+        endpoint_id: ENDPOINT_ID,
+        stream: Uuid::from_u128(1),
+        seq: 42,
+        event_time: 1_773_589_999_000_000_000,
+        collected_at: 1_773_589_999_500_000_000,
+        clock_offset: None,
+        hostname: "ws-50".to_string(),
+        ips: vec![endpoint_ip],
+        default_route_ip: Some(endpoint_ip),
+        net_state_source: NetStateSource::Observed,
+        os_family: OsFamily::Windows,
+        os_version: "10.0.26100".to_string(),
+        collection_mode: CollectionMode::Extended,
+        process_key: None,
+        schema: 1,
+    };
+    let endpoint_target = |related_ips: Vec<RelatedIp>| Target::Subject {
+        primary: PrimarySubject::Endpoint {
+            endpoint_id: ENDPOINT_ID,
+            ips: header.ips.clone(),
+            default_route_ip: header.default_route_ip,
+            net_state_source: header.net_state_source.clone(),
+            role: ThreatRole::Target,
+        },
+        related_ips,
+        window: window.clone(),
+    };
+    let host_actor = |ip: IpAddr| Target::Subject {
+        primary: PrimarySubject::Host {
+            ip,
+            role: ThreatRole::Actor,
+        },
+        related_ips: Vec::new(),
+        window: window.clone(),
+    };
+    let event = |sensor: Uuid,
+                 raw_event_kind: RawEventKind,
+                 category: EventCategory,
+                 target: Target,
+                 detail: Detail| DetectionEvent {
+        time: at(0),
+        sensor: Some(sensor.to_string()),
+        detection_model: detail.detection_model(),
+        raw_event_kind,
+        category: Some(category),
+        target,
+        score: 0.9,
+        detail,
+    };
+
+    vec![
+        event(
+            ENDPOINT_ID,
+            RawEventKind::WindowsEventLog,
+            EventCategory::CredentialAccess,
+            endpoint_target(vec![RelatedIp {
+                ip: remote,
+                role: EndpointRole::Source,
+            }]),
+            Detail::HostLogonBruteForce(HostLogonBruteForceDetail {
+                os_family: OsFamily::Windows,
+                account: "administrator".to_string(),
+                failures: 57,
+                logon_types: vec![3, 10],
+                statuses: vec![("0xC000006D".to_string(), "0xC000006A".to_string())],
+                succeeded_at: Some(1_773_589_990_000_000_000),
+                truncated: 0,
+            }),
+        ),
+        event(
+            ENDPOINT_ID,
+            RawEventKind::Journald,
+            EventCategory::CredentialAccess,
+            host_actor(remote),
+            Detail::PasswordSpray(PasswordSprayDetail {
+                accounts: 25,
+                account_sample: vec!["alice".to_string(), "bob".to_string()],
+                failures: 75,
+                endpoints: vec![ENDPOINT_ID, DC_ENDPOINT_ID],
+                endpoints_total: 2,
+                succeeded: vec![PasswordSpraySuccess {
+                    endpoint_id: ENDPOINT_ID,
+                    account: "bob".to_string(),
+                    time: 1_773_589_995_000_000_000,
+                }],
+                truncated: 3,
+            }),
+        ),
+        event(
+            ENDPOINT_ID,
+            RawEventKind::WindowsEventLog,
+            EventCategory::Execution,
+            Target::RawEvent {
+                time: at(0),
+                body: RawEventBody::WindowsEventLog(WindowsEventLog {
+                    channel: Some("Microsoft-Windows-Windows Defender/Operational".to_string()),
+                    provider: Some("Microsoft-Windows-Windows Defender".to_string()),
+                    event_id: Some(1116),
+                    version: Some(0),
+                    level: Some(3),
+                    task: Some(0),
+                    opcode: Some(0),
+                    keywords: Some(0x8000_0000_0000_0000),
+                    record_id: Some(9),
+                    computer: Some("ws-50".to_string()),
+                    user_sid: Some("S-1-5-18".to_string()),
+                    event_data: Some(vec![EventData {
+                        name: Some("Threat Name".to_string()),
+                        value: "Trojan:Win32/Synthetic!ml".to_string(),
+                    }]),
+                    user_data_xml: None,
+                    endpoint: header.clone(),
+                }),
+            },
+            Detail::DefenderAlert(DefenderAlertDetail {
+                event_id: 1116,
+                threat_name: Some("Trojan:Win32/Synthetic!ml".to_string()),
+                threat_id: Some("2147735503".to_string()),
+                severity: Some("Severe".to_string()),
+                category: Some("Trojan".to_string()),
+                detection_id: None,
+                detection_user: Some("CORP\\alice".to_string()),
+                process_name: None,
+                action: Some("Quarantine".to_string()),
+                error_code: None,
+                origin: Some("Local machine".to_string()),
+                engine_version: Some("1.1.24030.4".to_string()),
+                signature_version: Some("1.409.1.0".to_string()),
+                paths: vec!["file:_C:\\Users\\alice\\Downloads\\a.exe".to_string()],
+            }),
+        ),
+        event(
+            DC_ENDPOINT_ID,
+            RawEventKind::WindowsEventLog,
+            EventCategory::CredentialAccess,
+            host_actor(endpoint_ip),
+            Detail::Kerberoasting(KerberoastingDetail {
+                dc_endpoint_ids: vec![DC_ENDPOINT_ID],
+                account: "alice".to_string(),
+                services: 18,
+                service_sample: vec!["MSSQLSvc/db-1:1433".to_string()],
+                encryption_types: vec!["0x17".to_string()],
+                truncated: 0,
+            }),
+        ),
+        event(
+            ENDPOINT_ID,
+            RawEventKind::HostState,
+            EventCategory::CommandAndControl,
+            endpoint_target(Vec::new()),
+            Detail::HostStateChange(HostStateChangeDetail {
+                table: "listening_port".to_string(),
+                change: HostStateChange::Added,
+                key: vec![
+                    ("port".to_string(), HostStateValue::Int(4444)),
+                    (
+                        "protocol".to_string(),
+                        HostStateValue::Text("tcp".to_string()),
+                    ),
+                ],
+                before: None,
+                after: vec![
+                    ("port".to_string(), HostStateValue::Int(4444)),
+                    (
+                        "protocol".to_string(),
+                        HostStateValue::Text("tcp".to_string()),
+                    ),
+                    ("public".to_string(), HostStateValue::Bool(true)),
+                    (
+                        "process".to_string(),
+                        HostStateValue::Fields(vec![(
+                            "names".to_string(),
+                            HostStateValue::List(vec![HostStateValue::Text("nc.exe".to_string())]),
+                        )]),
+                    ),
+                ],
+                baseline_snapshot: 3,
+                baseline_time: 1_773_500_000_000_000_000,
+                snapshot: 4,
+                truncated: 0,
+            }),
+        ),
+        event(
+            ENDPOINT_ID,
+            RawEventKind::Conn,
+            EventCategory::DefenseEvasion,
+            endpoint_target(Vec::new()),
+            Detail::EndpointTelemetryGap(EndpointTelemetryGapDetail {
+                last_received: 1_773_589_000_000_000_000,
+                quiet_since: 1_773_589_060_000_000_000,
+                last_header_time: 1_773_588_999_000_000_000,
+                matched_ip: endpoint_ip,
+                network_sensor: "piglet-1".to_string(),
+                first_conn_after_gap: 1_773_589_100_000_000_000,
+                conn_count: 12,
+                truncated: 0,
+            }),
+        ),
+    ]
 }
 
 /// Returns synthetic signature rule pushes, as the Central Manager sends them
@@ -1144,18 +1381,70 @@ pub fn indicator_lists() -> Vec<crate::types::IndicatorLists> {
     ]
 }
 
+/// Returns engine endpoint lists, as the Central Manager answers server
+/// request `GetEngineEndpoints` with them: one with several endpoints and an
+/// empty one, the answer for a node with no applied profile.
+#[must_use]
+pub fn engine_endpoints() -> Vec<crate::types::EngineEndpoints> {
+    use crate::types::EngineEndpoints;
+    vec![
+        EngineEndpoints {
+            endpoints: vec![
+                uuid::Uuid::from_u128(0x6f1d_7a52_93c4_4b8e_a0f5_2c7e_9b41_d308),
+                uuid::Uuid::nil(),
+                uuid::Uuid::max(),
+            ],
+        },
+        EngineEndpoints {
+            endpoints: Vec::new(),
+        },
+    ]
+}
+
+/// Returns complete quiet endpoint lists, as the Central Manager pushes them
+/// with agent request `QuietEndpoints` or answers server request
+/// `GetQuietEndpoints` with them, including an empty list.
+#[must_use]
+pub fn quiet_endpoints() -> Vec<crate::types::QuietEndpoints> {
+    use crate::types::{QuietEndpoint, QuietEndpoints};
+    vec![
+        QuietEndpoints {
+            endpoints: vec![
+                QuietEndpoint {
+                    endpoint_id: uuid::Uuid::from_u128(0x6f1d_7a52_93c4_4b8e_a0f5_2c7e_9b41_d308),
+                    last_received_at: 1_773_586_804_120_000_000,
+                    alive_until: 1_773_586_864_120_000_000,
+                },
+                QuietEndpoint {
+                    endpoint_id: uuid::Uuid::max(),
+                    last_received_at: i64::MIN,
+                    alive_until: i64::MAX,
+                },
+            ],
+        },
+        QuietEndpoints {
+            endpoints: Vec::new(),
+        },
+    ]
+}
+
 /// Returns synthetic signature status reports, as a Semi-supervised Engine
 /// sends them with server request 57.
 ///
 /// The first has every list non-empty, a set that failed to load with no
-/// earlier snapshot and an IPv6 originator; the second has every list empty.
+/// earlier snapshot, and truncated counts from every [`TruncationOrigin`]
+/// variant, IPv4 and IPv6 addresses among them; the second has every list
+/// empty.
+///
+/// [`TruncationOrigin`]: crate::types::TruncationOrigin
+#[allow(clippy::too_many_lines)] // One literal report with every list populated.
 #[must_use]
 pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
     use std::net::Ipv4Addr;
 
     use crate::types::{
         DetectionModel, IndicatorKind, LoadedIndicatorList, LoadedSignatureSet, RawEventKind,
-        SignatureSource, SignatureStatusReport, TruncatedCount, TruncationKey,
+        SignatureSource, SignatureStatusReport, TruncatedCount, TruncationKey, TruncationOrigin,
     };
 
     vec![
@@ -1185,7 +1474,7 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                         source: SignatureSource::EtOpen,
                         rule_id: "2027758".to_string(),
                     },
-                    orig_addr: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+                    origin: TruncationOrigin::Addr(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))),
                     window_start: 1_773_586_800_000_000_000,
                     count: 40,
                 },
@@ -1195,7 +1484,9 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                         source: SignatureSource::SigmaHqEmerging,
                         rule_id: "5f1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d".to_string(),
                     },
-                    orig_addr: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 7)),
+                    origin: TruncationOrigin::Addr(IpAddr::V6(Ipv6Addr::new(
+                        0x2001, 0xdb8, 0, 0, 0, 0, 0, 7,
+                    ))),
                     window_start: -1,
                     count: u64::MAX,
                 },
@@ -1206,7 +1497,9 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                         indicator_kind: IndicatorKind::Domain,
                         indicator: "evil.example".into(),
                     },
-                    orig_addr: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+                    origin: TruncationOrigin::Endpoint(uuid::Uuid::from_u128(
+                        0x6f1d_7a52_93c4_4b8e_a0f5_2c7e_9b41_d308,
+                    )),
                     window_start: -1,
                     count: 3,
                 },
@@ -1217,9 +1510,19 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                         indicator_kind: IndicatorKind::UserAgent,
                         indicator: "evil.example".into(),
                     },
-                    orig_addr: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+                    origin: TruncationOrigin::Sensor("sensor-1".into()),
                     window_start: -1,
                     count: 7,
+                },
+                TruncatedCount {
+                    detection_model: DetectionModel::SigmaSignature,
+                    key: TruncationKey::Rule {
+                        source: SignatureSource::SigmaHq,
+                        rule_id: "0b9c4e7a-1f2d-4c3b-9a8e-7d6c5b4a3f2e".to_string(),
+                    },
+                    origin: TruncationOrigin::Endpoint(uuid::Uuid::nil()),
+                    window_start: i64::MIN,
+                    count: 0,
                 },
             ],
             truncated_overflow: 1_234,

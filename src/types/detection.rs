@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use uuid::Uuid;
 
-use super::raw_event::{EndpointHeader, NetStateSource};
+use super::raw_event::{EndpointHeader, HostStateValue, NetStateSource, OsFamily};
 use super::{EventCategory, RawEventBody, RawEventKind};
 
 /// The maximum number of related IPs a [`Target::Subject`] carries.
@@ -182,6 +182,96 @@ pub enum DetectionModel {
     /// Domain and URL indicators use [`EventCategory::InitialAccess`]; IP,
     /// JA3 and User-Agent indicators use [`EventCategory::CommandAndControl`].
     AgenticAttackIndicator = 26,
+    /// Failed logons to one account on one endpoint, read from its host
+    /// records.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - The detail is a [`Detail::HostLogonBruteForce`].
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Endpoint`] and `role` [`ThreatRole::Target`]. The
+    ///   related IP is the remote source of the failed logons.
+    /// - `sensor` is the endpoint id.
+    /// - `raw_event_kind` is [`RawEventKind::WindowsEventLog`] or
+    ///   [`RawEventKind::Journald`], the kind of the counted records.
+    /// - `category` is [`EventCategory::CredentialAccess`].
+    HostLogonBruteForce = 29,
+    /// Failed logons from one remote source to many accounts, across
+    /// endpoints, read from their host records.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - The detail is a [`Detail::PasswordSpray`].
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Host`] whose `ip` is the remote source and `role`
+    ///   is [`ThreatRole::Actor`]. There is no related IP.
+    /// - `sensor` is the endpoint id of the window's latest record.
+    /// - `raw_event_kind` is the kind of the window's latest record,
+    ///   [`RawEventKind::WindowsEventLog`] or [`RawEventKind::Journald`].
+    /// - `category` is [`EventCategory::CredentialAccess`].
+    ///
+    /// A receiver applies rule 13 of [`DetectionEvent::validate`] to the
+    /// endpoint `sensor` names.
+    PasswordSpray = 30,
+    /// A Microsoft Defender malware detection or action, Windows event 1116
+    /// or 1117.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - One detection event per record, carrying a
+    ///   [`Detail::DefenderAlert`], with a [`Target::RawEvent`] target whose
+    ///   body is a [`RawEventBody::WindowsEventLog`].
+    /// - `sensor` is the endpoint id ([`DetectionEvent::validate`] rule 12).
+    /// - `raw_event_kind` is [`RawEventKind::WindowsEventLog`].
+    /// - `category` is [`EventCategory::Execution`].
+    DefenderAlert = 31,
+    /// Kerberos service tickets one client requested for many service
+    /// names, read from domain controller records.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - The detail is a [`Detail::Kerberoasting`].
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Host`] whose `ip` is the client and `role` is
+    ///   [`ThreatRole::Actor`].
+    /// - `sensor` is the endpoint id of the window's latest domain
+    ///   controller record.
+    /// - `raw_event_kind` is [`RawEventKind::WindowsEventLog`].
+    /// - `category` is [`EventCategory::CredentialAccess`].
+    ///
+    /// A receiver applies rule 13 of [`DetectionEvent::validate`] to the
+    /// endpoint `sensor` names.
+    Kerberoasting = 32,
+    /// A row of an endpoint's host state that departs from the baseline
+    /// snapshot.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - The detail is a [`Detail::HostStateChange`].
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Endpoint`] and `role` [`ThreatRole::Target`].
+    /// - `sensor` is the endpoint id.
+    /// - `raw_event_kind` is [`RawEventKind::HostState`].
+    /// - `category` depends on the detail's `table`: `startup_item`, `user`,
+    ///   `group` and `kernel_module` use [`EventCategory::Persistence`];
+    ///   `listening_port` uses [`EventCategory::CommandAndControl`];
+    ///   `root_certificate`, `security_feature` and `firewall` use
+    ///   [`EventCategory::DefenseEvasion`].
+    HostStateChange = 33,
+    /// An endpoint whose host records stopped arriving while its address
+    /// still made network connections.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - The detail is a [`Detail::EndpointTelemetryGap`].
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Endpoint`], filled from the endpoint's last known
+    ///   host header, and `role` [`ThreatRole::Target`]. There is no related
+    ///   IP.
+    /// - `sensor` is the endpoint id.
+    /// - `raw_event_kind` is [`RawEventKind::Conn`].
+    /// - `category` is [`EventCategory::DefenseEvasion`].
+    EndpointTelemetryGap = 34,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -207,6 +297,11 @@ pub struct DetectionEvent {
     /// whose body has a host header, it is the endpoint id as a lowercase
     /// hyphenated UUID string, whichever sensor the underlying raw events
     /// were read from ([`validate`](Self::validate) rules 11 and 12).
+    ///
+    /// A [`PrimarySubject::Host`] event whose `sensor` is a registered
+    /// endpoint id, such as a [`DetectionModel::PasswordSpray`] or
+    /// [`DetectionModel::Kerberoasting`] detection, is a detection about that
+    /// endpoint, and the receiver applies rule 13 to it.
     pub sensor: Option<String>,
     /// The model that made the detection.
     pub detection_model: DetectionModel,
@@ -377,6 +472,12 @@ pub enum Detail {
     ThreatFeedMatch(IndicatorMatchDetail),
     AgenticAttackSignature(SignatureMatchDetail),
     AgenticAttackIndicator(IndicatorMatchDetail),
+    HostLogonBruteForce(HostLogonBruteForceDetail),
+    PasswordSpray(PasswordSprayDetail),
+    DefenderAlert(DefenderAlertDetail),
+    Kerberoasting(KerberoastingDetail),
+    HostStateChange(HostStateChangeDetail),
+    EndpointTelemetryGap(EndpointTelemetryGapDetail),
 }
 
 impl Detail {
@@ -413,6 +514,12 @@ impl Detail {
             Self::ThreatFeedMatch(_) => DetectionModel::ThreatFeedMatch,
             Self::AgenticAttackSignature(_) => DetectionModel::AgenticAttackSignature,
             Self::AgenticAttackIndicator(_) => DetectionModel::AgenticAttackIndicator,
+            Self::HostLogonBruteForce(_) => DetectionModel::HostLogonBruteForce,
+            Self::PasswordSpray(_) => DetectionModel::PasswordSpray,
+            Self::DefenderAlert(_) => DetectionModel::DefenderAlert,
+            Self::Kerberoasting(_) => DetectionModel::Kerberoasting,
+            Self::HostStateChange(_) => DetectionModel::HostStateChange,
+            Self::EndpointTelemetryGap(_) => DetectionModel::EndpointTelemetryGap,
         }
     }
 
@@ -453,7 +560,13 @@ impl Detail {
             | Self::RogueDhcpServer(_)
             | Self::ThreatFeedMatch(_)
             | Self::AgenticAttackSignature(_)
-            | Self::AgenticAttackIndicator(_) => None,
+            | Self::AgenticAttackIndicator(_)
+            | Self::HostLogonBruteForce(_)
+            | Self::PasswordSpray(_)
+            | Self::DefenderAlert(_)
+            | Self::Kerberoasting(_)
+            | Self::HostStateChange(_)
+            | Self::EndpointTelemetryGap(_) => None,
         }
     }
 }
@@ -947,6 +1060,190 @@ pub struct SignatureMatchDetail {
     pub event_id: Option<u32>,
 }
 
+/// The detail of a [`DetectionModel::HostLogonBruteForce`] detection.
+///
+/// The collection limits are producer obligations, not validation rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostLogonBruteForceDetail {
+    /// The endpoint's operating system family.
+    pub os_family: OsFamily,
+    /// The account the failed logons named.
+    pub account: String,
+    /// The number of failed logons.
+    pub failures: u64,
+    /// The Windows logon types seen; empty on Linux.
+    pub logon_types: Vec<u32>,
+    /// The Windows `Status` and `SubStatus` pairs seen, at most 8; empty on
+    /// Linux.
+    pub statuses: Vec<(String, String)>,
+    /// When a logon to the account then succeeded, in nanoseconds since the
+    /// Unix epoch, UTC; `None` when none did.
+    pub succeeded_at: Option<i64>,
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    pub truncated: u64,
+}
+
+/// The detail of a [`DetectionModel::PasswordSpray`] detection.
+///
+/// The collection limits are producer obligations, not validation rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordSprayDetail {
+    /// The number of distinct accounts tried.
+    pub accounts: u64,
+    /// Some of the accounts tried, at most 16.
+    pub account_sample: Vec<String>,
+    /// The number of failed logons.
+    pub failures: u64,
+    /// Ids of the endpoints the logons targeted, at most 16.
+    pub endpoints: Vec<Uuid>,
+    /// The number of distinct endpoints the logons targeted.
+    pub endpoints_total: u64,
+    /// The logons that succeeded, at most 4.
+    pub succeeded: Vec<PasswordSpraySuccess>,
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    pub truncated: u64,
+}
+
+/// A logon that succeeded during a [`DetectionModel::PasswordSpray`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasswordSpraySuccess {
+    /// The id of the endpoint logged on to.
+    pub endpoint_id: Uuid,
+    /// The account logged on as.
+    pub account: String,
+    /// When the logon succeeded, in nanoseconds since the Unix epoch, UTC.
+    pub time: i64,
+}
+
+/// The detail of a [`DetectionModel::DefenderAlert`] detection: Windows event
+/// 1116 or 1117 from Microsoft Defender.
+///
+/// Text fields carry the record's value as read; each is `None` when the
+/// record lacks it. The collection limit is a producer obligation, not a
+/// validation rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefenderAlertDetail {
+    /// The Windows event id, 1116 or 1117.
+    pub event_id: u32,
+    /// The threat's name.
+    pub threat_name: Option<String>,
+    /// The threat's id.
+    pub threat_id: Option<String>,
+    /// The severity name.
+    pub severity: Option<String>,
+    /// The threat's category.
+    pub category: Option<String>,
+    /// The detection's id.
+    pub detection_id: Option<String>,
+    /// The user the detection names.
+    pub detection_user: Option<String>,
+    /// The process name the detection names.
+    pub process_name: Option<String>,
+    /// The action taken.
+    pub action: Option<String>,
+    /// The error code.
+    pub error_code: Option<String>,
+    /// The detection origin.
+    pub origin: Option<String>,
+    /// The engine version.
+    pub engine_version: Option<String>,
+    /// The signature version.
+    pub signature_version: Option<String>,
+    /// The paths the detection names, at most 8.
+    pub paths: Vec<String>,
+}
+
+/// The detail of a [`DetectionModel::Kerberoasting`] detection.
+///
+/// The collection limit is a producer obligation, not a validation rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KerberoastingDetail {
+    /// Ids of the domain controllers whose records were counted.
+    pub dc_endpoint_ids: Vec<Uuid>,
+    /// The account that requested the service tickets.
+    pub account: String,
+    /// The number of distinct service names requested.
+    pub services: u64,
+    /// Some of the service names requested, at most 16.
+    pub service_sample: Vec<String>,
+    /// The ticket encryption types seen.
+    pub encryption_types: Vec<String>,
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    pub truncated: u64,
+}
+
+/// How a [`HostStateChangeDetail`]'s row departs from the baseline.
+///
+/// A variant is serialized as its declaration index, so a variant added later
+/// is appended after every existing one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HostStateChange {
+    /// The row is not in the baseline.
+    Added,
+    /// The row's fields differ from the baseline's.
+    Modified,
+    /// The row gained a member.
+    MemberAdded,
+    /// The row became disabled.
+    Disabled,
+}
+
+/// The detail of a [`DetectionModel::HostStateChange`] detection: one row of
+/// a host state table that departs from the baseline snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostStateChangeDetail {
+    /// The host state table, such as `startup_item` or `listening_port`.
+    pub table: String,
+    /// How the row departs from the baseline.
+    pub change: HostStateChange,
+    /// The row's key fields.
+    pub key: Vec<(String, HostStateValue)>,
+    /// The row in the baseline; `None` when the baseline has no such row.
+    pub before: Option<Vec<(String, HostStateValue)>>,
+    /// The row in the current snapshot.
+    pub after: Vec<(String, HostStateValue)>,
+    /// The baseline snapshot's number.
+    pub baseline_snapshot: u64,
+    /// The baseline snapshot's time, in nanoseconds since the Unix epoch,
+    /// UTC.
+    pub baseline_time: i64,
+    /// The current snapshot's number.
+    pub snapshot: u64,
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    pub truncated: u64,
+}
+
+/// The detail of a [`DetectionModel::EndpointTelemetryGap`] detection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointTelemetryGapDetail {
+    /// When a record from the endpoint was last received, in nanoseconds
+    /// since the Unix epoch, UTC.
+    pub last_received: i64,
+    /// Since when the endpoint has been quiet: its quiet entry's
+    /// [`alive_until`](super::QuietEndpoint::alive_until), in nanoseconds
+    /// since the Unix epoch, UTC.
+    pub quiet_since: i64,
+    /// The time of the endpoint's last known host header, in nanoseconds
+    /// since the Unix epoch, UTC.
+    pub last_header_time: i64,
+    /// The endpoint address the network connections matched.
+    pub matched_ip: IpAddr,
+    /// The network sensor that saw the connections.
+    pub network_sensor: String,
+    /// The time of the first connection after the gap began, in
+    /// nanoseconds since the Unix epoch, UTC.
+    pub first_conn_after_gap: i64,
+    /// The number of connections seen during the gap.
+    pub conn_count: u64,
+    /// The number of detections of this model that the producer's output
+    /// caps cut.
+    pub truncated: u64,
+}
+
 /// One slot of a [`WindowOutlierDetail`]'s window and how far it lies from
 /// the nearest centroid.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1004,7 +1301,12 @@ impl DetectionEvent {
     /// 13. The receiver accepts an event with a [`PrimarySubject::Endpoint`]
     ///     subject only when the endpoint is registered, its customer is the
     ///     sending engine node's current customer, and that customer has no
-    ///     customer data deletion job.
+    ///     customer data deletion job. A [`PrimarySubject::Host`] event whose
+    ///     `sensor` is a registered endpoint id is a detection about that
+    ///     endpoint, and the receiver applies the same check to it: the
+    ///     endpoint is registered, its customer is the sending engine node's
+    ///     current customer, and that customer has no customer data deletion
+    ///     job.
     ///
     /// It accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
     /// subjects: whether to take those depends on the connection and request,
@@ -1487,7 +1789,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 29] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 35] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -1517,6 +1819,12 @@ mod tests {
         (DetectionModel::AgenticAttackIndicator, 26),
         (DetectionModel::ArpDhcpMismatch, 27),
         (DetectionModel::RogueDhcpServer, 28),
+        (DetectionModel::HostLogonBruteForce, 29),
+        (DetectionModel::PasswordSpray, 30),
+        (DetectionModel::DefenderAlert, 31),
+        (DetectionModel::Kerberoasting, 32),
+        (DetectionModel::HostStateChange, 33),
+        (DetectionModel::EndpointTelemetryGap, 34),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -1837,7 +2145,331 @@ mod tests {
             Detail::AgenticAttackIndicator(indicator_match()),
             Detail::ArpDhcpMismatch(arp_dhcp_mismatch()),
             Detail::RogueDhcpServer(rogue_dhcp_server()),
+            Detail::HostLogonBruteForce(host_logon_brute_force()),
+            Detail::PasswordSpray(password_spray()),
+            Detail::DefenderAlert(defender_alert()),
+            Detail::Kerberoasting(kerberoasting()),
+            Detail::HostStateChange(host_state_change()),
+            Detail::EndpointTelemetryGap(endpoint_telemetry_gap()),
         ]
+    }
+
+    /// The id of the domain controller in [`kerberoasting`].
+    const DC_ENDPOINT_ID: &str = "0b1c2d3e-4f50-4172-8394-a5b6c7d8e9f0";
+
+    /// A Windows [`HostLogonBruteForceDetail`] with every list at its limit
+    /// and a later success.
+    pub(super) fn host_logon_brute_force() -> HostLogonBruteForceDetail {
+        HostLogonBruteForceDetail {
+            os_family: OsFamily::Windows,
+            account: "administrator".to_string(),
+            failures: u64::MAX,
+            logon_types: vec![3, 10, u32::MAX],
+            statuses: (0..8)
+                .map(|n| (format!("0xC000006{n}"), format!("0xC000006{}", 9 - n)))
+                .collect(),
+            succeeded_at: Some(-1),
+            truncated: 2,
+        }
+    }
+
+    /// A Linux [`HostLogonBruteForceDetail`]: no Windows logon types or
+    /// statuses, and no success.
+    pub(super) fn linux_logon_brute_force() -> HostLogonBruteForceDetail {
+        HostLogonBruteForceDetail {
+            os_family: OsFamily::Linux,
+            account: "root".to_string(),
+            failures: 30,
+            logon_types: Vec::new(),
+            statuses: Vec::new(),
+            succeeded_at: None,
+            truncated: 0,
+        }
+    }
+
+    pub(super) fn password_spray() -> PasswordSprayDetail {
+        PasswordSprayDetail {
+            accounts: 40,
+            account_sample: (0..16).map(|n| format!("user-{n}")).collect(),
+            failures: 120,
+            endpoints: vec![
+                ENDPOINT_ID.parse().expect("the test UUID parses"),
+                Uuid::nil(),
+                Uuid::max(),
+            ],
+            endpoints_total: 3,
+            succeeded: vec![PasswordSpraySuccess {
+                endpoint_id: ENDPOINT_ID.parse().expect("the test UUID parses"),
+                account: "user-7".to_string(),
+                time: i64::MAX,
+            }],
+            truncated: u64::MAX,
+        }
+    }
+
+    /// A [`DefenderAlertDetail`] of event 1116 with every text field set.
+    pub(super) fn defender_alert() -> DefenderAlertDetail {
+        DefenderAlertDetail {
+            event_id: 1116,
+            threat_name: Some("Trojan:Win32/Synthetic!ml".to_string()),
+            threat_id: Some("2147735503".to_string()),
+            severity: Some("Severe".to_string()),
+            category: Some("Trojan".to_string()),
+            detection_id: Some("{8E1B6C0D-1C1A-4C3B-9E6F-2D5A7B8C9D0E}".to_string()),
+            detection_user: Some("CORP\\alice".to_string()),
+            process_name: Some("C:\\Windows\\explorer.exe".to_string()),
+            action: Some("Quarantine".to_string()),
+            error_code: Some("0x00000000".to_string()),
+            origin: Some("Local machine".to_string()),
+            engine_version: Some("1.1.24030.4".to_string()),
+            signature_version: Some("1.409.1.0".to_string()),
+            paths: (0..8)
+                .map(|n| format!("file:_C:\\Users\\alice\\Downloads\\{n}.exe"))
+                .collect(),
+        }
+    }
+
+    /// A [`DefenderAlertDetail`] of event 1117 whose record lacks every text
+    /// field.
+    pub(super) fn defender_alert_without_fields() -> DefenderAlertDetail {
+        DefenderAlertDetail {
+            event_id: 1117,
+            threat_name: None,
+            threat_id: None,
+            severity: None,
+            category: None,
+            detection_id: None,
+            detection_user: None,
+            process_name: None,
+            action: None,
+            error_code: None,
+            origin: None,
+            engine_version: None,
+            signature_version: None,
+            paths: Vec::new(),
+        }
+    }
+
+    pub(super) fn kerberoasting() -> KerberoastingDetail {
+        KerberoastingDetail {
+            dc_endpoint_ids: vec![DC_ENDPOINT_ID.parse().expect("the test UUID parses")],
+            account: "svc-scan".to_string(),
+            services: 25,
+            service_sample: (0..16).map(|n| format!("MSSQLSvc/db-{n}:1433")).collect(),
+            encryption_types: vec!["0x17".to_string(), "0x12".to_string()],
+            truncated: 1,
+        }
+    }
+
+    /// A modified [`HostStateChangeDetail`] whose rows carry every
+    /// [`HostStateValue`] variant, nested.
+    pub(super) fn host_state_change() -> HostStateChangeDetail {
+        let values = raw_event::tests::host_state_values();
+        HostStateChangeDetail {
+            table: "startup_item".to_string(),
+            change: HostStateChange::Modified,
+            key: vec![
+                (
+                    "name".to_string(),
+                    HostStateValue::Text("updater".to_string()),
+                ),
+                ("source".to_string(), HostStateValue::Int(2)),
+            ],
+            before: Some(vec![(
+                "path".to_string(),
+                HostStateValue::Text("C:\\updater.exe".to_string()),
+            )]),
+            after: values
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| (format!("field-{index}"), value))
+                .collect(),
+            baseline_snapshot: 7,
+            baseline_time: -1,
+            snapshot: u64::MAX,
+            truncated: 0,
+        }
+    }
+
+    pub(super) fn endpoint_telemetry_gap() -> EndpointTelemetryGapDetail {
+        EndpointTelemetryGapDetail {
+            last_received: 1_773_586_000_000_000_000,
+            quiet_since: 1_773_586_060_000_000_000,
+            last_header_time: 1_773_585_999_000_000_000,
+            matched_ip: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x30)),
+            network_sensor: "piglet-1".to_string(),
+            first_conn_after_gap: i64::MAX,
+            conn_count: 9,
+            truncated: 4,
+        }
+    }
+
+    /// Returns every host detail: [`details`]'s six and their variants.
+    pub(super) fn host_details() -> Vec<Detail> {
+        let mut details = vec![
+            Detail::HostLogonBruteForce(host_logon_brute_force()),
+            Detail::HostLogonBruteForce(linux_logon_brute_force()),
+            Detail::PasswordSpray(password_spray()),
+            Detail::PasswordSpray(PasswordSprayDetail {
+                account_sample: Vec::new(),
+                endpoints: Vec::new(),
+                succeeded: Vec::new(),
+                ..password_spray()
+            }),
+            Detail::DefenderAlert(defender_alert()),
+            Detail::DefenderAlert(defender_alert_without_fields()),
+            Detail::Kerberoasting(kerberoasting()),
+            Detail::EndpointTelemetryGap(endpoint_telemetry_gap()),
+        ];
+        for change in [
+            HostStateChange::Added,
+            HostStateChange::Modified,
+            HostStateChange::MemberAdded,
+            HostStateChange::Disabled,
+        ] {
+            for before in [None, host_state_change().before] {
+                details.push(Detail::HostStateChange(HostStateChangeDetail {
+                    change,
+                    before,
+                    ..host_state_change()
+                }));
+            }
+        }
+        details
+    }
+
+    /// The host state tables and the category each uses.
+    pub(super) const HOST_STATE_TABLES: [(&str, EventCategory); 8] = [
+        ("startup_item", EventCategory::Persistence),
+        ("user", EventCategory::Persistence),
+        ("group", EventCategory::Persistence),
+        ("kernel_module", EventCategory::Persistence),
+        ("listening_port", EventCategory::CommandAndControl),
+        ("root_certificate", EventCategory::DefenseEvasion),
+        ("security_feature", EventCategory::DefenseEvasion),
+        ("firewall", EventCategory::DefenseEvasion),
+    ];
+
+    /// An event about [`endpoint`] as the target, as the endpoint models'
+    /// contracts build it.
+    fn endpoint_target_event(
+        detail: Detail,
+        raw_event_kind: RawEventKind,
+        category: EventCategory,
+        related_ips: Vec<RelatedIp>,
+    ) -> DetectionEvent {
+        let mut event = endpoint_event();
+        if let Target::Subject {
+            primary: PrimarySubject::Endpoint { role, .. },
+            related_ips: related,
+            ..
+        } = &mut event.target
+        {
+            *role = ThreatRole::Target;
+            *related = related_ips;
+        }
+        event.detection_model = detail.detection_model();
+        event.raw_event_kind = raw_event_kind;
+        event.category = Some(category);
+        event.detail = detail;
+        event
+    }
+
+    /// An event about a host as the actor, whose `sensor` is an endpoint
+    /// id, as the `PasswordSpray` and `Kerberoasting` contracts build it.
+    fn host_actor_event(
+        detail: Detail,
+        sensor: &str,
+        raw_event_kind: RawEventKind,
+    ) -> DetectionEvent {
+        let mut event = subject(PrimarySubject::Host {
+            ip: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5)),
+            role: ThreatRole::Actor,
+        });
+        if let Target::Subject { related_ips, .. } = &mut event.target {
+            related_ips.clear();
+        }
+        event.sensor = Some(sensor.to_string());
+        event.detection_model = detail.detection_model();
+        event.raw_event_kind = raw_event_kind;
+        event.category = Some(EventCategory::CredentialAccess);
+        event.detail = detail;
+        event
+    }
+
+    /// Returns one valid event per host model contract: both raw event
+    /// kinds of the logon models, and every host state table.
+    pub(super) fn host_detection_events() -> Vec<DetectionEvent> {
+        let remote = RelatedIp {
+            ip: IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5)),
+            role: EndpointRole::Source,
+        };
+        let mut events = vec![
+            endpoint_target_event(
+                Detail::HostLogonBruteForce(host_logon_brute_force()),
+                RawEventKind::WindowsEventLog,
+                EventCategory::CredentialAccess,
+                vec![remote.clone()],
+            ),
+            endpoint_target_event(
+                Detail::HostLogonBruteForce(linux_logon_brute_force()),
+                RawEventKind::Journald,
+                EventCategory::CredentialAccess,
+                vec![remote],
+            ),
+            host_actor_event(
+                Detail::PasswordSpray(password_spray()),
+                ENDPOINT_ID,
+                RawEventKind::WindowsEventLog,
+            ),
+            host_actor_event(
+                Detail::PasswordSpray(password_spray()),
+                ENDPOINT_ID,
+                RawEventKind::Journald,
+            ),
+            host_actor_event(
+                Detail::Kerberoasting(kerberoasting()),
+                DC_ENDPOINT_ID,
+                RawEventKind::WindowsEventLog,
+            ),
+            endpoint_target_event(
+                Detail::EndpointTelemetryGap(endpoint_telemetry_gap()),
+                RawEventKind::Conn,
+                EventCategory::DefenseEvasion,
+                Vec::new(),
+            ),
+        ];
+        for detail in [defender_alert(), defender_alert_without_fields()] {
+            let body = raw_event::tests::bodies()
+                .into_iter()
+                .find_map(|body| match body {
+                    RawEventBody::WindowsEventLog(mut body) => {
+                        body.channel =
+                            Some("Microsoft-Windows-Windows Defender/Operational".to_string());
+                        body.event_id = u16::try_from(detail.event_id).ok();
+                        Some(RawEventBody::WindowsEventLog(body))
+                    }
+                    _ => None,
+                })
+                .expect("bodies() has a WindowsEventLog body");
+            let mut event = raw_event_with(body);
+            event.detection_model = DetectionModel::DefenderAlert;
+            event.category = Some(EventCategory::Execution);
+            event.detail = Detail::DefenderAlert(detail);
+            events.push(event);
+        }
+        for (table, category) in HOST_STATE_TABLES {
+            events.push(endpoint_target_event(
+                Detail::HostStateChange(HostStateChangeDetail {
+                    table: table.to_string(),
+                    ..host_state_change()
+                }),
+                RawEventKind::HostState,
+                category,
+                Vec::new(),
+            ));
+        }
+        events
     }
 
     /// A valid `WindowOutlier` detection event about [`host`] carrying
@@ -2008,7 +2640,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 28"
+                "numbers are contiguous from 0 through 34"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -2030,7 +2662,18 @@ mod tests {
             DetectionModel::try_from(23_u32).ok(),
             Some(DetectionModel::SigmaSignature)
         );
-        assert!(DetectionModel::try_from(29_u32).is_err());
+        for (model, number) in [
+            (DetectionModel::HostLogonBruteForce, 29_u32),
+            (DetectionModel::PasswordSpray, 30),
+            (DetectionModel::DefenderAlert, 31),
+            (DetectionModel::Kerberoasting, 32),
+            (DetectionModel::HostStateChange, 33),
+            (DetectionModel::EndpointTelemetryGap, 34),
+        ] {
+            assert_eq!(u32::from(model), number);
+            assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
+        }
+        assert!(DetectionModel::try_from(35_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -2081,7 +2724,15 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("29").is_err());
+        assert_eq!(
+            serde_json::to_string(&DetectionModel::HostLogonBruteForce).expect("serializes"),
+            "29"
+        );
+        assert_eq!(
+            serde_json::from_str::<DetectionModel>("34").ok(),
+            Some(DetectionModel::EndpointTelemetryGap)
+        );
+        assert!(serde_json::from_str::<DetectionModel>("35").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -2223,6 +2874,179 @@ mod tests {
             event.detail = detail;
             assert_eq!(event.validate(), Ok(()));
         }
+    }
+
+    #[test]
+    fn host_details_name_their_models() {
+        for (detail, model) in [
+            (
+                Detail::HostLogonBruteForce(host_logon_brute_force()),
+                DetectionModel::HostLogonBruteForce,
+            ),
+            (
+                Detail::PasswordSpray(password_spray()),
+                DetectionModel::PasswordSpray,
+            ),
+            (
+                Detail::DefenderAlert(defender_alert()),
+                DetectionModel::DefenderAlert,
+            ),
+            (
+                Detail::Kerberoasting(kerberoasting()),
+                DetectionModel::Kerberoasting,
+            ),
+            (
+                Detail::HostStateChange(host_state_change()),
+                DetectionModel::HostStateChange,
+            ),
+            (
+                Detail::EndpointTelemetryGap(endpoint_telemetry_gap()),
+                DetectionModel::EndpointTelemetryGap,
+            ),
+        ] {
+            assert_eq!(detail.detection_model(), model);
+            assert_eq!(detail.time_series_id(), None);
+        }
+    }
+
+    /// An event of each host model built per its contract is valid, and the
+    /// producer limits add no validation rule.
+    #[test]
+    fn validate_accepts_host_detection_contracts() {
+        let events = host_detection_events();
+        assert_eq!(events.len(), 16);
+        for event in &events {
+            assert_eq!(event.validate(), Ok(()), "{event:?}");
+            assert_eq!(event.detail.time_series_id(), None);
+        }
+        let mut seen: Vec<_> = events
+            .iter()
+            .map(|event| u32::from(event.detection_model))
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen, (29..35).collect::<Vec<_>>());
+        for event in &events {
+            match (&event.detail, &event.target) {
+                (Detail::HostStateChange(detail), _) => {
+                    let category = HOST_STATE_TABLES
+                        .iter()
+                        .find(|(table, _)| *table == detail.table)
+                        .map(|(_, category)| *category);
+                    assert_eq!(event.category, category);
+                    assert_eq!(event.raw_event_kind, RawEventKind::HostState);
+                }
+                (Detail::DefenderAlert(_), Target::RawEvent { .. }) => {
+                    assert_eq!(event.raw_event_kind, RawEventKind::WindowsEventLog);
+                    assert_eq!(event.category, Some(EventCategory::Execution));
+                }
+                (_, Target::Subject { .. }) => {}
+                _ => panic!("unexpected target: {event:?}"),
+            }
+        }
+
+        // The "at most N" limits are not checked.
+        let mut over = host_logon_brute_force();
+        over.statuses
+            .push(("0xC000006D".to_string(), "0xC000006A".to_string()));
+        let mut spray = password_spray();
+        spray.account_sample.push("user-16".to_string());
+        spray.endpoints.extend((0..16).map(|_| Uuid::nil()));
+        let success = spray.succeeded.first().cloned().expect("a success");
+        spray.succeeded.extend(std::iter::repeat_n(success, 4));
+        let mut defender = defender_alert();
+        defender.paths.push("file:_extra".to_string());
+        defender.event_id = 0;
+        let mut kerberos = kerberoasting();
+        kerberos.service_sample.push("extra".to_string());
+        for (index, detail) in [
+            Detail::HostLogonBruteForce(over),
+            Detail::PasswordSpray(spray),
+            Detail::DefenderAlert(defender),
+            Detail::Kerberoasting(kerberos),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut event = events
+                .iter()
+                .find(|event| event.detection_model == detail.detection_model())
+                .cloned()
+                .expect("an event of the model");
+            event.detail = detail;
+            assert_eq!(event.validate(), Ok(()), "{index}");
+        }
+    }
+
+    /// The endpoint models' events follow rule 11, `DefenderAlert` rule 12,
+    /// and the `Host` subject models need no particular `sensor` form.
+    #[test]
+    fn host_detections_follow_the_endpoint_sensor_rules() {
+        for mut event in host_detection_events() {
+            let rule = match (&event.target, event.detection_model) {
+                (Target::RawEvent { .. }, _) => 12,
+                (
+                    Target::Subject {
+                        primary: PrimarySubject::Endpoint { .. },
+                        ..
+                    },
+                    _,
+                ) => 11,
+                (_, DetectionModel::PasswordSpray | DetectionModel::Kerberoasting) => {
+                    event.sensor = Some(ENDPOINT_ID.to_uppercase());
+                    assert_eq!(event.validate(), Ok(()));
+                    event.sensor = None;
+                    assert_eq!(event.validate(), Ok(()));
+                    continue;
+                }
+                _ => panic!("unexpected event: {event:?}"),
+            };
+            event.sensor = Some(ENDPOINT_ID.to_uppercase());
+            assert_rule(&event, rule);
+        }
+    }
+
+    #[test]
+    fn host_state_change_round_trips_through_json() {
+        for (change, name) in [
+            (HostStateChange::Added, "\"Added\""),
+            (HostStateChange::Modified, "\"Modified\""),
+            (HostStateChange::MemberAdded, "\"MemberAdded\""),
+            (HostStateChange::Disabled, "\"Disabled\""),
+        ] {
+            assert_eq!(serde_json::to_string(&change).expect("serializes"), name);
+            assert_eq!(
+                serde_json::from_str::<HostStateChange>(name).ok(),
+                Some(change)
+            );
+        }
+        for value in raw_event::tests::host_state_values() {
+            let json = serde_json::to_string(&value).expect("serializes");
+            assert_eq!(
+                serde_json::from_str::<HostStateValue>(&json).ok(),
+                Some(value)
+            );
+        }
+    }
+
+    #[test]
+    fn host_details_and_events_round_trip_through_json() {
+        for detail in host_details() {
+            let json = serde_json::to_string(&detail).expect("serializes");
+            assert_eq!(serde_json::from_str::<Detail>(&json).ok(), Some(detail));
+        }
+        for event in host_detection_events() {
+            let json = serde_json::to_vec(&event).expect("serializes");
+            assert_eq!(
+                serde_json::from_slice::<DetectionEvent>(&json).ok(),
+                Some(event)
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&Detail::EndpointTelemetryGap(endpoint_telemetry_gap()))
+                .expect("serializes"),
+            r#"{"EndpointTelemetryGap":{"last_received":1773586000000000000,"quiet_since":1773586060000000000,"last_header_time":1773585999000000000,"matched_ip":"2001:db8::30","network_sensor":"piglet-1","first_conn_after_gap":9223372036854775807,"conn_count":9,"truncated":4}}"#
+        );
     }
 
     #[test]
@@ -2564,7 +3388,9 @@ mod tests {
         covered.sort_unstable();
         covered.dedup();
         assert_eq!(covered.len(), total, "one body per kind");
-        assert_eq!(covered.len(), 50, "every raw event kind");
+        // Every kind except `HostState`, which has no body.
+        assert!(!covered.contains(&u32::from(RawEventKind::HostState)));
+        assert_eq!(covered.len(), 50, "every raw event kind except HostState");
     }
 
     #[test]
@@ -3657,10 +4483,15 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&29_u32),
+                &encode(&35_u32),
                 bincode::config::standard(),
             )
             .is_err()
+        );
+        assert_eq!(encode(&DetectionModel::HostLogonBruteForce), [29]);
+        assert_eq!(
+            decode::<DetectionModel>(&[34]),
+            DetectionModel::EndpointTelemetryGap
         );
     }
 
@@ -3693,6 +4524,148 @@ mod bincode_tests {
             let bytes = encode(&detail);
             assert_eq!(bytes.first(), Some(&tag));
             assert_eq!(decode::<Detail>(&bytes), detail);
+        }
+    }
+
+    /// The host details are declared after every existing variant, in model
+    /// order, and each struct encodes its fields in declaration order.
+    #[test]
+    #[allow(clippy::too_many_lines)] // One expected field encoding per host detail.
+    fn host_details_append_after_every_existing_variant() {
+        use super::tests::{
+            defender_alert, endpoint_telemetry_gap, host_logon_brute_force, host_state_change,
+            kerberoasting, password_spray,
+        };
+        let logon = host_logon_brute_force();
+        let spray = password_spray();
+        let defender = defender_alert();
+        let kerberos = kerberoasting();
+        let state = host_state_change();
+        let gap = endpoint_telemetry_gap();
+        for (tag, detail, fields) in [
+            (
+                29_u8,
+                Detail::HostLogonBruteForce(logon.clone()),
+                encode(&(
+                    &logon.os_family,
+                    &logon.account,
+                    logon.failures,
+                    &logon.logon_types,
+                    &logon.statuses,
+                    logon.succeeded_at,
+                    logon.truncated,
+                )),
+            ),
+            (
+                30,
+                Detail::PasswordSpray(spray.clone()),
+                encode(&(
+                    spray.accounts,
+                    &spray.account_sample,
+                    spray.failures,
+                    &spray.endpoints,
+                    spray.endpoints_total,
+                    spray
+                        .succeeded
+                        .iter()
+                        .map(|success| (success.endpoint_id, &success.account, success.time))
+                        .collect::<Vec<_>>(),
+                    spray.truncated,
+                )),
+            ),
+            (
+                31,
+                Detail::DefenderAlert(defender.clone()),
+                encode(&(
+                    defender.event_id,
+                    (
+                        &defender.threat_name,
+                        &defender.threat_id,
+                        &defender.severity,
+                        &defender.category,
+                        &defender.detection_id,
+                        &defender.detection_user,
+                    ),
+                    (
+                        &defender.process_name,
+                        &defender.action,
+                        &defender.error_code,
+                        &defender.origin,
+                        &defender.engine_version,
+                        &defender.signature_version,
+                    ),
+                    &defender.paths,
+                )),
+            ),
+            (
+                32,
+                Detail::Kerberoasting(kerberos.clone()),
+                encode(&(
+                    &kerberos.dc_endpoint_ids,
+                    &kerberos.account,
+                    kerberos.services,
+                    &kerberos.service_sample,
+                    &kerberos.encryption_types,
+                    kerberos.truncated,
+                )),
+            ),
+            (
+                33,
+                Detail::HostStateChange(state.clone()),
+                encode(&(
+                    &state.table,
+                    state.change,
+                    &state.key,
+                    &state.before,
+                    &state.after,
+                    state.baseline_snapshot,
+                    state.baseline_time,
+                    state.snapshot,
+                    state.truncated,
+                )),
+            ),
+            (
+                34,
+                Detail::EndpointTelemetryGap(gap.clone()),
+                encode(&(
+                    gap.last_received,
+                    gap.quiet_since,
+                    gap.last_header_time,
+                    gap.matched_ip,
+                    &gap.network_sensor,
+                    gap.first_conn_after_gap,
+                    gap.conn_count,
+                    gap.truncated,
+                )),
+            ),
+        ] {
+            let mut expected = vec![tag];
+            expected.extend(fields);
+            assert_eq!(encode(&detail), expected, "{detail:?}");
+            assert_eq!(decode::<Detail>(&expected), detail);
+        }
+        for (tag, change) in [
+            (0_u8, HostStateChange::Added),
+            (1, HostStateChange::Modified),
+            (2, HostStateChange::MemberAdded),
+            (3, HostStateChange::Disabled),
+        ] {
+            assert_eq!(encode(&change), [tag]);
+            assert_eq!(decode::<HostStateChange>(&[tag]), change);
+        }
+    }
+
+    #[test]
+    fn host_details_and_events_round_trip_through_bincode() {
+        use super::tests::{host_details, host_detection_events};
+        for detail in host_details() {
+            assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+        }
+        for event in host_detection_events() {
+            assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+        }
+        for value in raw_event::tests::host_state_values() {
+            assert_eq!(decode::<raw_event::HostStateValue>(&encode(&value)), value);
         }
     }
 
@@ -4186,17 +5159,18 @@ mod bincode_tests {
         ));
 
         // Every detail variant appears, by its encoded tag; the three signature
-        // events, two ARP/DHCP events and three indicator/agentic events follow it.
+        // events, two ARP/DHCP events, three indicator/agentic events and six
+        // host events follow it.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
             .collect();
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
-        assert_eq!(appended, (21..29).map(Some).collect::<Vec<_>>());
+        assert_eq!(appended, (21..35).map(Some).collect::<Vec<_>>());
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..29).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..35).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 

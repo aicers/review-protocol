@@ -12,6 +12,7 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 pub use structured::ColumnStatistics;
+use uuid::Uuid;
 
 #[cfg(all(test, any(feature = "client", feature = "server")))]
 mod endpoint_tests;
@@ -31,14 +32,16 @@ pub use self::dai::{
     DaiStoreAck,
 };
 pub use self::detection::{
-    ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, Detail, DetectionEvent,
-    DetectionEventError, DetectionModel, EndpointRole, ExternalDdosDetail, FarOutlierDetail,
-    FtpBruteForceDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail, LabelDbMatchDetail,
-    LdapBruteForceDetail, MAX_RELATED_IPS, MultiHostPortScanDetail, PortScanDetail, PrimarySubject,
-    RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail, RogueDhcpServerDetail,
-    SignatureMatchDetail, SignatureSource, SlotDeviation, Target, ThreatRole, TimeWindow,
-    UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail,
-    WindowOutlierViolation,
+    ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, DefenderAlertDetail,
+    Detail, DetectionEvent, DetectionEventError, DetectionModel, EndpointRole,
+    EndpointTelemetryGapDetail, ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail,
+    HostLogonBruteForceDetail, HostStateChange, HostStateChangeDetail, IndicatorContext,
+    IndicatorKind, IndicatorMatchDetail, KerberoastingDetail, LabelDbMatchDetail,
+    LdapBruteForceDetail, MAX_RELATED_IPS, MultiHostPortScanDetail, PasswordSprayDetail,
+    PasswordSpraySuccess, PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp,
+    RepeatedHttpSessionsDetail, RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource,
+    SlotDeviation, Target, ThreatRole, TimeWindow, UnusualDestinationPatternDetail,
+    WatchlistMatchDetail, WindowOutlierDetail, WindowOutlierViolation,
 };
 
 /// A request to delete data belonging to a customer from a service.
@@ -119,6 +122,45 @@ pub struct EndpointSources {
     /// The `os_family` of the definition the model was trained from;
     /// `Windows` or `Linux` in this protocol version.
     pub os_family: raw_event::OsFamily,
+}
+
+/// The endpoints a Semi-supervised Engine node serves, the answer to
+/// server request `GetEngineEndpoints`.
+///
+/// The manager answers the endpoints of the calling engine node's current
+/// customer that are not revoked and have a last-received record, and an
+/// empty list when the node has no applied profile. These are producer
+/// obligations, not validated by serialization or dispatch.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EngineEndpoints {
+    /// The endpoint ids.
+    pub endpoints: Vec<Uuid>,
+}
+
+/// The endpoints that have gone quiet, pushed to a Semi-supervised Engine
+/// with agent request `QuietEndpoints` or pulled with server request
+/// `GetQuietEndpoints`.
+///
+/// It is always the complete current list, never a difference from an
+/// earlier one: an endpoint absent from it is not quiet. A pull answers the
+/// current list without a revision.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QuietEndpoints {
+    /// Every endpoint that is currently quiet.
+    pub endpoints: Vec<QuietEndpoint>,
+}
+
+/// One quiet endpoint of a [`QuietEndpoints`] list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct QuietEndpoint {
+    /// The endpoint's id.
+    pub endpoint_id: Uuid,
+    /// When the manager last received a record from the endpoint, in
+    /// nanoseconds since the Unix epoch, UTC.
+    pub last_received_at: i64,
+    /// The latest liveness the manager observed for the endpoint, in
+    /// nanoseconds since the Unix epoch, UTC.
+    pub alive_until: i64,
 }
 
 /// Counts of records filtered by collection mode or OS.
@@ -536,7 +578,7 @@ pub struct SignatureStatusReport {
     /// The rule sets the engine has loaded.
     pub loaded: Vec<LoadedSignatureSet>,
     /// The detection events the engine cut, counted per model, rule or indicator,
-    /// originator address and window.
+    /// origin and window.
     ///
     /// Producers send at most 1,000 entries. The limit is not checked here.
     pub truncated: Vec<TruncatedCount>,
@@ -612,16 +654,32 @@ pub enum TruncationKey {
     },
 }
 
-/// The number of detection events of one model and rule or indicator, about one
-/// originator address, that a Semi-supervised Engine cut in one window.
+/// Where the detection events a [`TruncatedCount`] counts came from.
+///
+/// A variant is serialized as its declaration index, so a variant added later
+/// is appended after every existing one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TruncationOrigin {
+    /// A network record's originator address.
+    Addr(IpAddr),
+    /// A host record's endpoint id.
+    Endpoint(Uuid),
+    /// The sensor name of a record with neither an originator address nor an
+    /// endpoint id.
+    Sensor(String),
+}
+
+/// The number of detection events of one model and rule or indicator, from one
+/// origin, that a Semi-supervised Engine cut in one window.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TruncatedCount {
     /// The model whose detection events were cut.
     pub detection_model: DetectionModel,
     /// The rule or normalized indicator identity.
     pub key: TruncationKey,
-    /// The originator address of the cut detection events.
-    pub orig_addr: IpAddr,
+    /// The origin of the cut detection events: an originator address, an
+    /// endpoint id or a sensor name.
+    pub origin: TruncationOrigin,
     /// The start of the window, in nanoseconds since the Unix epoch, UTC.
     pub window_start: i64,
     /// The number of detection events cut.
@@ -1038,6 +1096,13 @@ pub enum RawEventKind {
     SysmonError = 285,
     Amsi = 84,
     Etw = 85,
+
+    // Endpoint kind giganto-client has defined since 0.34.0, added here with
+    // protocol 0.59.0.
+    /// A host state snapshot. It has no [`RawEventBody`] variant: a host state
+    /// is never a [`Target::RawEvent`], only the `raw_event_kind` of a
+    /// [`DetectionModel::HostStateChange`] detection.
+    HostState = 83,
 }
 
 impl RawEventKind {
@@ -1073,12 +1138,17 @@ impl RawEventKind {
                 | Self::SysmonError
                 | Self::Amsi
                 | Self::Etw
+                | Self::HostState
         )
     }
 }
 
-/// The body of a raw event, one variant per [`RawEventKind`] holding the
-/// [`raw_event`] struct of the same name.
+/// The body of a raw event, one variant per [`RawEventKind`] other than
+/// [`RawEventKind::HostState`], holding the [`raw_event`] struct of the same
+/// name.
+///
+/// A host state has no body here: it is never a [`Target::RawEvent`], only
+/// the `raw_event_kind` of a [`DetectionModel::HostStateChange`] detection.
 ///
 /// A variant is serialized as its declaration index, so a variant added later
 /// is appended after every existing one, never inserted among them.
@@ -5623,6 +5693,153 @@ mod tests {
         }
     }
 
+    /// Each `TruncationOrigin` variant encodes as its declaration index, and
+    /// `TruncatedCount` carries it in place of the originator address.
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn truncation_origin_wire_layout_and_round_trips() {
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        fn encode(value: &impl serde::Serialize) -> Vec<u8> {
+            bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
+        }
+        let endpoint = uuid::Uuid::from_u128(0x6f1d_7a52_93c4_4b8e_a0f5_2c7e_9b41_d308);
+        let cases = [
+            (
+                0_u8,
+                super::TruncationOrigin::Addr(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))),
+                encode(&IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7))),
+                r#"{"Addr":"192.0.2.7"}"#,
+            ),
+            (
+                0,
+                super::TruncationOrigin::Addr(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+                encode(&IpAddr::V6(Ipv6Addr::LOCALHOST)),
+                r#"{"Addr":"::1"}"#,
+            ),
+            (
+                1,
+                super::TruncationOrigin::Endpoint(endpoint),
+                encode(&endpoint),
+                r#"{"Endpoint":"6f1d7a52-93c4-4b8e-a0f5-2c7e9b41d308"}"#,
+            ),
+            (
+                2,
+                super::TruncationOrigin::Sensor("sensor-1".into()),
+                encode(&"sensor-1"),
+                r#"{"Sensor":"sensor-1"}"#,
+            ),
+        ];
+        for (tag, origin, payload, json) in cases {
+            let mut expected = vec![tag];
+            expected.extend(payload);
+            assert_eq!(encode(&origin), expected, "{origin:?}");
+            let (decoded, used): (super::TruncationOrigin, usize) =
+                bincode::serde::decode_from_slice(&expected, bincode::config::standard()).unwrap();
+            assert_eq!(used, expected.len());
+            assert_eq!(decoded, origin);
+            assert_eq!(serde_json::to_string(&origin).unwrap(), json);
+            assert_eq!(
+                serde_json::from_str::<super::TruncationOrigin>(json).unwrap(),
+                origin
+            );
+
+            let count = super::TruncatedCount {
+                detection_model: super::DetectionModel::SigmaSignature,
+                key: super::TruncationKey::Rule {
+                    source: super::SignatureSource::SigmaHq,
+                    rule_id: "rule".into(),
+                },
+                origin: origin.clone(),
+                window_start: -1,
+                count: 5,
+            };
+            let bytes = encode(&count);
+            assert_eq!(
+                bytes,
+                encode(&(
+                    count.detection_model,
+                    &count.key,
+                    &origin,
+                    count.window_start,
+                    count.count
+                ))
+            );
+            let (decoded, _): (super::TruncatedCount, usize) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+            assert_eq!(decoded, count);
+            let json = serde_json::to_vec(&count).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<super::TruncatedCount>(&json).unwrap(),
+                count
+            );
+        }
+        // The shared reports carry every origin variant.
+        let tags: std::collections::BTreeSet<_> = crate::test::signature_status_reports()
+            .iter()
+            .flat_map(|report| report.truncated.iter())
+            .map(|count| encode(&count.origin).first().copied())
+            .collect();
+        assert_eq!(tags, [Some(0), Some(1), Some(2)].into_iter().collect());
+        assert!(
+            bincode::serde::decode_from_slice::<super::TruncationOrigin, _>(
+                &[3],
+                bincode::config::standard()
+            )
+            .is_err()
+        );
+    }
+
+    /// Engine and quiet endpoint lists round-trip through JSON and bincode,
+    /// with their fields in declaration order.
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn endpoint_lists_round_trip_with_their_field_order() {
+        fn encode(value: &impl serde::Serialize) -> Vec<u8> {
+            bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
+        }
+        for list in crate::test::engine_endpoints() {
+            assert_eq!(encode(&list), encode(&list.endpoints));
+            let (decoded, used): (super::EngineEndpoints, usize) =
+                bincode::serde::decode_from_slice(&encode(&list), bincode::config::standard())
+                    .unwrap();
+            assert_eq!(used, encode(&list).len());
+            assert_eq!(decoded, list);
+            let json = serde_json::to_vec(&list).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<super::EngineEndpoints>(&json).unwrap(),
+                list
+            );
+        }
+        for list in crate::test::quiet_endpoints() {
+            let fields: Vec<_> = list
+                .endpoints
+                .iter()
+                .map(|entry| (entry.endpoint_id, entry.last_received_at, entry.alive_until))
+                .collect();
+            assert_eq!(encode(&list), encode(&fields));
+            let (decoded, used): (super::QuietEndpoints, usize) =
+                bincode::serde::decode_from_slice(&encode(&list), bincode::config::standard())
+                    .unwrap();
+            assert_eq!(used, encode(&list).len());
+            assert_eq!(decoded, list);
+            let json = serde_json::to_vec(&list).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<super::QuietEndpoints>(&json).unwrap(),
+                list
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&super::QuietEndpoint {
+                endpoint_id: uuid::Uuid::nil(),
+                last_received_at: 1,
+                alive_until: 2,
+            })
+            .unwrap(),
+            r#"{"endpoint_id":"00000000-0000-0000-0000-000000000000","last_received_at":1,"alive_until":2}"#
+        );
+    }
+
     #[cfg(any(feature = "client", feature = "server"))]
     #[test]
     fn indicator_delivery_wire_field_order() {
@@ -6023,15 +6240,16 @@ mod host_kind_tests {
 
     #[test]
     fn host_predicate_covers_every_kind() {
-        const HOST_NUMBERS: [u32; 27] = [
+        const HOST_NUMBERS: [u32; 28] = [
             31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 52, 53, 55, 56, 80,
-            81, 82, 84, 85, 285,
+            81, 82, 83, 84, 85, 285,
         ];
         let kinds = (0..=u32::from(u16::MAX))
             .filter_map(|n| RawEventKind::try_from(n).ok())
             .collect::<Vec<_>>();
-        assert_eq!(kinds.len(), 50);
-        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 27);
+        assert_eq!(kinds.len(), 51);
+        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 28);
+        assert!(RawEventKind::HostState.is_host_kind());
         for kind in kinds {
             assert_eq!(
                 kind.is_host_kind(),

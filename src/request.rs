@@ -10,8 +10,8 @@ use async_trait::async_trait;
 
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionRequest, HostNetworkGroup, IndicatorLists,
-    NetworkListItem, Process, ResourceUsage, SignatureRules, TimeSeriesGenerationPolicy,
-    TrafficFilterRule, TrainModelRequest,
+    NetworkListItem, Process, QuietEndpoints, ResourceUsage, SignatureRules,
+    TimeSeriesGenerationPolicy, TrafficFilterRule, TrainModelRequest,
     node::{
         InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
         NodeHostnameResponse, NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest,
@@ -690,6 +690,18 @@ pub trait Handler: Send {
         return Err("not supported".to_string());
     }
 
+    /// Replaces the quiet endpoint list with the complete current list the
+    /// manager pushed. The list is never a difference: an endpoint absent
+    /// from it is no longer quiet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the engine refuses the list.
+    async fn quiet_endpoints(&mut self, _endpoints: QuietEndpoints) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
     // ── grouped node handler methods ───────────────────────────
     //
     // One method per node feature family. Default implementations
@@ -1075,6 +1087,8 @@ mod tests {
     /// Unsupervised Engine codes.
     #[test]
     fn signature_rules_request_code() {
+        assert_eq!(u32::from(RequestCode::QuietEndpoints), 29);
+        assert_eq!(RequestCode::from_primitive(29), RequestCode::QuietEndpoints);
         assert_eq!(u32::from(RequestCode::IndicatorLists), 28);
         assert_eq!(u32::from(RequestCode::SignatureRules), 27);
         assert_eq!(RequestCode::from_primitive(27), RequestCode::SignatureRules);
@@ -1108,7 +1122,7 @@ mod tests {
     /// (non-node) codes and that unknown values still map to `Unknown`.
     #[test]
     fn node_request_codes_no_collision() {
-        // All existing non-node codes live in 0..=28; node codes
+        // All existing non-node codes live in 0..=29; node codes
         // start at 100. Verify that the gap maps to Unknown.
         assert_eq!(
             RequestCode::from_primitive(27),
@@ -1116,7 +1130,11 @@ mod tests {
             "27 remains the signature rule push"
         );
         assert_eq!(RequestCode::from_primitive(28), RequestCode::IndicatorLists);
-        assert_eq!(RequestCode::from_primitive(29), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(29), RequestCode::QuietEndpoints);
+        assert_eq!(RequestCode::from_primitive(30), RequestCode::Unknown);
+        // The gaps below the highest non-node code stay unknown.
+        assert_eq!(RequestCode::from_primitive(3), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(11), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(50), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(99), RequestCode::Unknown);
         assert_eq!(
@@ -1249,6 +1267,19 @@ mod tests {
         for rules in crate::test::indicator_lists() {
             assert_eq!(
                 super::Handler::indicator_lists(&mut NoopHandler, rules.clone())
+                    .await
+                    .unwrap_err(),
+                "not supported"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "server")]
+    async fn quiet_endpoints_default_not_supported() {
+        for endpoints in crate::test::quiet_endpoints() {
+            assert_eq!(
+                super::Handler::quiet_endpoints(&mut NoopHandler, endpoints)
                     .await
                     .unwrap_err(),
                 "not supported"

@@ -329,6 +329,71 @@ async fn get_indicator_lists_default_is_not_supported() {
     }
 }
 
+/// Answers the engine endpoint pulls with the `index`th list of each
+/// fixture, or refuses them.
+struct EngineEndpointsHandler(Option<usize>);
+#[async_trait::async_trait]
+impl crate::server::Handler for EngineEndpointsHandler {
+    async fn get_engine_endpoints(
+        &self,
+        peer: &str,
+    ) -> Result<crate::types::EngineEndpoints, String> {
+        assert_eq!(peer, "test-peer");
+        self.0
+            .and_then(|index| crate::test::engine_endpoints().get(index).cloned())
+            .ok_or_else(|| "endpoints refused".to_string())
+    }
+
+    async fn get_quiet_endpoints(
+        &self,
+        peer: &str,
+    ) -> Result<crate::types::QuietEndpoints, String> {
+        assert_eq!(peer, "test-peer");
+        self.0
+            .and_then(|index| crate::test::quiet_endpoints().get(index).cloned())
+            .ok_or_else(|| "quiet list refused".to_string())
+    }
+}
+
+/// Requests 59 and 60 deliver each list, empty ones included, and a
+/// refusal, through the runner to the engine.
+#[tokio::test]
+async fn engine_endpoint_pulls_return_handler_reply() {
+    for index in 0..2 {
+        run_test_with(EngineEndpointsHandler(Some(index)), |conn| async move {
+            assert_eq!(
+                Some(conn.get_engine_endpoints().await.unwrap()),
+                crate::test::engine_endpoints().get(index).cloned()
+            );
+            assert_eq!(
+                Some(conn.get_quiet_endpoints().await.unwrap()),
+                crate::test::quiet_endpoints().get(index).cloned()
+            );
+        })
+        .await;
+    }
+    run_test_with(EngineEndpointsHandler(None), |conn| async move {
+        assert_eq!(
+            rejection(conn.get_engine_endpoints().await.unwrap_err()),
+            "endpoints refused"
+        );
+        assert_eq!(
+            rejection(conn.get_quiet_endpoints().await.unwrap_err()),
+            "quiet list refused"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn engine_endpoint_pulls_default_is_not_supported() {
+    run_test_with(DefaultHandler, |conn| async move {
+        assert_not_supported(conn.get_engine_endpoints().await);
+        assert_not_supported(conn.get_quiet_endpoints().await);
+    })
+    .await;
+}
+
 /// Every signature status report, one with every list non-empty and one
 /// with every list empty, reaches the handler as sent.
 #[tokio::test]
