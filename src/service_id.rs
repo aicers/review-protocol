@@ -334,6 +334,8 @@ pub const COMMON_SEMI_SUPERVISED_MODELS: ServiceId =
 pub const COMMON_RENEW_CERTIFICATE: ServiceId = ServiceId::new("common", "renew_certificate");
 /// The complete indicator list push, request 28.
 pub const COMMON_INDICATOR_LISTS: ServiceId = ServiceId::new("common", "indicator_lists");
+/// The complete quiet endpoint list push, request 29.
+pub const COMMON_QUIET_ENDPOINTS: ServiceId = ServiceId::new("common", "quiet_endpoints");
 pub const COMMON_SIGNATURE_RULES: ServiceId = ServiceId::new("common", "signature_rules");
 
 // ── engine ─────────────────────────────────────────────────────
@@ -447,6 +449,16 @@ pub const SERVER_INDICATOR_LISTS_GET: ServiceId = ServiceId::new("server.indicat
 pub const SERVER_SIGNATURE_RULES_GET: ServiceId = ServiceId::new("server.signature_rules", "get");
 pub const SERVER_SIGNATURE_RULES_REPORT_STATUS: ServiceId =
     ServiceId::new("server.signature_rules", "report_status");
+
+// ── server.engine_endpoints and server.quiet_endpoints ────────
+//
+// The endpoints a Semi-supervised Engine node serves, and those that have
+// gone quiet, which it pulls.
+
+/// The engine endpoint list pull, request 59.
+pub const SERVER_ENGINE_ENDPOINTS_GET: ServiceId = ServiceId::new("server.engine_endpoints", "get");
+/// The complete quiet endpoint list pull, request 60.
+pub const SERVER_QUIET_ENDPOINTS_GET: ServiceId = ServiceId::new("server.quiet_endpoints", "get");
 
 /// The `server.endpoint_sources.get` operation.
 pub const SERVER_ENDPOINT_SOURCES_GET: ServiceId = ServiceId::new("server.endpoint_sources", "get");
@@ -687,6 +699,7 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::Shutdown => Some(NODE_POWER_SHUTDOWN),
         ClientRequestCode::SignatureRules => Some(COMMON_SIGNATURE_RULES),
         ClientRequestCode::IndicatorLists => Some(COMMON_INDICATOR_LISTS),
+        ClientRequestCode::QuietEndpoints => Some(COMMON_QUIET_ENDPOINTS),
 
         // Node feature-family codes.  These map to the family
         // level; the specific method is determined by deserializing
@@ -770,6 +783,8 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::ReportExclusionCounts => Some(SERVER_EXCLUSION_LIST_REPORT_COUNTS),
         ServerRequestCode::GetSignatureRules => Some(SERVER_SIGNATURE_RULES_GET),
         ServerRequestCode::GetIndicatorLists => Some(SERVER_INDICATOR_LISTS_GET),
+        ServerRequestCode::GetEngineEndpoints => Some(SERVER_ENGINE_ENDPOINTS_GET),
+        ServerRequestCode::GetQuietEndpoints => Some(SERVER_QUIET_ENDPOINTS_GET),
         ServerRequestCode::ReportSignatureStatus => Some(SERVER_SIGNATURE_RULES_REPORT_STATUS),
         ServerRequestCode::GetEndpointSources => Some(SERVER_ENDPOINT_SOURCES_GET),
         ServerRequestCode::ReportTrainingFilter => Some(SERVER_RECORD_FILTER_REPORT_TRAINING),
@@ -884,6 +899,7 @@ pub fn all() -> &'static [ServiceId] {
         COMMON_RENEW_CERTIFICATE,
         COMMON_SIGNATURE_RULES,
         COMMON_INDICATOR_LISTS,
+        COMMON_QUIET_ENDPOINTS,
         // engine
         ENGINE_TRAIN_MODEL,
         ENGINE_CLONE_MODEL,
@@ -907,6 +923,9 @@ pub fn all() -> &'static [ServiceId] {
         SERVER_SIGNATURE_RULES_REPORT_STATUS,
         // server.indicator_lists
         SERVER_INDICATOR_LISTS_GET,
+        // server.engine_endpoints and server.quiet_endpoints
+        SERVER_ENGINE_ENDPOINTS_GET,
+        SERVER_QUIET_ENDPOINTS_GET,
         // server.dai
         SERVER_DAI_GET_EXTRACTOR_CONFIG,
         SERVER_DAI_GET_CURSORS,
@@ -1155,6 +1174,7 @@ mod tests {
             ClientRequestCode::RunDetectorOnce,
             ClientRequestCode::SignatureRules,
             ClientRequestCode::IndicatorLists,
+            ClientRequestCode::QuietEndpoints,
         ];
         for &code in codes {
             assert!(
@@ -1215,6 +1235,8 @@ mod tests {
             ServerRequestCode::ReportRoundFilter,
             ServerRequestCode::GetSignatureRules,
             ServerRequestCode::GetIndicatorLists,
+            ServerRequestCode::GetEngineEndpoints,
+            ServerRequestCode::GetQuietEndpoints,
             ServerRequestCode::ReportSignatureStatus,
         ];
         for &code in codes {
@@ -1535,6 +1557,46 @@ mod tests {
             SERVER_SIGNATURE_RULES_GET,
             SERVER_INDICATOR_LISTS_GET,
             SERVER_SIGNATURE_RULES_REPORT_STATUS,
+        ] {
+            assert!(all().contains(&id), "{id}");
+        }
+    }
+
+    /// Requests 29, 59 and 60 map to their own service IDs, and `all()`
+    /// lists them.
+    #[test]
+    fn engine_endpoint_requests_map_to_their_service_ids() {
+        assert_eq!(
+            ClientRequestCode::from(29),
+            ClientRequestCode::QuietEndpoints
+        );
+        assert_eq!(
+            from_client_request_code(ClientRequestCode::QuietEndpoints),
+            Some(COMMON_QUIET_ENDPOINTS)
+        );
+        assert_eq!(COMMON_QUIET_ENDPOINTS.to_string(), "common.quiet_endpoints");
+        for (number, code, id, text) in [
+            (
+                59_u32,
+                ServerRequestCode::GetEngineEndpoints,
+                SERVER_ENGINE_ENDPOINTS_GET,
+                "server.engine_endpoints.get",
+            ),
+            (
+                60,
+                ServerRequestCode::GetQuietEndpoints,
+                SERVER_QUIET_ENDPOINTS_GET,
+                "server.quiet_endpoints.get",
+            ),
+        ] {
+            assert_eq!(ServerRequestCode::from(number), code);
+            assert_eq!(from_server_request_code(code), Some(id));
+            assert_eq!(id.to_string(), text);
+        }
+        for id in [
+            COMMON_QUIET_ENDPOINTS,
+            SERVER_ENGINE_ENDPOINTS_GET,
+            SERVER_QUIET_ENDPOINTS_GET,
         ] {
             assert!(all().contains(&id), "{id}");
         }

@@ -59,8 +59,9 @@ uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 # Checks `types::RawEventKind`, and the fields of the host header, Sysmon, log,
-# AMSI, ETW and network `Http`, `Arp` and `Dns` copies in `types::raw_event`.
-# Copies keep the layouts documented there; `Dns` follows 0.36.0.
+# AMSI, ETW and network `Http`, `Arp` and `Dns` copies, and `HostStateValue`,
+# in `types::raw_event`. Copies keep the layouts documented there; `Dns` and
+# `HostStateValue` follow 0.36.0.
 # giganto-client is `publish = false`, so it is a git dependency.
 giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.36.0" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

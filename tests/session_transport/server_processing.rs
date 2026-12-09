@@ -2073,3 +2073,75 @@ async fn runner_denies_indicator_list_pull_before_parsing_or_dispatch() {
         [Observation::Authorization(service)]
     );
 }
+
+/// The runner authorizes requests 59 and 60 under their own service ids and
+/// serves them from the handler's endpoint lists or refusal.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn runner_serves_engine_endpoint_pulls() {
+    use review_protocol::{
+        test::engine_endpoints,
+        types::{EngineEndpoints, QuietEndpoints},
+    };
+    struct EndpointsHandler;
+    #[async_trait::async_trait]
+    impl Handler for EndpointsHandler {
+        async fn get_engine_endpoints(&self, peer: &str) -> Result<EngineEndpoints, String> {
+            assert_eq!(peer, "verified-peer");
+            Ok(engine_endpoints().remove(0))
+        }
+        async fn get_quiet_endpoints(&self, peer: &str) -> Result<QuietEndpoints, String> {
+            assert_eq!(peer, "verified-peer");
+            Err("quiet list unavailable".into())
+        }
+    }
+    let requests = [
+        request_frame(59, &()),
+        request_frame(60, &()),
+        request_frame(59, &()),
+    ]
+    .concat();
+    let (incoming, _, _, node) = raw_sessions_at(
+        SessionOptions::legacy_compatible(),
+        review_protocol::PROTOCOL_VERSION,
+    )
+    .await;
+    let policy = Policy::default();
+    let trace = policy.trace.clone();
+    let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+    let (mut send, mut recv) = open_requests(&node, &requests).await;
+    send.finish().unwrap();
+    assert!(matches!(
+        request_stream(&mut incoming)
+            .await
+            .run(Arc::new(EndpointsHandler))
+            .await,
+        Ok(ServerRequestOutcome::Finished)
+    ));
+    let mut responses = Vec::new();
+    recv.read_to_end(&mut responses).await.unwrap();
+    let frames = response_frames(&responses);
+    let [first, second, third] = frames.as_slice() else {
+        panic!("expected three responses: {frames:?}");
+    };
+    assert_eq!(
+        decode_response::<EngineEndpoints>(first),
+        Ok(engine_endpoints().remove(0))
+    );
+    assert_eq!(
+        decode_response::<QuietEndpoints>(second),
+        Err("quiet list unavailable".into())
+    );
+    assert_eq!(
+        decode_response::<EngineEndpoints>(third),
+        Ok(engine_endpoints().remove(0))
+    );
+    assert_eq!(
+        *trace.lock().unwrap(),
+        [
+            Observation::Authorization(service_id::SERVER_ENGINE_ENDPOINTS_GET),
+            Observation::Authorization(service_id::SERVER_QUIET_ENDPOINTS_GET),
+            Observation::Authorization(service_id::SERVER_ENGINE_ENDPOINTS_GET),
+        ]
+    );
+}

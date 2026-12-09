@@ -90,6 +90,7 @@ pub fn original_agent_request_name(
         AgentRequest::RunDetectorOnce { .. } => "run",
         AgentRequest::SignatureRules { .. } => "signature",
         AgentRequest::IndicatorLists { .. } => "indicators",
+        AgentRequest::QuietEndpoints { .. } => "quiet",
         AgentRequest::Service { .. } => "service",
         AgentRequest::NetworkInterface { .. } => "network",
         AgentRequest::Hostname { .. } => "hostname",
@@ -186,6 +187,8 @@ pub async fn server(
             | ServerRequest::ReportExclusionCounts { .. }
             | ServerRequest::GetSignatureRules { .. }
             | ServerRequest::GetIndicatorLists { .. }
+            | ServerRequest::GetEngineEndpoints { .. }
+            | ServerRequest::GetQuietEndpoints { .. }
             | ServerRequest::GetEndpointSources { .. }
             | ServerRequest::ReportTrainingFilter { .. }
             | ServerRequest::ReportRoundFilter { .. }
@@ -498,4 +501,57 @@ pub async fn indicator_push(
     lists: &review_protocol::types::IndicatorLists,
 ) -> Result<(), review_protocol::session::SessionError> {
     handle.send_indicator_lists(lists).await
+}
+
+/// The host detection schemas and the endpoint lists need no transport
+/// dependencies.
+pub fn host_schema(
+    detail: review_protocol::types::HostStateChangeDetail,
+    quiet: &review_protocol::types::QuietEndpoints,
+) -> review_protocol::types::Detail {
+    use review_protocol::types::{
+        DefenderAlertDetail, EndpointTelemetryGapDetail, EngineEndpoints,
+        HostLogonBruteForceDetail, HostStateChange, KerberoastingDetail, PasswordSprayDetail,
+        PasswordSpraySuccess, QuietEndpoint, RawEventKind, TruncatedCount, TruncationOrigin,
+        raw_event::{HostStateValue, OsFamily},
+    };
+    let _: fn(&HostLogonBruteForceDetail) -> &OsFamily = |detail| &detail.os_family;
+    let _: fn(&PasswordSprayDetail) -> &[PasswordSpraySuccess] = |detail| &detail.succeeded;
+    let _: fn(&DefenderAlertDetail) -> u32 = |detail| detail.event_id;
+    let _: fn(&KerberoastingDetail) -> u64 = |detail| detail.services;
+    let _: fn(&EndpointTelemetryGapDetail) -> i64 = |detail| detail.quiet_since;
+    let _: fn(&EngineEndpoints) -> usize = |list| list.endpoints.len();
+    let _: fn(&QuietEndpoint) -> i64 = |entry| entry.alive_until;
+    let _: fn(&TruncatedCount) -> &TruncationOrigin = |count| &count.origin;
+    let _: Option<HostStateValue> = detail.after.first().map(|(_, value)| value.clone());
+    let _ = (
+        quiet.endpoints.len(),
+        RawEventKind::HostState.is_host_kind(),
+    );
+    let _: HostStateChange = detail.change;
+    review_protocol::types::Detail::HostStateChange(detail)
+}
+
+#[cfg(feature = "client")]
+pub async fn endpoint_pulls(
+    handle: &review_protocol::session::AgentHandle,
+) -> Result<
+    (
+        review_protocol::types::EngineEndpoints,
+        review_protocol::types::QuietEndpoints,
+    ),
+    review_protocol::session::SessionError,
+> {
+    Ok((
+        handle.get_engine_endpoints().await?,
+        handle.get_quiet_endpoints().await?,
+    ))
+}
+
+#[cfg(feature = "server")]
+pub async fn quiet_endpoint_push(
+    handle: &review_protocol::session::ServerHandle,
+    endpoints: &review_protocol::types::QuietEndpoints,
+) -> Result<(), review_protocol::session::SessionError> {
+    handle.send_quiet_endpoints(endpoints).await
 }

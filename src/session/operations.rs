@@ -32,9 +32,9 @@ use crate::types::node::{
 };
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, EndpointSources,
-    EndpointSourcesRequest, EngineExclusionReport, IndicatorLists, NetworkListItem,
-    ReportedRunState, RoundFilterReport, SignatureRules, SignatureStatusReport, TrainModelRequest,
-    TrainingFilterReport,
+    EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, IndicatorLists,
+    NetworkListItem, QuietEndpoints, ReportedRunState, RoundFilterReport, SignatureRules,
+    SignatureStatusReport, TrainModelRequest, TrainingFilterReport,
 };
 #[cfg(feature = "server")]
 use crate::{
@@ -459,6 +459,7 @@ fn agent_serves(code: u32) -> bool {
             | C::RunDetectorOnce
             | C::SignatureRules
             | C::IndicatorLists
+            | C::QuietEndpoints
     )
 }
 
@@ -1138,6 +1139,10 @@ server_operations! {
             => |h, peer, known_revision| h.get_signature_rules(peer, known_revision).await,
         GetIndicatorLists(Option<u64>) -> Option<IndicatorLists>
             => |h, peer, known_revision| h.get_indicator_lists(peer, known_revision).await,
+        GetEngineEndpoints(()) -> EngineEndpoints
+            => |h, peer, ()| h.get_engine_endpoints(peer).await,
+        GetQuietEndpoints(()) -> QuietEndpoints
+            => |h, peer, ()| h.get_quiet_endpoints(peer).await,
         ReportSignatureStatus(SignatureStatusReport) -> ()
             => |h, peer, report| h.report_signature_status(peer, &report).await,
         GetConfig(()) -> String
@@ -1443,6 +1448,9 @@ impl AgentRequestStream {
             AgentCommand::IndicatorLists { request, reply } => {
                 Ok(Some(AgentRequest::IndicatorLists { request, reply }))
             }
+            AgentCommand::QuietEndpoints { request, reply } => {
+                Ok(Some(AgentRequest::QuietEndpoints { request, reply }))
+            }
             AgentCommand::Service { request, reply } => {
                 Ok(Some(AgentRequest::Service { request, reply }))
             }
@@ -1709,6 +1717,16 @@ impl AgentRequestStream {
             code if code == u32::from(crate::client::RequestCode::IndicatorLists) => {
                 let request: IndicatorLists = exchange.arguments(code, frame, limit).await?;
                 AgentCommand::IndicatorLists {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::QuietEndpoints) => {
+                let request: QuietEndpoints = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::QuietEndpoints {
                     request,
                     reply: Reply {
                         exchange,
@@ -1983,6 +2001,13 @@ pub enum AgentRequest<'a> {
     IndicatorLists {
         /// The peer-supplied complete list set.
         request: IndicatorLists,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The quiet endpoint list push to a Semi-supervised Engine.
+    QuietEndpoints {
+        /// The peer-supplied complete quiet endpoint list.
+        request: QuietEndpoints,
         /// The response capability borrowing this request stream.
         reply: Reply<'a, ()>,
     },
@@ -2296,6 +2321,15 @@ pub enum AgentCommand<'a> {
         reply: Reply<'a, ()>,
     },
 
+    /// The `QuietEndpoints` push: the complete current quiet endpoint list a
+    /// Semi-supervised Engine replaces its own with.
+    QuietEndpoints {
+        /// The peer-supplied arguments.
+        request: QuietEndpoints,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
     /// The node service family.
     Service {
         /// The peer-supplied arguments.
@@ -2416,6 +2450,7 @@ impl AgentCommand<'_> {
             Self::SemiSupervisedModels { .. } => crate::service_id::COMMON_SEMI_SUPERVISED_MODELS,
             Self::SignatureRules { .. } => crate::service_id::COMMON_SIGNATURE_RULES,
             Self::IndicatorLists { .. } => crate::service_id::COMMON_INDICATOR_LISTS,
+            Self::QuietEndpoints { .. } => crate::service_id::COMMON_QUIET_ENDPOINTS,
             Self::UpdateConfig { .. } => crate::service_id::COMMON_UPDATE_CONFIG,
             Self::TrainModel { .. } => crate::service_id::ENGINE_TRAIN_MODEL,
             Self::CloneModel { .. } => crate::service_id::ENGINE_CLONE_MODEL,
@@ -2971,6 +3006,35 @@ impl super::AgentHandle {
             .await
     }
 
+    /// Sends the `get_engine_endpoints` engine operation, pulling the
+    /// endpoints the calling engine node serves.
+    ///
+    /// The manager answers the endpoints of the node's current customer that
+    /// are not revoked and have a last-received record, and an empty list
+    /// when the node has no applied profile.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn get_engine_endpoints(&self) -> Result<EngineEndpoints, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::GetEngineEndpoints),
+                (),
+            )
+            .await
+    }
+
+    /// Sends the `get_quiet_endpoints` engine operation, pulling the complete
+    /// current quiet endpoint list, without a revision.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn get_quiet_endpoints(&self) -> Result<QuietEndpoints, SessionError> {
+        self.0
+            .unary(u32::from(crate::server::RequestCode::GetQuietEndpoints), ())
+            .await
+    }
+
     /// Sends the `report_signature_status` engine operation, the status of a
     /// Semi-supervised Engine's rule and indicator matching.
     /// # Errors
@@ -3220,6 +3284,21 @@ impl super::ServerHandle {
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
     pub async fn send_indicator_lists(&self, lists: &IndicatorLists) -> Result<(), SessionError> {
         self.push(crate::client::RequestCode::IndicatorLists, lists)
+            .await
+    }
+
+    /// Pushes the complete current quiet endpoint list to a Semi-supervised
+    /// Engine. The list is never a difference.
+    ///
+    /// `Ok(())` means the engine accepted the list.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn send_quiet_endpoints(
+        &self,
+        endpoints: &QuietEndpoints,
+    ) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::QuietEndpoints, endpoints)
             .await
     }
 
@@ -3805,8 +3884,8 @@ mod tests {
     /// compile until it is classified here. Each code maps to exactly one of:
     ///
     /// - the `ServerHandle` method that sends it: the ten configuration and list
-    ///   pushes, the four engine commands, the signature rule and indicator list
-    ///   pushes, and the twelve `node_*` families
+    ///   pushes, the four engine commands, the signature rule, indicator list
+    ///   and quiet endpoint pushes, and the twelve `node_*` families
     ///   (`NodePackage` also covers `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
@@ -3833,6 +3912,7 @@ mod tests {
             RequestCode::RunDetectorOnce => handle!(send_run_detector_once),
             RequestCode::SignatureRules => handle!(send_signature_rules),
             RequestCode::IndicatorLists => handle!(send_indicator_lists),
+            RequestCode::QuietEndpoints => handle!(send_quiet_endpoints),
             RequestCode::NodeService => handle!(node_service),
             RequestCode::NodeNetworkInterface => handle!(node_network_interface),
             RequestCode::NodeHostname => handle!(node_hostname),
@@ -3882,7 +3962,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 28, "{methods:?}");
+        assert_eq!(methods.len(), 29, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -4144,6 +4224,9 @@ impl AgentRequestStream {
                 }
                 AgentCommand::IndicatorLists { request, reply } => {
                     dispatch!(reply, handler.indicator_lists(request))
+                }
+                AgentCommand::QuietEndpoints { request, reply } => {
+                    dispatch!(reply, handler.quiet_endpoints(request))
                 }
                 AgentCommand::UpdateConfig { reply, .. } => {
                     dispatch!(reply, handler.update_config())
