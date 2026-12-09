@@ -127,14 +127,39 @@ pub struct EndpointSources {
 /// The endpoints a Semi-supervised Engine node serves, the answer to
 /// server request `GetEngineEndpoints`.
 ///
-/// The manager answers the endpoints of the calling engine node's current
-/// customer that are not revoked and have a last-received record, and an
-/// empty list when the node has no applied profile. These are producer
-/// obligations, not validated by serialization or dispatch.
+/// Each entry carries an endpoint's id and the SHA-256 digests of the Sysmon
+/// configurations in its current policy. The manager answers an entry for
+/// each endpoint of the calling engine node's current customer that is not
+/// revoked and has a last-received record, and an empty list when the node
+/// has no applied profile. These are producer obligations, not validated by
+/// serialization or dispatch.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct EngineEndpoints {
-    /// The endpoint ids.
-    pub endpoints: Vec<Uuid>,
+    /// The endpoints, each with its policy Sysmon configuration digests.
+    pub endpoints: Vec<EngineEndpoint>,
+}
+
+/// One endpoint of an [`EngineEndpoints`] list.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct EngineEndpoint {
+    /// The endpoint's id.
+    pub id: Uuid,
+    /// The SHA-256 digest of every Sysmon configuration in the endpoint's
+    /// current policy, each distinct digest once.
+    ///
+    /// The current policy is that of the group the endpoint's current
+    /// assignment points to, and every Sysmon configuration it carries counts,
+    /// whatever OS each is for. The list is empty when the endpoint has no
+    /// assignment, its group has no policy, or the policy carries no Sysmon
+    /// configuration. It is filled even when the policy keeps a Sysmon
+    /// installation the agent found on the host; the agent then applies no
+    /// configuration, so no Sysmon configuration-change record carries these
+    /// digests because of the agent.
+    ///
+    /// The engine uses it only to recognize the Sysmon configuration-change
+    /// records the agent caused by applying its policy. These are producer
+    /// obligations, not validated by serialization or dispatch.
+    pub sysmon_config_sha256: Vec<[u8; 32]>,
 }
 
 /// The endpoints that have gone quiet, pushed to a Semi-supervised Engine
@@ -6394,7 +6419,12 @@ mod tests {
             bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
         }
         for list in crate::test::engine_endpoints() {
-            assert_eq!(encode(&list), encode(&list.endpoints));
+            let fields: Vec<_> = list
+                .endpoints
+                .iter()
+                .map(|entry| (entry.id, entry.sysmon_config_sha256.clone()))
+                .collect();
+            assert_eq!(encode(&list), encode(&fields));
             let (decoded, used): (super::EngineEndpoints, usize) =
                 bincode::serde::decode_from_slice(&encode(&list), bincode::config::standard())
                     .unwrap();
