@@ -5,6 +5,18 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.46.0](https://github.com/aicers/review-protocol/compare/0.45.0...0.46.0) - 2026-12-09
+
+### Added
+
+- [**breaking**] add policy Sysmon hashes to the engine endpoint list ([#437](https://github.com/aicers/review-protocol/pull/437))
+- [**breaking**] add managed config, the apply-config request, new node package errors and platform capability tags ([#435](https://github.com/aicers/review-protocol/pull/435))
+- [**breaking**] add host detection models, the host state kind and endpoint list requests ([#434](https://github.com/aicers/review-protocol/pull/434))
+
+### Other
+
+- update shared instruction blocks to 0.7.0 ([#430](https://github.com/aicers/review-protocol/pull/430))
+
 ## [0.45.0](https://github.com/aicers/review-protocol/compare/0.44.0...0.45.0) - 2026-12-06
 
 ### Added
