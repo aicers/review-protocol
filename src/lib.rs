@@ -41,10 +41,13 @@
 //! configuration-oriented ones.
 //!
 //! **`node.package` (request code 109)** manages the components installed on
-//! a node. `Remove`, `ListInstalled`, `Status` and `ListHostPorts` are unary.
+//! a node. `Remove`, `ListInstalled`, `Status`, `ListHostPorts` and
+//! `ApplyConfig` are unary.
 //! `ListHostPorts` reports the host's taken `(transport, port)` pairs, so a
 //! manager can choose bind addresses that do not collide; it is host-wide and
-//! carries no target. `Install` is
+//! carries no target. `ApplyConfig` changes an installed instance's managed
+//! config without a new package, and a manager sends it only to an agent
+//! advertising `node.package.managed-config`. `Install` is
 //! not: its payload does not travel in the request message but streams
 //! afterwards. The manager sends the framed request, the agent answers with one
 //! `InstallPreflight` verdict, and only on `Proceed` does the manager stream
@@ -199,7 +202,7 @@ pub use server::DetectionEventStreamHandler;
 pub use self::protocol_error::ProtocolErrorKind;
 use crate::types::{AuditHealth, ManifestFormatRange, ProvisioningFingerprint, Status};
 
-/// The wire protocol version this crate's surface implements (`0.59.0`).
+/// The wire protocol version this crate's surface implements (`0.60.0`).
 ///
 /// This is the **protocol** version, and it is neither the crate version nor
 /// derived from it. The two namespaces are unrelated in meaning and decades
@@ -217,7 +220,7 @@ use crate::types::{AuditHealth, ManifestFormatRange, ProvisioningFingerprint, St
 ///
 /// The value is maintained by hand, and nothing in this crate can check it
 /// against the deployed fleet.
-pub const PROTOCOL_VERSION: &str = "0.59.0";
+pub const PROTOCOL_VERSION: &str = "0.60.0";
 
 /// The protocol version requirement a manager that intends to route the
 /// `node.package` (code 109) and `node.enroll` (code 110) request families
@@ -404,7 +407,7 @@ struct AgentInfoBase {
 mod tests {
     #[test]
     fn protocol_version_constants() {
-        assert_eq!(crate::PROTOCOL_VERSION, "0.59.0");
+        assert_eq!(crate::PROTOCOL_VERSION, "0.60.0");
         assert_eq!(crate::MIN_PROTOCOL_VERSION_REQ, ">=0.49.0");
     }
 }

@@ -306,8 +306,9 @@ pub trait NodeHandler: Send {
     /// Handles a unary node package-management request:
     /// [`Remove`](NodePackageRequest::Remove),
     /// [`ListInstalled`](NodePackageRequest::ListInstalled),
-    /// [`Status`](NodePackageRequest::Status) or
-    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts).
+    /// [`Status`](NodePackageRequest::Status),
+    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts) or
+    /// [`ApplyConfig`](NodePackageRequest::ApplyConfig).
     ///
     /// [`Install`](NodePackageRequest::Install) never reaches this
     /// method — it carries a payload and is served by
@@ -324,6 +325,15 @@ pub trait NodeHandler: Send {
     /// [`ObservationUnavailable`](crate::types::node::NodePackageError::ObservationUnavailable)
     /// rather than a short list, which would be indistinguishable
     /// from a host with fewer listeners.
+    ///
+    /// [`ApplyConfig`](NodePackageRequest::ApplyConfig) carries its
+    /// managed config in the request itself, so no payload follows.
+    /// It is answered with [`Done`](NodePackageResponse::Done), or with
+    /// [`Failed`](NodePackageResponse::Failed) carrying a refusal such
+    /// as
+    /// [`ManagedConfigInvalid`](crate::types::node::NodePackageError::ManagedConfigInvalid)
+    /// or a health-check failure,
+    /// [`ManagedConfigUnhealthy`](crate::types::node::NodePackageError::ManagedConfigUnhealthy).
     ///
     /// # Errors
     ///
@@ -876,8 +886,9 @@ pub trait Handler: Send {
     /// Handles a unary node package-management request:
     /// [`Remove`](NodePackageRequest::Remove),
     /// [`ListInstalled`](NodePackageRequest::ListInstalled),
-    /// [`Status`](NodePackageRequest::Status) or
-    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts).
+    /// [`Status`](NodePackageRequest::Status),
+    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts) or
+    /// [`ApplyConfig`](NodePackageRequest::ApplyConfig).
     ///
     /// See [`NodeHandler::node_package`] for the full contract.
     ///
