@@ -194,6 +194,20 @@ impl crate::request::Handler for TestHandler {
                 Lifecycle::Running,
             ))),
             NodePackageRequest::ListHostPorts => Ok(NodePackageResponse::HostPorts(Vec::new())),
+            NodePackageRequest::ApplyConfig { target, config, .. } => {
+                if target == "unhealthy" {
+                    Ok(NodePackageResponse::Failed(
+                        crate::types::node::NodePackageError::ManagedConfigUnhealthy {
+                            restored: true,
+                            last_exit_status: Some(78),
+                        },
+                    ))
+                } else if config == apply_config_config() {
+                    Ok(NodePackageResponse::Done)
+                } else {
+                    Err("unexpected managed config".to_string())
+                }
+            }
             NodePackageRequest::Install { .. } => {
                 Err("an install must never reach the unary method".to_string())
             }
@@ -1213,6 +1227,21 @@ fn package_state(lifecycle: crate::types::node::Lifecycle) -> crate::types::node
         lifecycle,
         bound_addrs: vec![],
         privilege_profile: None,
+        managed_config_digest: None,
+        managed_config_listen_port: None,
+    }
+}
+
+/// The managed config the `ApplyConfig` harness tests send, which the
+/// test agent checks arrived unchanged.
+#[cfg(all(feature = "client", feature = "server"))]
+fn apply_config_config() -> crate::types::node::ManagedConfig {
+    crate::types::node::ManagedConfig {
+        toml: Some("listen_port = 8443\n".into()),
+        secrets: vec![crate::types::node::ManagedSecret {
+            name: "tls.key".into(),
+            content: vec![0x00, 0xff, 0x10],
+        }],
     }
 }
 
@@ -1291,6 +1320,7 @@ fn install_request(target: &str, size: u64) -> crate::types::node::NodePackageRe
         bind_addrs: None,
         config_template: None,
         privilege_profile: None,
+        managed_config: None,
     }
 }
 
@@ -1702,6 +1732,46 @@ async fn node_package_list_host_ports() {
     assert!(client_res.is_ok());
 
     test_env.teardown(&server_conn);
+}
+
+/// `ApplyConfig` reaches the agent's unary path with its managed config
+/// unchanged, and both a `Done` and a `Failed` carrying one of the
+/// managed-config errors come back through `node_package`.
+#[cfg(all(feature = "client", feature = "server"))]
+#[tokio::test]
+async fn node_package_apply_config() {
+    use crate::types::node::{NodePackageError, NodePackageRequest, NodePackageResponse};
+
+    let apply = |target: &str| NodePackageRequest::ApplyConfig {
+        target: target.into(),
+        instance: Some(1),
+        config: apply_config_config(),
+        idempotency_key: "idem-1".into(),
+    };
+
+    for (target, expected) in [
+        ("siro", NodePackageResponse::Done),
+        (
+            "unhealthy",
+            NodePackageResponse::Failed(NodePackageError::ManagedConfigUnhealthy {
+                restored: true,
+                last_exit_status: Some(78),
+            }),
+        ),
+    ] {
+        let test_env = TEST_ENV.lock().await;
+        let (server_conn, _server_incoming, _client_conn, agent_incoming) = test_env.setup().await;
+
+        let client_handle = spawn_agent(agent_incoming);
+
+        let resp = server_conn.node_package(apply(target)).await.unwrap();
+        assert_eq!(resp, expected);
+
+        let client_res = client_handle.await.unwrap();
+        assert!(client_res.is_ok());
+
+        test_env.teardown(&server_conn);
+    }
 }
 
 /// A source holding more than `size` succeeds, and the surplus

@@ -1961,6 +1961,11 @@ impl AgentRequestStream {
 /// Use [`AgentRequestStream::next_command`] to receive every supported command,
 /// including legacy flat commands.
 #[cfg(feature = "client")]
+// The `Package` variant is the largest because `NodePackageRequest::Install`
+// is. A command is received once per stream and handed straight to its
+// handler, never held in bulk, so its size costs nothing; boxing the request
+// would instead change a public field type for every caller.
+#[allow(clippy::large_enum_variant)]
 pub enum AgentRequest<'a> {
     /// The `TrainModel` engine operation.
     TrainModel {
@@ -2122,6 +2127,11 @@ pub enum AgentRunError {
 
 /// A typed agent-side command, including the original requests and legacy flat commands.
 #[cfg(feature = "client")]
+// The `Package` variant is the largest because `NodePackageRequest::Install`
+// is. A command is received once per stream and handed straight to its
+// handler, never held in bulk, so its size costs nothing; boxing the request
+// would instead change a public field type for every caller.
+#[allow(clippy::large_enum_variant)]
 pub enum AgentCommand<'a> {
     /// Legacy `DnsStart` command.
     DnsStart {

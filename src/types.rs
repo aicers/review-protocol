@@ -1286,6 +1286,34 @@ pub mod capability {
     /// rollback-on-failure request is honoured rather than silently downgraded
     /// to a hold.
     pub const ROLLBACK_SUPERVISOR: &str = "rollback-supervisor";
+
+    /// The agent implements managed config for its platform: it accepts
+    /// [`managed_config`](super::node::NodePackageRequest::Install::managed_config)
+    /// on an install and serves
+    /// [`ApplyConfig`](super::node::NodePackageRequest::ApplyConfig).
+    ///
+    /// Advertised by the agent only once it implements managed config for the
+    /// platform it runs on. A manager sends `managed_config` and `ApplyConfig`
+    /// only to an agent advertising this tag.
+    pub const MANAGED_CONFIG: &str = "node.package.managed-config";
+
+    /// The agent runs on Linux on `x86_64`.
+    ///
+    /// Each agent advertises exactly one `platform:` tag, the one naming the
+    /// OS and architecture it runs on.
+    pub const PLATFORM_LINUX_X86_64: &str = "platform:linux-x86_64";
+
+    /// The agent runs on Linux on 64-bit Arm (`aarch64`).
+    ///
+    /// Each agent advertises exactly one `platform:` tag, the one naming the
+    /// OS and architecture it runs on.
+    pub const PLATFORM_LINUX_AARCH64: &str = "platform:linux-aarch64";
+
+    /// The agent runs on macOS on 64-bit Arm (`aarch64`, Apple silicon).
+    ///
+    /// Each agent advertises exactly one `platform:` tag, the one naming the
+    /// OS and architecture it runs on.
+    pub const PLATFORM_MACOS_AARCH64: &str = "platform:macos-aarch64";
 }
 
 /// The inclusive range of package-manifest `format_version` values a peer can
@@ -2190,6 +2218,7 @@ pub mod node {
     ///     )])),
     ///     config_template: None,
     ///     privilege_profile: None,
+    ///     managed_config: None,
     /// };
     /// assert!(matches!(req, NodePackageRequest::Install { .. }));
     /// ```
@@ -2344,9 +2373,33 @@ pub mod node {
             /// after the package is opened; it is not judged in
             /// preflight.
             ///
-            /// Appended last, after `config_template`, because
-            /// declaration position is the wire encoding.
+            /// Appended after `config_template`, because declaration
+            /// position is the wire encoding.
             privilege_profile: Option<String>,
+            /// The managed config the agent writes for this instance:
+            /// one TOML text and its secret files.
+            ///
+            /// Accepted on a first install **and** on an update, unlike
+            /// [`bind_addrs`](Self::Install::bind_addrs) and
+            /// [`config_template`](Self::Install::config_template). An
+            /// update carrying `None` keeps the managed-config files
+            /// already on the host.
+            ///
+            /// When present its [`toml`](ManagedConfig::toml) must be
+            /// `Some`: an agent refuses `toml: None` on `Install` with
+            /// [`NodePackageError::ManagedConfigInvalid`]. A secrets-only
+            /// change travels as [`ApplyConfig`](Self::ApplyConfig)
+            /// instead.
+            ///
+            /// A manager sends `Some` only to an agent advertising
+            /// [`MANAGED_CONFIG`](crate::types::capability::MANAGED_CONFIG).
+            ///
+            /// Carried verbatim: this crate never parses the TOML and
+            /// never checks the secrets' names, sizes or count.
+            ///
+            /// Appended last, after `privilege_profile`, because
+            /// declaration position is the wire encoding.
+            managed_config: Option<ManagedConfig>,
         },
         /// Remove one installed instance.
         Remove {
@@ -2382,6 +2435,100 @@ pub mod node {
         /// refused with
         /// [`NodePackageError::ObservationUnavailable`].
         ListHostPorts,
+        /// Change the managed config of one installed instance without
+        /// a new package.
+        ///
+        /// Unary: no payload follows, and it is served by the same
+        /// unary handler as [`Remove`](Self::Remove),
+        /// [`Status`](Self::Status) and
+        /// [`ListHostPorts`](Self::ListHostPorts). Answered with
+        /// [`NodePackageResponse::Done`] or
+        /// [`NodePackageResponse::Failed`] carrying a
+        /// [`NodePackageError`] such as
+        /// [`ManagedConfigInvalid`](NodePackageError::ManagedConfigInvalid)
+        /// or
+        /// [`ManagedConfigUnhealthy`](NodePackageError::ManagedConfigUnhealthy).
+        ///
+        /// A manager sends it only to an agent advertising
+        /// [`MANAGED_CONFIG`](crate::types::capability::MANAGED_CONFIG).
+        ApplyConfig {
+            /// The component whose managed config changes.
+            target: String,
+            /// Which instance of `target` to change, or `None` when
+            /// the component's class has no instance dimension.
+            instance: Option<u32>,
+            /// The managed config to apply. A
+            /// [`toml`](ManagedConfig::toml) of `None` is a
+            /// secrets-only apply that keeps the applied TOML text.
+            config: ManagedConfig,
+            /// An opaque key that makes a repeated request a no-op.
+            idempotency_key: String,
+        },
+    }
+
+    /// A managed config: one TOML text and a short list of secret
+    /// files, which the agent writes for an installed instance.
+    ///
+    /// Sent on [`NodePackageRequest::Install`] as
+    /// [`managed_config`](NodePackageRequest::Install::managed_config)
+    /// and on [`NodePackageRequest::ApplyConfig`].
+    ///
+    /// Carried verbatim: this crate does not parse the TOML, check the
+    /// secrets' names against any list, or check sizes or counts.
+    ///
+    /// Its [`Debug`] is derived and redacts every secret's content
+    /// through [`ManagedSecret`]'s own implementation.
+    ///
+    /// # Wire compatibility
+    ///
+    /// bincode encodes struct fields by declaration position, so any
+    /// later field must be **appended** after the last one.
+    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    pub struct ManagedConfig {
+        /// The TOML text of the configuration, or `None` for a
+        /// secrets-only apply, which keeps the TOML text already
+        /// applied.
+        ///
+        /// `None` is accepted only on
+        /// [`ApplyConfig`](NodePackageRequest::ApplyConfig); an agent
+        /// refuses it on [`Install`](NodePackageRequest::Install) with
+        /// [`NodePackageError::ManagedConfigInvalid`].
+        pub toml: Option<String>,
+        /// The secret files written beside the configuration.
+        pub secrets: Vec<ManagedSecret>,
+    }
+
+    /// One secret file of a [`ManagedConfig`].
+    ///
+    /// [`Debug`] is hand-written rather than derived, so that the
+    /// content cannot reach a log through it.
+    ///
+    /// # Wire compatibility
+    ///
+    /// bincode encodes struct fields by declaration position, so any
+    /// later field must be **appended** after the last one.
+    #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+    pub struct ManagedSecret {
+        /// The name of the secret file. Carried verbatim and checked
+        /// by the agent, not by this crate.
+        pub name: String,
+        /// The content of the secret file, as opaque bytes.
+        ///
+        /// Redacted from the [`Debug`] output and must not be logged.
+        pub content: Vec<u8>,
+    }
+
+    /// `content` is a secret, so it is redacted rather than derived:
+    /// `ManagedSecret` travels inside [`NodePackageRequest::Install`]
+    /// and [`NodePackageRequest::ApplyConfig`], whose derived `Debug`
+    /// would otherwise print it into a caller's logs.
+    impl fmt::Debug for ManagedSecret {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.debug_struct("ManagedSecret")
+                .field("name", &self.name)
+                .field("content", &"<redacted>")
+                .finish()
+        }
     }
 
     /// What the agent does when an apply fails.
@@ -2678,9 +2825,29 @@ pub mod node {
         /// [`privilege_profile`](NodePackageRequest::Install::privilege_profile)
         /// is `None` keeps.
         ///
-        /// Appended last, after `bound_addrs`, because declaration
+        /// Appended after `bound_addrs`, because declaration
         /// position is the wire encoding.
         pub privilege_profile: Option<String>,
+        /// The digest of the last managed config the agent applied and
+        /// recorded for this instance.
+        ///
+        /// `None` when no managed config was applied, or when the
+        /// managed-config file on the host may not be that text — for
+        /// example after an install that ended
+        /// [`Held`](UnhealthyDisposition::Held). Agent-reported and
+        /// carried verbatim; this crate does not compute or check it.
+        ///
+        /// Appended after `privilege_profile`, because declaration
+        /// position is the wire encoding.
+        pub managed_config_digest: Option<String>,
+        /// The listen port of the last managed-config apply that passed
+        /// the health check, or `None` when none did.
+        ///
+        /// Agent-reported and carried verbatim.
+        ///
+        /// Appended last, after `managed_config_digest`, because
+        /// declaration position is the wire encoding.
+        pub managed_config_listen_port: Option<u16>,
     }
 
     /// An address an instance is bound to, named by the
@@ -3016,6 +3183,61 @@ pub mod node {
             /// on it.
             cause: String,
         },
+        /// The managed config or its secrets were refused before
+        /// anything on the host changed.
+        ///
+        /// Covers a [`ManagedConfig`] whose TOML or secrets the agent
+        /// rejects, `toml: None` on an
+        /// [`Install`](NodePackageRequest::Install), and a
+        /// secrets-only [`ApplyConfig`](NodePackageRequest::ApplyConfig)
+        /// for an instance with no applied config, whose `reason` is
+        /// `no applied config`. Terminal and **not** retryable with the
+        /// same request.
+        ManagedConfigInvalid {
+            /// Agent-asserted, human-readable reason, carried verbatim.
+            reason: String,
+        },
+        /// An [`ApplyConfig`](NodePackageRequest::ApplyConfig) wrote the
+        /// managed config and the unit failed its health check.
+        ManagedConfigUnhealthy {
+            /// Whether restoring the files that apply changed brought
+            /// the unit back healthy.
+            restored: bool,
+            /// The unit's last exit status, if the agent observed one.
+            last_exit_status: Option<i32>,
+        },
+        /// The package carries no artifact for the host's OS and
+        /// architecture.
+        PlatformMismatch {
+            /// The host's operating system, as the agent names it.
+            host_os: String,
+            /// The host's architecture, as the agent names it.
+            host_arch: String,
+        },
+        /// The request is outside what this host's platform profile
+        /// supports.
+        UnsupportedOnPlatform {
+            /// The refused request, as the agent names it.
+            request: String,
+        },
+        /// Another process already listens on the configured listen
+        /// port.
+        PortInUse {
+            /// The port that is taken.
+            port: u16,
+        },
+        /// A service account the package needs exists with attributes
+        /// other than the required ones.
+        ServiceAccountConflict {
+            /// The conflicting account's name.
+            account: String,
+        },
+        /// The namespace data root has a mode or owner other than the
+        /// expected ones.
+        NamespaceRootUnexpected {
+            /// The path of the namespace data root.
+            path: String,
+        },
     }
 
     /// What the agent left in place after an apply that committed and
@@ -3083,7 +3305,14 @@ pub mod node {
                 | Self::UndeclaredPrivilegeProfile { .. }
                 | Self::UnexpectedPrivilegeProfile { .. }
                 | Self::MissingPrivilegeProfile
-                | Self::AppliedButUnhealthy { .. } => None,
+                | Self::AppliedButUnhealthy { .. }
+                | Self::ManagedConfigInvalid { .. }
+                | Self::ManagedConfigUnhealthy { .. }
+                | Self::PlatformMismatch { .. }
+                | Self::UnsupportedOnPlatform { .. }
+                | Self::PortInUse { .. }
+                | Self::ServiceAccountConflict { .. }
+                | Self::NamespaceRootUnexpected { .. } => None,
             }
         }
     }
@@ -3993,6 +4222,57 @@ pub mod node {
             }
         }
 
+        /// A marker inside every secret's content that must never reach
+        /// a `Debug` rendering.
+        const SECRET_MARKER: &str = "hunter2-c0ffee";
+
+        /// The TOML text the managed-config tests carry.
+        const TOML: &str = "listen_port = 8443\n[log]\nlevel = \"info\"\n";
+
+        /// A managed-config digest as an agent might report it.
+        const DIGEST: &str =
+            "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+        /// The names of the secrets `managed_config` carries, in order.
+        const SECRET_NAMES: [&str; 2] = ["tls.key", "api.token"];
+
+        /// Helper: the content of the `index`th secret, carrying
+        /// `SECRET_MARKER` and bytes that are not valid UTF-8, so a
+        /// round trip proves it is carried as opaque bytes.
+        fn secret_content(index: u8) -> Vec<u8> {
+            let mut content = format!("{SECRET_MARKER}-{index}").into_bytes();
+            content.extend_from_slice(&[0xff, 0xfe, 0x00, index]);
+            assert!(std::str::from_utf8(&content).is_err());
+            content
+        }
+
+        /// Helper: a `ManagedConfig` with the given TOML and the first
+        /// `secrets` of `SECRET_NAMES`.
+        fn managed_config(toml: Option<&str>, secrets: usize) -> ManagedConfig {
+            ManagedConfig {
+                toml: toml.map(str::to_string),
+                secrets: SECRET_NAMES
+                    .iter()
+                    .zip(0_u8..)
+                    .take(secrets)
+                    .map(|(name, index)| ManagedSecret {
+                        name: (*name).to_string(),
+                        content: secret_content(index),
+                    })
+                    .collect(),
+            }
+        }
+
+        /// Helper: an `ApplyConfig` carrying `config`.
+        fn apply_config(config: ManagedConfig) -> NodePackageRequest {
+            NodePackageRequest::ApplyConfig {
+                target: "siro".into(),
+                instance: Some(1),
+                config,
+                idempotency_key: "b6f0".into(),
+            }
+        }
+
         /// Helper: a `PackageState` with the given lifecycle and
         /// bound addresses.
         fn package_state(lifecycle: Lifecycle, bound_addrs: Vec<BoundAddr>) -> PackageState {
@@ -4002,6 +4282,8 @@ pub mod node {
                 lifecycle,
                 bound_addrs,
                 privilege_profile: None,
+                managed_config_digest: None,
+                managed_config_listen_port: None,
             }
         }
 
@@ -4022,6 +4304,7 @@ pub mod node {
                             bind_addrs: None,
                             config_template: Some("reconverge-baseline".into()),
                             privilege_profile: None,
+                            managed_config: None,
                         };
                         assert_eq!(req, roundtrip(&req));
                     }
@@ -4063,6 +4346,17 @@ pub mod node {
             config_template: Option<String>,
             privilege_profile: Option<String>,
         ) -> NodePackageRequest {
+            install_full(bind_addrs, config_template, privilege_profile, None)
+        }
+
+        /// Helper: an `Install` carrying every optional input,
+        /// including the managed config.
+        fn install_full(
+            bind_addrs: Option<BTreeMap<String, SocketAddr>>,
+            config_template: Option<String>,
+            privilege_profile: Option<String>,
+            managed_config: Option<ManagedConfig>,
+        ) -> NodePackageRequest {
             NodePackageRequest::Install {
                 target: "giganto".into(),
                 instance: Some(1),
@@ -4075,6 +4369,7 @@ pub mod node {
                 bind_addrs,
                 config_template,
                 privilege_profile,
+                managed_config,
             }
         }
 
@@ -4227,12 +4522,12 @@ pub mod node {
         }
 
         /// Field POSITION is the wire contract just as variant order
-        /// is, so `privilege_profile` has to be the tail field of
-        /// `Install`, after `config_template`, which follows
-        /// `bind_addrs`.
+        /// is, so `managed_config` has to be the tail field of
+        /// `Install`, after `privilege_profile`, which follows
+        /// `config_template`, which follows `bind_addrs`.
         ///
         /// Reordering fields or inserting a later one ahead of
-        /// `privilege_profile` changes the wire encoding and breaks this
+        /// `managed_config` changes the wire encoding and breaks this
         /// test.
         #[test]
         fn node_package_install_field_order_is_pinned() {
@@ -4263,12 +4558,38 @@ pub mod node {
             .concat();
             assert_eq!(
                 encode(&install_with_config_template(
-                    Some(bind_addrs),
-                    Some(id),
+                    Some(bind_addrs.clone()),
+                    Some(id.clone()),
                     Some("af-packet".into())
                 )),
-                expected,
-                "`privilege_profile` is the tail field, after `config_template`"
+                [expected.clone(), encode(&Option::<ManagedConfig>::None)].concat(),
+                "an absent `managed_config` is one `None` tag after `privilege_profile`"
+            );
+
+            // The managed config follows `privilege_profile`, and every
+            // existing field keeps its bytes ahead of it. Its own fields
+            // are `toml` then `secrets`, and a secret's are `name` then
+            // `content`.
+            let config = managed_config(Some(TOML), 2);
+            let config_bytes = [
+                encode(&Some(TOML.to_string())),
+                encode(&2_u64),
+                encode(&"tls.key".to_string()),
+                encode(&secret_content(0)),
+                encode(&"api.token".to_string()),
+                encode(&secret_content(1)),
+            ]
+            .concat();
+            assert_eq!(encode(&config), config_bytes);
+            assert_eq!(
+                encode(&install_full(
+                    Some(bind_addrs),
+                    Some(id),
+                    Some("af-packet".into()),
+                    Some(config.clone()),
+                )),
+                [expected, encode(&1_u8), config_bytes].concat(),
+                "`managed_config` is the tail field, after `privilege_profile`"
             );
         }
 
@@ -4288,6 +4609,7 @@ pub mod node {
                 bind_addrs: None,
                 config_template: None,
                 privilege_profile: None,
+                managed_config: None,
             };
 
             let one = install(1);
@@ -4398,6 +4720,153 @@ pub mod node {
                 variant_index(&encode(&NodePackageRequest::ListHostPorts)),
                 4
             );
+            assert_eq!(
+                variant_index(&encode(&apply_config(managed_config(Some(TOML), 0)))),
+                5,
+                "`ApplyConfig` is appended right after `ListHostPorts`"
+            );
+        }
+
+        /// A managed config survives the wire unchanged with and
+        /// without its TOML text, and with no secrets and with two.
+        #[test]
+        fn serde_roundtrip_managed_config() {
+            for toml in [Some(TOML), Some(""), None] {
+                for secrets in [0, 2] {
+                    let config = managed_config(toml, secrets);
+                    let decoded = roundtrip(&config);
+                    assert_eq!(config, decoded);
+                    assert_eq!(decoded.toml.as_deref(), toml);
+                    assert_eq!(decoded.secrets.len(), secrets);
+                    for (secret, index) in decoded.secrets.iter().zip(0_u8..) {
+                        assert_eq!(secret.content, secret_content(index));
+                    }
+                    assert_eq!(encode(&decoded), encode(&config));
+                }
+            }
+
+            let secret = ManagedSecret {
+                name: "tls.key".into(),
+                content: Vec::new(),
+            };
+            assert_eq!(secret, roundtrip(&secret));
+        }
+
+        /// `Install` carries a managed config, or none, unchanged, beside
+        /// the other optional inputs.
+        #[test]
+        fn node_package_install_managed_config_roundtrip() {
+            for managed in [
+                None,
+                Some(managed_config(Some(TOML), 0)),
+                Some(managed_config(Some(TOML), 2)),
+                // Refused by an agent, but carried verbatim here.
+                Some(managed_config(None, 2)),
+            ] {
+                for privilege_profile in [None, Some("siro".to_string())] {
+                    let req = install_full(None, None, privilege_profile.clone(), managed.clone());
+                    let decoded = roundtrip(&req);
+                    assert_eq!(req, decoded);
+                    let NodePackageRequest::Install {
+                        privilege_profile: decoded_profile,
+                        managed_config: decoded_config,
+                        ..
+                    } = decoded
+                    else {
+                        panic!("expected an install");
+                    };
+                    assert_eq!(decoded_profile, privilege_profile);
+                    assert_eq!(decoded_config, managed);
+                }
+            }
+        }
+
+        /// `ApplyConfig` survives the wire unchanged, for a full and a
+        /// secrets-only apply and with and without an instance.
+        #[test]
+        fn serde_roundtrip_apply_config() {
+            for config in [
+                managed_config(Some(TOML), 0),
+                managed_config(Some(TOML), 2),
+                managed_config(None, 0),
+                managed_config(None, 2),
+            ] {
+                for instance in [None, Some(3)] {
+                    let req = NodePackageRequest::ApplyConfig {
+                        target: "flared".into(),
+                        instance,
+                        config: config.clone(),
+                        idempotency_key: "b6f0".into(),
+                    };
+                    let decoded = roundtrip(&req);
+                    assert_eq!(req, decoded);
+                    assert_eq!(
+                        encode(&decoded),
+                        [
+                            encode(&5_u32),
+                            encode(&"flared".to_string()),
+                            encode(&instance),
+                            encode(&config),
+                            encode(&"b6f0".to_string()),
+                        ]
+                        .concat(),
+                        "`target`, `instance`, `config`, `idempotency_key` in order"
+                    );
+                }
+            }
+        }
+
+        /// No secret's content reaches a log through a `Debug` of the
+        /// secret, of the config carrying it, or of a request carrying
+        /// that, while the secret's name still does.
+        #[test]
+        fn managed_secret_debug_redacts_the_content() {
+            let assert_redacted = |rendered: &str| {
+                assert!(rendered.contains("<redacted>"), "{rendered}");
+                assert!(!rendered.contains(SECRET_MARKER), "{rendered}");
+                for index in 0..2_u8 {
+                    let content = secret_content(index);
+                    assert!(!rendered.contains(&format!("{content:?}")), "{rendered}");
+                    assert!(
+                        !rendered.contains(&String::from_utf8_lossy(&content).into_owned()),
+                        "{rendered}"
+                    );
+                }
+            };
+
+            let config = managed_config(Some(TOML), 2);
+            let secret = config.secrets.first().expect("two secrets").clone();
+            let rendered = format!("{secret:?}");
+            assert_eq!(
+                rendered,
+                "ManagedSecret { name: \"tls.key\", content: \"<redacted>\" }"
+            );
+            assert_redacted(&rendered);
+
+            let install = install_full(None, None, None, Some(config.clone()));
+            let apply = apply_config(config.clone());
+            for rendered in [
+                format!("{config:?}"),
+                format!("{install:?}"),
+                format!("{apply:?}"),
+            ] {
+                assert_redacted(&rendered);
+                for name in SECRET_NAMES {
+                    assert!(rendered.contains(name), "{rendered}");
+                }
+            }
+        }
+
+        /// The capability tags are matched as strings by peers built
+        /// separately, so their spellings are pinned.
+        #[test]
+        fn capability_tag_spellings_are_pinned() {
+            use super::super::capability;
+
+            assert_eq!(capability::MANAGED_CONFIG, "node.package.managed-config");
+            assert_eq!(capability::PLATFORM_LINUX_X86_64, "platform:linux-x86_64");
+            assert_eq!(capability::PLATFORM_LINUX_AARCH64, "platform:linux-aarch64");
+            assert_eq!(capability::PLATFORM_MACOS_AARCH64, "platform:macos-aarch64");
         }
 
         #[test]
@@ -4435,13 +4904,14 @@ pub mod node {
         }
 
         /// Field POSITION is the wire contract, so `privilege_profile`
-        /// has to be the tail field of `PackageState`, after
-        /// `bound_addrs`, and both its values survive the wire alone and
-        /// inside every response that carries a `PackageState`.
+        /// follows `bound_addrs`, and `managed_config_digest` and
+        /// `managed_config_listen_port` follow it in that order, and every
+        /// value survives the wire alone and inside every response that
+        /// carries a `PackageState`.
         ///
         /// Reordering fields or inserting a later one ahead of
-        /// `privilege_profile` changes the wire encoding and breaks this
-        /// test.
+        /// `managed_config_listen_port` changes the wire encoding and
+        /// breaks this test.
         #[test]
         fn package_state_field_order_is_pinned() {
             let bound_addrs = vec![BoundAddr {
@@ -4453,7 +4923,7 @@ pub mod node {
                 ..package_state(Lifecycle::Running, bound_addrs.clone())
             };
 
-            let expected = [
+            let existing = [
                 encode(&"1.2.3".to_string()),
                 encode(&"0123456789abcdef".to_string()),
                 encode(&Lifecycle::Running),
@@ -4463,18 +4933,47 @@ pub mod node {
             .concat();
             assert_eq!(
                 encode(&state),
-                expected,
-                "`privilege_profile` is the tail field, after `bound_addrs`"
+                [existing.clone(), vec![0, 0]].concat(),
+                "the two absent managed-config fields are `None` tags after `privilege_profile`"
             );
 
-            for privilege_profile in [None, Some("replay".to_string())] {
+            let state = PackageState {
+                managed_config_digest: Some(DIGEST.into()),
+                managed_config_listen_port: Some(8443),
+                ..state
+            };
+            assert_eq!(
+                encode(&state),
+                [
+                    existing,
+                    encode(&Some(DIGEST.to_string())),
+                    encode(&Some(8443_u16)),
+                ]
+                .concat(),
+                "`managed_config_digest` then `managed_config_listen_port` follow `privilege_profile`"
+            );
+
+            for (privilege_profile, digest, port) in [
+                (None, None, None),
+                (Some("replay".to_string()), None, None),
+                (None, Some(DIGEST.to_string()), Some(8443)),
+                (
+                    Some("replay".to_string()),
+                    Some(DIGEST.to_string()),
+                    Some(0),
+                ),
+            ] {
                 let state = PackageState {
                     privilege_profile: privilege_profile.clone(),
+                    managed_config_digest: digest.clone(),
+                    managed_config_listen_port: port,
                     ..package_state(Lifecycle::Running, bound_addrs.clone())
                 };
                 let decoded = roundtrip(&state);
                 assert_eq!(state, decoded);
                 assert_eq!(decoded.privilege_profile, privilege_profile);
+                assert_eq!(decoded.managed_config_digest, digest);
+                assert_eq!(decoded.managed_config_listen_port, port);
 
                 let resp = NodePackageResponse::State(state.clone());
                 assert_eq!(resp, roundtrip(&resp));
@@ -4632,6 +5131,7 @@ pub mod node {
                 bind_addrs: None,
                 config_template: None,
                 privilege_profile: None,
+                managed_config: None,
             };
             let rendered = format!("{req:?}");
             assert_redacted(&rendered);
@@ -4749,7 +5249,10 @@ pub mod node {
                     disposition: UnhealthyDisposition::NotReversed,
                     cause: String::new(),
                 },
-            ] {
+            ]
+            .into_iter()
+            .chain(managed_config_errors())
+            {
                 assert_eq!(err.active_trust_epoch(), None);
                 assert_eq!(err, roundtrip(&err));
                 // Each travels in the same success-shaped frame as any
@@ -4758,6 +5261,47 @@ pub mod node {
                 assert_eq!(resp, roundtrip(&resp));
                 assert_eq!(resp.active_trust_epoch(), None);
             }
+        }
+
+        /// Every `NodePackageError` variant added with managed config, in
+        /// declaration order, with each variant's field values varied
+        /// where they can be.
+        fn managed_config_errors() -> Vec<NodePackageError> {
+            vec![
+                NodePackageError::ManagedConfigInvalid {
+                    reason: "no applied config".into(),
+                },
+                NodePackageError::ManagedConfigInvalid {
+                    reason: String::new(),
+                },
+                NodePackageError::ManagedConfigUnhealthy {
+                    restored: true,
+                    last_exit_status: Some(78),
+                },
+                NodePackageError::ManagedConfigUnhealthy {
+                    restored: false,
+                    last_exit_status: None,
+                },
+                NodePackageError::ManagedConfigUnhealthy {
+                    restored: false,
+                    last_exit_status: Some(-9),
+                },
+                NodePackageError::PlatformMismatch {
+                    host_os: "macos".into(),
+                    host_arch: "aarch64".into(),
+                },
+                NodePackageError::UnsupportedOnPlatform {
+                    request: "privilege_profile".into(),
+                },
+                NodePackageError::PortInUse { port: 8443 },
+                NodePackageError::PortInUse { port: u16::MAX },
+                NodePackageError::ServiceAccountConflict {
+                    account: "siro".into(),
+                },
+                NodePackageError::NamespaceRootUnexpected {
+                    path: "/opt/clumit/var".into(),
+                },
+            ]
         }
 
         /// Every apply error that predates the reserved `"trust"` target, one
@@ -5188,6 +5732,56 @@ pub mod node {
             );
         }
 
+        /// The managed-config and platform refusals are appended after
+        /// `AppliedButUnhealthy`, the previous last variant, in this
+        /// order.
+        #[test]
+        fn node_package_error_managed_config_variants_are_appended() {
+            for (err, index) in [
+                (
+                    NodePackageError::ManagedConfigInvalid {
+                        reason: "no applied config".into(),
+                    },
+                    12,
+                ),
+                (
+                    NodePackageError::ManagedConfigUnhealthy {
+                        restored: true,
+                        last_exit_status: Some(1),
+                    },
+                    13,
+                ),
+                (
+                    NodePackageError::PlatformMismatch {
+                        host_os: "macos".into(),
+                        host_arch: "aarch64".into(),
+                    },
+                    14,
+                ),
+                (
+                    NodePackageError::UnsupportedOnPlatform {
+                        request: "apply_config".into(),
+                    },
+                    15,
+                ),
+                (NodePackageError::PortInUse { port: 8443 }, 16),
+                (
+                    NodePackageError::ServiceAccountConflict {
+                        account: "siro".into(),
+                    },
+                    17,
+                ),
+                (
+                    NodePackageError::NamespaceRootUnexpected {
+                        path: "/opt/clumit/var".into(),
+                    },
+                    18,
+                ),
+            ] {
+                assert_eq!(variant_index(&encode(&err)), index, "{err:?}");
+            }
+        }
+
         /// Declaration order is the wire order: a later insertion,
         /// rather than an append, breaks this test.
         #[test]
@@ -5228,9 +5822,10 @@ pub mod node {
             // The fallback survives inside an enclosing payload too.
             // `lifecycle` is the single byte preceding the empty
             // `bound_addrs`, whose length prefix is a fixed 8 bytes,
-            // followed by the 1-byte `None` tag of `privilege_profile`.
+            // followed by the 1-byte `None` tags of `privilege_profile`,
+            // `managed_config_digest` and `managed_config_listen_port`.
             let mut bytes = encode(&package_state(Lifecycle::Running, Vec::new()));
-            let position = bytes.len() - 10;
+            let position = bytes.len() - 12;
             assert_eq!(
                 bytes.get(position),
                 Some(&2),

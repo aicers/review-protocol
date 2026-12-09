@@ -298,6 +298,7 @@ pub const NODE_PACKAGE_LIST: ServiceId = ServiceId::new("node.package", "list");
 pub const NODE_PACKAGE_STATUS: ServiceId = ServiceId::new("node.package", "status");
 pub const NODE_PACKAGE_LIST_HOST_PORTS: ServiceId =
     ServiceId::new("node.package", "list_host_ports");
+pub const NODE_PACKAGE_APPLY_CONFIG: ServiceId = ServiceId::new("node.package", "apply_config");
 
 // ── node.enroll ────────────────────────────────────────────────
 
@@ -630,6 +631,7 @@ impl NodePackageRequest {
             Self::ListInstalled => NODE_PACKAGE_LIST,
             Self::Status { .. } => NODE_PACKAGE_STATUS,
             Self::ListHostPorts => NODE_PACKAGE_LIST_HOST_PORTS,
+            Self::ApplyConfig { .. } => NODE_PACKAGE_APPLY_CONFIG,
         }
     }
 }
@@ -875,6 +877,7 @@ pub fn all() -> &'static [ServiceId] {
         NODE_PACKAGE_LIST,
         NODE_PACKAGE_STATUS,
         NODE_PACKAGE_LIST_HOST_PORTS,
+        NODE_PACKAGE_APPLY_CONFIG,
         // node.enroll
         NODE_ENROLL_REGISTER,
         NODE_ENROLL_DEREGISTER,
@@ -1015,6 +1018,10 @@ mod tests {
         assert_eq!(
             NODE_PACKAGE_LIST_HOST_PORTS.to_string(),
             "node.package.list_host_ports"
+        );
+        assert_eq!(
+            NODE_PACKAGE_APPLY_CONFIG.to_string(),
+            "node.package.apply_config"
         );
     }
 
@@ -1768,7 +1775,7 @@ mod tests {
 
     #[test]
     fn node_package_request_service_ids() {
-        use crate::types::node::{FailurePolicy, NodePackageRequest};
+        use crate::types::node::{FailurePolicy, ManagedConfig, NodePackageRequest};
 
         assert_eq!(
             NodePackageRequest::Install {
@@ -1783,6 +1790,7 @@ mod tests {
                 bind_addrs: None,
                 config_template: None,
                 privilege_profile: None,
+                managed_config: None,
             }
             .service_id(),
             NODE_PACKAGE_INSTALL
@@ -1812,6 +1820,19 @@ mod tests {
             NodePackageRequest::ListHostPorts.service_id(),
             NODE_PACKAGE_LIST_HOST_PORTS
         );
+        assert_eq!(
+            NodePackageRequest::ApplyConfig {
+                target: "siro".into(),
+                instance: None,
+                config: ManagedConfig {
+                    toml: Some("listen = 8443\n".into()),
+                    secrets: Vec::new(),
+                },
+                idempotency_key: "k".into(),
+            }
+            .service_id(),
+            NODE_PACKAGE_APPLY_CONFIG
+        );
 
         for id in [
             NODE_PACKAGE_INSTALL,
@@ -1819,6 +1840,7 @@ mod tests {
             NODE_PACKAGE_LIST,
             NODE_PACKAGE_STATUS,
             NODE_PACKAGE_LIST_HOST_PORTS,
+            NODE_PACKAGE_APPLY_CONFIG,
         ] {
             assert!(!id.is_family());
             assert!(all().contains(&id));

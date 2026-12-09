@@ -373,8 +373,17 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.59.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.59.0` adds the engine endpoint pull, request 59
+//! The protocol is `0.60.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.60.0` adds managed config to `node.package`: `Install` gains a
+//! trailing `managed_config`, `PackageState` gains a trailing
+//! `managed_config_digest` and `managed_config_listen_port`, so their bytes
+//! differ from `0.59.0`; the unary `ApplyConfig` request and seven
+//! `NodePackageError` variants are appended; and the `node.package.managed-config`
+//! and `platform:` capability tags are added. A manager and an agent exchanging
+//! `node.package` requests are built against the same release, and a manager
+//! sends `managed_config` and `ApplyConfig` only to an agent advertising
+//! `node.package.managed-config`. Every other payload keeps its bytes.
+//! `0.59.0` adds the engine endpoint pull, request 59
 //! (`AgentHandle::get_engine_endpoints`), the quiet endpoint pull, request 60
 //! (`AgentHandle::get_quiet_endpoints`), and the quiet endpoint push, agent
 //! request 29 (`ServerHandle::send_quiet_endpoints`, served by

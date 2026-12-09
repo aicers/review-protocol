@@ -585,6 +585,7 @@ fn install_request(size: u64) -> NodePackageRequest {
         bind_addrs: None,
         config_template: None,
         privilege_profile: Some("restricted".into()),
+        managed_config: None,
     }
 }
 
