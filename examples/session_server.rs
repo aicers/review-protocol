@@ -706,9 +706,10 @@ mod agent {
         pub(super) async fn join(mut self) -> Result<(), BoxError> {
             let control = self.handle.control();
             control.drain();
-            let joined = match tokio::time::timeout(DRAIN_GRACE, &mut self.commands).await {
-                Ok(result) => result.map(Some),
-                Err(_) => {
+            let joined =
+                if let Ok(result) = tokio::time::timeout(DRAIN_GRACE, &mut self.commands).await {
+                    result.map(Some)
+                } else {
                     println!(
                         "[agent {}] command task outlived the drain grace; aborting it",
                         self.name
@@ -718,8 +719,7 @@ mod agent {
                         Err(error) if error.is_cancelled() => Ok(None),
                         result => result.map(Some),
                     }
-                }
-            };
+                };
             control.close(b"agent shutdown");
             let closed = describe(control.closed().await);
             if let Some(answered) = joined? {

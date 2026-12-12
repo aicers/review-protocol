@@ -45,7 +45,7 @@ bincode = { version = "2", features = ["serde"], optional = true }
 ipnet = { version = "2", features = ["serde"] }
 jiff = { version = "1", features = ["serde"] }
 num_enum = { version = "0.7" }
-oinq = { git = "https://github.com/petabi/oinq.git", tag = "0.14.2", optional = true }
+oinq = { git = "https://github.com/petabi/oinq.git", tag = "0.15.0", optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"], optional = true }
 rustls-pemfile = { version = "2", optional = true }
