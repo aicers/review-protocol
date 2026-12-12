@@ -106,7 +106,7 @@ mod server {
     };
 
     use review_protocol::{
-        AgentInfo, MIN_PROTOCOL_VERSION_REQ, PROTOCOL_VERSION,
+        AgentInfo, MIN_PROTOCOL_VERSION_REQ,
         auth::{AuthorizationContext, AuthorizationError, AuthorizerV2, PeerContext},
         server::{DetectionEventStreamHandler, Handler},
         service_id::{self, ServiceId},
@@ -260,7 +260,7 @@ mod server {
                 // Frame budgets of the legacy wire; an application can lower
                 // each message family's `FrameLimit` instead.
                 session: SessionOptions::legacy_compatible(),
-                protocol: ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ, PROTOCOL_VERSION)?,
+                protocol: ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ)?,
                 handshake_timeout: HANDSHAKE_TIMEOUT,
             };
             let listener = Arc::new(ServerListener::bind(address, tls, options)?);
@@ -606,7 +606,6 @@ mod agent {
     use std::{collections::BTreeSet, net::SocketAddr};
 
     use review_protocol::{
-        AgentInfo, PROTOCOL_VERSION,
         session::{
             AgentConnector, AgentHandle, AgentIncoming, AgentRequest, AgentTransportOptions,
             CloseReason, SessionError, SessionOptions,
@@ -642,10 +641,9 @@ mod agent {
                 AgentTransportOptions::default(),
                 SessionOptions::legacy_compatible(),
             )?;
-            let claims = AgentInfo {
+            let claims = review_protocol::AgentMetadata {
                 agent_name: name.into(),
                 agent_version: env!("CARGO_PKG_VERSION").into(),
-                protocol_version: PROTOCOL_VERSION.into(),
                 addr: connector.local_addr()?,
                 status: Status::Ready,
                 capabilities: BTreeSet::new(),
@@ -706,9 +704,10 @@ mod agent {
         pub(super) async fn join(mut self) -> Result<(), BoxError> {
             let control = self.handle.control();
             control.drain();
-            let joined = match tokio::time::timeout(DRAIN_GRACE, &mut self.commands).await {
-                Ok(result) => result.map(Some),
-                Err(_) => {
+            let joined =
+                if let Ok(result) = tokio::time::timeout(DRAIN_GRACE, &mut self.commands).await {
+                    result.map(Some)
+                } else {
                     println!(
                         "[agent {}] command task outlived the drain grace; aborting it",
                         self.name
@@ -718,8 +717,7 @@ mod agent {
                         Err(error) if error.is_cancelled() => Ok(None),
                         result => result.map(Some),
                     }
-                }
-            };
+                };
             control.close(b"agent shutdown");
             let closed = describe(control.closed().await);
             if let Some(answered) = joined? {

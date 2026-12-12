@@ -17,7 +17,7 @@ use review_protocol::{
 
 fn options() -> Result<ServerListenerOptions, SessionError> {
     Ok(ServerListenerOptions {
-        protocol: ProtocolWindow::new(">=0.48.0", "0.49.0")?,
+        protocol: ProtocolWindow::new(">=0.48.0")?,
         transport: ServerTransportOptions {
             max_concurrent_bidi_streams: 8,
             ..ServerTransportOptions::default()

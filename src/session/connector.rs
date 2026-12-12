@@ -183,8 +183,20 @@ impl AgentConnector {
         &self,
         remote: SocketAddr,
         server_name: &str,
-        agent: &crate::AgentInfo,
+        agent: &crate::AgentMetadata,
     ) -> Result<(AgentHandle, AgentIncoming), SessionError> {
+        self.connect_with_version(remote, server_name, agent, crate::PROTOCOL_VERSION)
+            .await
+    }
+
+    pub(crate) async fn connect_with_version(
+        &self,
+        remote: SocketAddr,
+        server_name: &str,
+        agent: &crate::AgentMetadata,
+        version: &str,
+    ) -> Result<(AgentHandle, AgentIncoming), SessionError> {
+        let agent = agent.with_version(version);
         let timeout = self.session.operation_timeout;
         let mut certainty = OutcomeCertainty::NotSent;
         let operation = async {
@@ -193,7 +205,7 @@ impl AgentConnector {
                 .connect(remote, server_name)
                 .await
                 .map_err(|error| SessionError::transport(error, certainty))?;
-            AgentHandle::from_transport(connection, self.session.clone(), agent, &mut certainty)
+            AgentHandle::from_transport(connection, self.session.clone(), &agent, &mut certainty)
                 .await
         };
         if let Some(timeout) = timeout {

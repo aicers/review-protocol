@@ -9,7 +9,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use oinq::{Connection, Endpoint, TransportOptions};
 use review_protocol::{
-    MIN_PROTOCOL_VERSION_REQ, PROTOCOL_VERSION,
+    MIN_PROTOCOL_VERSION_REQ,
     session::{
         AgentConnector, AgentHandle, AgentIncoming, AgentRequest, AgentTransportOptions,
         ProtocolWindow, ServerHandle, ServerIncoming, ServerListener, ServerListenerOptions,
@@ -100,7 +100,7 @@ async fn admitted(
     Connection,
 ) {
     let mut claims = super::claims();
-    claims.protocol_version = PROTOCOL_VERSION.into();
+    claims.protocol_version = "0.61.0".into();
     let address = listener.local_addr().unwrap();
     let (unadmitted, node) = timeout(TEST_TIMEOUT, async {
         tokio::join!(
@@ -115,7 +115,7 @@ async fn admitted(
     .await
     .unwrap();
     let unadmitted = unadmitted.unwrap();
-    assert_eq!(unadmitted.agent_claims().protocol_version, PROTOCOL_VERSION);
+    assert_eq!(unadmitted.agent_claims().protocol_version, "0.61.0");
     assert_eq!(unadmitted.peer_certificates().unwrap().chain().len(), 1);
     let control = unadmitted.control();
     let (handle, incoming) = unadmitted.admit(context(), Arc::new(policy));
@@ -139,7 +139,7 @@ fn listen(certificate: &Certificate, client: &Certificate) -> ServerListener {
     let options = ServerListenerOptions {
         transport: ServerTransportOptions::default(),
         session: SessionOptions::legacy_compatible(),
-        protocol: ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ, PROTOCOL_VERSION).unwrap(),
+        protocol: ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ).unwrap(),
         handshake_timeout: TEST_TIMEOUT,
     };
     ServerListener::bind(LOOPBACK, server_tls(certificate, client), options).unwrap()
@@ -163,7 +163,7 @@ async fn reload_and_admit(
     )
     .unwrap();
     let mut claims = super::claims();
-    claims.protocol_version = PROTOCOL_VERSION.into();
+    claims.protocol_version = "0.61.0".into();
     let (unadmitted, agent) = tokio::join!(
         async {
             listener
@@ -175,7 +175,15 @@ async fn reload_and_admit(
                 .await
                 .unwrap()
         },
-        connector.connect(listener.local_addr().unwrap(), "localhost", &claims),
+        async {
+            connector
+                .connect(
+                    listener.local_addr().unwrap(),
+                    "localhost",
+                    &(&claims).into(),
+                )
+                .await
+        },
     );
     let control = unadmitted.control();
     let (handle, _incoming) = unadmitted.admit(context(), Arc::new(Policy::default()));

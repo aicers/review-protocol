@@ -21,7 +21,7 @@ use crate::{
 /// The version advertised in a successful handshake and the accepted peer range.
 ///
 /// A peer's version must satisfy the requirement and be at or below the
-/// advertised version. The caller selects both values.
+/// advertised version. The caller selects the requirement.
 #[derive(Clone, Debug)]
 pub struct ProtocolWindow {
     requirement: VersionReq,
@@ -32,9 +32,9 @@ pub struct ProtocolWindow {
 impl ProtocolWindow {
     /// Validates the requirement and advertised version before accepting peers.
     ///
-    /// For example, `ProtocolWindow::new(">=0.48.0", "0.49.0")` accepts agents
-    /// that satisfy `>=0.48.0` and are at most `0.49.0`, and sends `0.49.0` in
-    /// the handshake success reply.
+    /// For example, `ProtocolWindow::new(">=0.48.0")` accepts agents
+    /// that satisfy `>=0.48.0` and are at most the linked library version, which is
+    /// sent in the handshake success reply.
     ///
     /// # Errors
     /// Returns [`SessionError::Malformed`] for invalid semver input.
@@ -46,12 +46,16 @@ impl ProtocolWindow {
     /// # fn example() -> Result<(), review_protocol::session::SessionError> {
     /// use review_protocol::session::ProtocolWindow;
     ///
-    /// let window = ProtocolWindow::new(">=0.48.0", "0.49.0")?;
-    /// assert_eq!(window.advertised_version(), "0.49.0");
+    /// let window = ProtocolWindow::new(">=0.48.0")?;
+    /// assert!(window.accepted_range().starts_with(">=0.48.0"));
     /// # Ok(())
     /// # }
     /// ```
-    pub fn new(requirement: &str, advertised: &str) -> Result<Self, SessionError> {
+    pub fn new(requirement: &str) -> Result<Self, SessionError> {
+        Self::with_ceiling(requirement, crate::PROTOCOL_VERSION)
+    }
+
+    pub(crate) fn with_ceiling(requirement: &str, advertised: &str) -> Result<Self, SessionError> {
         Ok(Self {
             requirement: VersionReq::parse(requirement).map_err(SessionError::malformed)?,
             ceiling: Version::parse(advertised).map_err(SessionError::malformed)?,
@@ -160,7 +164,7 @@ pub struct ServerListenerOptions {
 /// let options = ServerListenerOptions {
 ///     transport: ServerTransportOptions::default(),
 ///     session: SessionOptions::legacy_compatible(),
-///     protocol: ProtocolWindow::new(">=0.48.0", "0.49.0")?,
+///     protocol: ProtocolWindow::new(">=0.48.0")?,
 ///     handshake_timeout: Duration::from_secs(5),
 /// };
 /// let listener = ServerListener::bind("[::1]:0".parse::<SocketAddr>().unwrap(), tls, options)?;

@@ -111,7 +111,7 @@ async fn pem_connect_and_keepalive() {
                 ..ServerTransportOptions::default()
             },
             session: SessionOptions::legacy_compatible(),
-            protocol: ProtocolWindow::new(">=0.48.0", "0.49.0").unwrap(),
+            protocol: ProtocolWindow::new(">=0.48.0").unwrap(),
             handshake_timeout: DEADLINE,
         },
     )
@@ -127,7 +127,7 @@ async fn pem_connect_and_keepalive() {
         SessionOptions::legacy_compatible(),
     )
     .unwrap();
-    let info = claims();
+    let info = (&claims()).into();
     let (agent, server) = timeout(DEADLINE, async {
         tokio::join!(
             connector.connect(listener.local_addr().unwrap(), "localhost", &info),

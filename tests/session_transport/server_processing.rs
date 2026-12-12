@@ -452,11 +452,8 @@ pub(super) fn check_dispatch_trace(trace: &Trace) {
 async fn runner_dispatches_every_built_in_on_one_stream() {
     // The agent speaks the current protocol, so the list pulls reach the
     // handler; an earlier agent's are answered without it.
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let handler = Arc::new(FixtureHandler::default());
     let trace = handler.0.clone();
     let policy = Policy {
@@ -1346,11 +1343,8 @@ async fn runner_serves_every_dai_request() {
     ]
     .concat();
 
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let policy = Policy::default();
     let trace = policy.trace.clone();
     let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
@@ -1449,11 +1443,8 @@ async fn runner_serves_exclusion_count_reports() {
         .collect::<Vec<_>>()
         .concat();
 
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let policy = Policy::default();
     let trace = policy.trace.clone();
     let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
@@ -1513,11 +1504,8 @@ async fn runner_answers_exclusion_count_report_unsupported_by_default() {
     let report = engine_exclusion_reports().remove(0);
     let requests = [request_frame(52, &report).as_slice(), GET_CONFIG].concat();
 
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let policy = Policy::default();
     let trace = policy.trace.clone();
     let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
@@ -1624,11 +1612,8 @@ async fn runner_serves_signature_requests() {
         .collect::<Vec<_>>()
         .concat();
 
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let policy = Policy::default();
     let trace = policy.trace.clone();
     let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
@@ -1716,11 +1701,8 @@ async fn runner_answers_signature_requests_unsupported_by_default() {
     ]
     .concat();
 
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let policy = Policy::default();
     let trace = policy.trace.clone();
     let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
@@ -1879,11 +1861,8 @@ async fn runner_serves_endpoint_operations() {
             .collect::<Vec<_>>();
         requests.push(request_frame(54, &(7_u32, &training)));
         requests.push(request_frame(55, &(-3_i32, "host", &round)));
-        let (incoming, _, _, node) = raw_sessions_at(
-            SessionOptions::legacy_compatible(),
-            review_protocol::PROTOCOL_VERSION,
-        )
-        .await;
+        let (incoming, _, _, node) =
+            raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
         let policy = Policy::default();
         let trace = policy.trace.clone();
         let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
@@ -1981,11 +1960,8 @@ async fn runner_serves_indicator_list_pulls() {
         .map(|revision| request_frame(58, revision))
         .collect::<Vec<_>>()
         .concat();
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let policy = Policy::default();
     let trace = policy.trace.clone();
     let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
@@ -2101,11 +2077,8 @@ async fn runner_serves_engine_endpoint_pulls() {
         request_frame(59, &()),
     ]
     .concat();
-    let (incoming, _, _, node) = raw_sessions_at(
-        SessionOptions::legacy_compatible(),
-        review_protocol::PROTOCOL_VERSION,
-    )
-    .await;
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
     let policy = Policy::default();
     let trace = policy.trace.clone();
     let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
