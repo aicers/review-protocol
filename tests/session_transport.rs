@@ -3792,6 +3792,49 @@ async fn engine_endpoint_pulls_round_trip() {
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
+async fn fixture_callback_overrides_advertised_version() {
+    let env = review_protocol::test::TEST_ENV.lock().await;
+    let (server, _, _, _, received) = env
+        .setup_advertising("0.49.0", |claims| claims.protocol_version = "0.49.1".into())
+        .await;
+    assert_eq!(received.protocol_version, "0.49.1");
+    env.teardown(&server);
+}
+
+#[tokio::test]
+async fn current_agent_interoperates_with_previous_server_api() {
+    use review_protocol_previous::session as previous;
+
+    let (server_tls, client_tls) = tls();
+    let listener = previous::ServerListener::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        server_tls,
+        previous::ServerListenerOptions {
+            transport: previous::ServerTransportOptions::default(),
+            session: previous::SessionOptions::legacy_compatible(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.61.0").unwrap(),
+            handshake_timeout: Duration::from_secs(10),
+        },
+    )
+    .unwrap();
+    let connector = AgentConnector::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        client_tls,
+        AgentTransportOptions::default(),
+        SessionOptions::legacy_compatible(),
+    )
+    .unwrap();
+    let metadata = (&claims()).into();
+    let (server, client) = tokio::join!(
+        async { listener.accept().await.unwrap().unwrap().handshake().await },
+        connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
+    );
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.61.0");
+    assert!(client.is_ok());
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
 async fn explicit_test_versions_cover_window_boundaries() {
     for (version, accepted) in [
         ("0.48.0", false),

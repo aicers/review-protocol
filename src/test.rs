@@ -209,7 +209,7 @@ impl TestEnvironment {
                 listener.local_addr().unwrap(),
                 "localhost",
                 &metadata,
-                protocol_version
+                &claims.protocol_version
             )
         );
         let received = server.agent_claims().clone();
