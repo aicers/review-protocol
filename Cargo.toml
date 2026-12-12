@@ -45,7 +45,7 @@ bincode = { version = "2", features = ["serde"], optional = true }
 ipnet = { version = "2", features = ["serde"] }
 jiff = { version = "1", features = ["serde"] }
 num_enum = { version = "0.7" }
-oinq = { git = "https://github.com/petabi/oinq.git", tag = "0.14.2", optional = true }
+oinq = { git = "https://github.com/petabi/oinq.git", tag = "0.15.0", optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"], optional = true }
 rustls-pemfile = { version = "2", optional = true }
@@ -65,7 +65,7 @@ review-protocol-previous = { package = "review-protocol", git = "https://github.
 # in `types::raw_event`. Copies keep the layouts documented there; `Dns` and
 # `HostStateValue` follow 0.36.0.
 # giganto-client is `publish = false`, so it is a git dependency.
-giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.36.0" }
+giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.37.0" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Deliberately compiles a second rustls provider (ring) into test builds, so
 # `pem_ignores_installed_ring_provider` verifies the PEM helper selects

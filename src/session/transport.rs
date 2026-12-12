@@ -275,6 +275,12 @@ impl SessionError {
             },
             WireError::InvalidLimit => FrameError::InvalidLimit,
             WireError::Io(error) => return Self::transport(error, certainty),
+            error @ WireError::BudgetExhausted { .. } => {
+                return Self::Malformed {
+                    certainty: Some(certainty),
+                    source: Box::new(error),
+                };
+            }
             WireError::Decode(error) => FrameError::Decode(error),
             WireError::Encode(error) => FrameError::Encode(error),
             WireError::Truncated {
