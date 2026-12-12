@@ -134,6 +134,11 @@ pub(crate) enum RequestCode {
     // ── Semi-supervised Engine request codes ───────────────────
     /// Push the compiled signature rule sets to a Semi-supervised Engine
     SignatureRules = 27,
+    /// Pushes the complete current indicator list set.
+    IndicatorLists = 28,
+    /// Pushes the complete current quiet endpoint list.
+    /// See [`crate::types::QuietEndpoints`].
+    QuietEndpoints = 29,
 
     /// Unknown request
     #[num_enum(default)]

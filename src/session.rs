@@ -373,8 +373,33 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.57.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.57.0` changes the `Dns` raw event body to structured resource
+//! The protocol is `0.61.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.61.0` turns each entry of the `GetEngineEndpoints` answer
+//! from an endpoint id into an `EngineEndpoint` carrying the id and the
+//! SHA-256 digests of the endpoint's policy Sysmon configurations, so the
+//! answer's bytes differ from `0.60.0`, with no old-engine fallback.
+//! `0.60.0` adds managed config to `node.package`: `Install` gains a
+//! trailing `managed_config`, `PackageState` gains a trailing
+//! `managed_config_digest` and `managed_config_listen_port`, so their bytes
+//! differ from `0.59.0`; the unary `ApplyConfig` request and seven
+//! `NodePackageError` variants are appended; and the `node.package.managed-config`
+//! and `platform:` capability tags are added. A manager and an agent exchanging
+//! `node.package` requests are built against the same release, and a manager
+//! sends `managed_config` and `ApplyConfig` only to an agent advertising
+//! `node.package.managed-config`. Every other payload keeps its bytes.
+//! `0.59.0` adds the engine endpoint pull, request 59
+//! (`AgentHandle::get_engine_endpoints`), the quiet endpoint pull, request 60
+//! (`AgentHandle::get_quiet_endpoints`), and the quiet endpoint push, agent
+//! request 29 (`ServerHandle::send_quiet_endpoints`, served by
+//! `Handler::quiet_endpoints`); host detection models 29–34 with their
+//! details; raw event kind 83, `HostState`, which has no raw event body; and
+//! replaces `TruncatedCount`'s originator address with a `TruncationOrigin`
+//! of an address, an endpoint id or a sensor name. Its `TruncatedCount` bytes
+//! differ from `0.58.0`, with no old-engine fallback.
+//! `0.58.0` adds indicator list push/pull requests 28/58, models
+//! 24–26 and a shared rule/indicator status report on request 57. This is a
+//! breaking wire change with no old-engine fallback; callers set their floor.
+//! `0.57.0` changes the `Dns` raw event body to structured resource
 //! records, header flags and EDNS metadata. Its bytes differ from `0.56.0`,
 //! and earlier peers cannot decode the new layout.
 //! `0.56.0` adds the `node.hosts` family, agent request 111 and its

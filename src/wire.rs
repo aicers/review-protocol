@@ -78,6 +78,8 @@ mod tests {
             (crate::client::RequestCode::CancelRun, 25_u32),
             (crate::client::RequestCode::RunDetectorOnce, 26_u32),
             (crate::client::RequestCode::SignatureRules, 27_u32),
+            (crate::client::RequestCode::IndicatorLists, 28_u32),
+            (crate::client::RequestCode::QuietEndpoints, 29_u32),
             (crate::client::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);
@@ -145,6 +147,9 @@ mod tests {
             (crate::server::RequestCode::ReportRoundFilter, 55_u32),
             (crate::server::RequestCode::GetSignatureRules, 56_u32),
             (crate::server::RequestCode::ReportSignatureStatus, 57_u32),
+            (crate::server::RequestCode::GetIndicatorLists, 58_u32),
+            (crate::server::RequestCode::GetEngineEndpoints, 59_u32),
+            (crate::server::RequestCode::GetQuietEndpoints, 60_u32),
             (crate::server::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);

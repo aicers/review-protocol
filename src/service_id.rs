@@ -298,6 +298,7 @@ pub const NODE_PACKAGE_LIST: ServiceId = ServiceId::new("node.package", "list");
 pub const NODE_PACKAGE_STATUS: ServiceId = ServiceId::new("node.package", "status");
 pub const NODE_PACKAGE_LIST_HOST_PORTS: ServiceId =
     ServiceId::new("node.package", "list_host_ports");
+pub const NODE_PACKAGE_APPLY_CONFIG: ServiceId = ServiceId::new("node.package", "apply_config");
 
 // ── node.enroll ────────────────────────────────────────────────
 
@@ -332,6 +333,10 @@ pub const COMMON_TRUSTED_USER_AGENT_LIST: ServiceId =
 pub const COMMON_SEMI_SUPERVISED_MODELS: ServiceId =
     ServiceId::new("common", "semi_supervised_models");
 pub const COMMON_RENEW_CERTIFICATE: ServiceId = ServiceId::new("common", "renew_certificate");
+/// The complete indicator list push, request 28.
+pub const COMMON_INDICATOR_LISTS: ServiceId = ServiceId::new("common", "indicator_lists");
+/// The complete quiet endpoint list push, request 29.
+pub const COMMON_QUIET_ENDPOINTS: ServiceId = ServiceId::new("common", "quiet_endpoints");
 pub const COMMON_SIGNATURE_RULES: ServiceId = ServiceId::new("common", "signature_rules");
 
 // ── engine ─────────────────────────────────────────────────────
@@ -437,12 +442,24 @@ pub const SERVER_EXCLUSION_LIST_REPORT_COUNTS: ServiceId =
 
 // ── server.signature_rules ────────────────────────────────────
 //
-// The signature rule sets a Semi-supervised Engine pulls, and the status of
-// its signature matching it reports.
+// The signature rule sets and indicator lists a Semi-supervised Engine pulls,
+// and the shared matching status it reports.
 
+/// The complete indicator list pull, request 58.
+pub const SERVER_INDICATOR_LISTS_GET: ServiceId = ServiceId::new("server.indicator_lists", "get");
 pub const SERVER_SIGNATURE_RULES_GET: ServiceId = ServiceId::new("server.signature_rules", "get");
 pub const SERVER_SIGNATURE_RULES_REPORT_STATUS: ServiceId =
     ServiceId::new("server.signature_rules", "report_status");
+
+// ── server.engine_endpoints and server.quiet_endpoints ────────
+//
+// The endpoints a Semi-supervised Engine node serves, and those that have
+// gone quiet, which it pulls.
+
+/// The engine endpoint list pull, request 59.
+pub const SERVER_ENGINE_ENDPOINTS_GET: ServiceId = ServiceId::new("server.engine_endpoints", "get");
+/// The complete quiet endpoint list pull, request 60.
+pub const SERVER_QUIET_ENDPOINTS_GET: ServiceId = ServiceId::new("server.quiet_endpoints", "get");
 
 /// The `server.endpoint_sources.get` operation.
 pub const SERVER_ENDPOINT_SOURCES_GET: ServiceId = ServiceId::new("server.endpoint_sources", "get");
@@ -614,6 +631,7 @@ impl NodePackageRequest {
             Self::ListInstalled => NODE_PACKAGE_LIST,
             Self::Status { .. } => NODE_PACKAGE_STATUS,
             Self::ListHostPorts => NODE_PACKAGE_LIST_HOST_PORTS,
+            Self::ApplyConfig { .. } => NODE_PACKAGE_APPLY_CONFIG,
         }
     }
 }
@@ -682,6 +700,8 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::SemiSupervisedModels => Some(COMMON_SEMI_SUPERVISED_MODELS),
         ClientRequestCode::Shutdown => Some(NODE_POWER_SHUTDOWN),
         ClientRequestCode::SignatureRules => Some(COMMON_SIGNATURE_RULES),
+        ClientRequestCode::IndicatorLists => Some(COMMON_INDICATOR_LISTS),
+        ClientRequestCode::QuietEndpoints => Some(COMMON_QUIET_ENDPOINTS),
 
         // Node feature-family codes.  These map to the family
         // level; the specific method is determined by deserializing
@@ -764,6 +784,9 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::ReportDaiRangeLate => Some(SERVER_DAI_REPORT_RANGE_LATE),
         ServerRequestCode::ReportExclusionCounts => Some(SERVER_EXCLUSION_LIST_REPORT_COUNTS),
         ServerRequestCode::GetSignatureRules => Some(SERVER_SIGNATURE_RULES_GET),
+        ServerRequestCode::GetIndicatorLists => Some(SERVER_INDICATOR_LISTS_GET),
+        ServerRequestCode::GetEngineEndpoints => Some(SERVER_ENGINE_ENDPOINTS_GET),
+        ServerRequestCode::GetQuietEndpoints => Some(SERVER_QUIET_ENDPOINTS_GET),
         ServerRequestCode::ReportSignatureStatus => Some(SERVER_SIGNATURE_RULES_REPORT_STATUS),
         ServerRequestCode::GetEndpointSources => Some(SERVER_ENDPOINT_SOURCES_GET),
         ServerRequestCode::ReportTrainingFilter => Some(SERVER_RECORD_FILTER_REPORT_TRAINING),
@@ -854,6 +877,7 @@ pub fn all() -> &'static [ServiceId] {
         NODE_PACKAGE_LIST,
         NODE_PACKAGE_STATUS,
         NODE_PACKAGE_LIST_HOST_PORTS,
+        NODE_PACKAGE_APPLY_CONFIG,
         // node.enroll
         NODE_ENROLL_REGISTER,
         NODE_ENROLL_DEREGISTER,
@@ -877,6 +901,8 @@ pub fn all() -> &'static [ServiceId] {
         COMMON_SEMI_SUPERVISED_MODELS,
         COMMON_RENEW_CERTIFICATE,
         COMMON_SIGNATURE_RULES,
+        COMMON_INDICATOR_LISTS,
+        COMMON_QUIET_ENDPOINTS,
         // engine
         ENGINE_TRAIN_MODEL,
         ENGINE_CLONE_MODEL,
@@ -898,6 +924,11 @@ pub fn all() -> &'static [ServiceId] {
         // server.signature_rules
         SERVER_SIGNATURE_RULES_GET,
         SERVER_SIGNATURE_RULES_REPORT_STATUS,
+        // server.indicator_lists
+        SERVER_INDICATOR_LISTS_GET,
+        // server.engine_endpoints and server.quiet_endpoints
+        SERVER_ENGINE_ENDPOINTS_GET,
+        SERVER_QUIET_ENDPOINTS_GET,
         // server.dai
         SERVER_DAI_GET_EXTRACTOR_CONFIG,
         SERVER_DAI_GET_CURSORS,
@@ -987,6 +1018,10 @@ mod tests {
         assert_eq!(
             NODE_PACKAGE_LIST_HOST_PORTS.to_string(),
             "node.package.list_host_ports"
+        );
+        assert_eq!(
+            NODE_PACKAGE_APPLY_CONFIG.to_string(),
+            "node.package.apply_config"
         );
     }
 
@@ -1145,6 +1180,8 @@ mod tests {
             ClientRequestCode::CancelRun,
             ClientRequestCode::RunDetectorOnce,
             ClientRequestCode::SignatureRules,
+            ClientRequestCode::IndicatorLists,
+            ClientRequestCode::QuietEndpoints,
         ];
         for &code in codes {
             assert!(
@@ -1204,6 +1241,9 @@ mod tests {
             ServerRequestCode::ReportTrainingFilter,
             ServerRequestCode::ReportRoundFilter,
             ServerRequestCode::GetSignatureRules,
+            ServerRequestCode::GetIndicatorLists,
+            ServerRequestCode::GetEngineEndpoints,
+            ServerRequestCode::GetQuietEndpoints,
             ServerRequestCode::ReportSignatureStatus,
         ];
         for &code in codes {
@@ -1457,6 +1497,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn indicator_requests_map_to_their_service_ids() {
+        assert_eq!(
+            ClientRequestCode::from(28),
+            ClientRequestCode::IndicatorLists
+        );
+        assert_eq!(
+            from_client_request_code(ClientRequestCode::IndicatorLists),
+            Some(COMMON_INDICATOR_LISTS)
+        );
+        assert_eq!(COMMON_INDICATOR_LISTS.to_string(), "common.indicator_lists");
+        assert_eq!(
+            ServerRequestCode::from(58),
+            ServerRequestCode::GetIndicatorLists
+        );
+        assert_eq!(
+            from_server_request_code(ServerRequestCode::GetIndicatorLists),
+            Some(SERVER_INDICATOR_LISTS_GET)
+        );
+        assert_eq!(
+            SERVER_INDICATOR_LISTS_GET.to_string(),
+            "server.indicator_lists.get"
+        );
+    }
+
     /// Requests 27, 56 and 57 map to their own service IDs, whose categories
     /// and names are pinned, and `all()` lists them.
     #[test]
@@ -1495,8 +1560,50 @@ mod tests {
         assert_eq!(SERVER_SIGNATURE_RULES_REPORT_STATUS.method, "report_status");
         for id in [
             COMMON_SIGNATURE_RULES,
+            COMMON_INDICATOR_LISTS,
             SERVER_SIGNATURE_RULES_GET,
+            SERVER_INDICATOR_LISTS_GET,
             SERVER_SIGNATURE_RULES_REPORT_STATUS,
+        ] {
+            assert!(all().contains(&id), "{id}");
+        }
+    }
+
+    /// Requests 29, 59 and 60 map to their own service IDs, and `all()`
+    /// lists them.
+    #[test]
+    fn engine_endpoint_requests_map_to_their_service_ids() {
+        assert_eq!(
+            ClientRequestCode::from(29),
+            ClientRequestCode::QuietEndpoints
+        );
+        assert_eq!(
+            from_client_request_code(ClientRequestCode::QuietEndpoints),
+            Some(COMMON_QUIET_ENDPOINTS)
+        );
+        assert_eq!(COMMON_QUIET_ENDPOINTS.to_string(), "common.quiet_endpoints");
+        for (number, code, id, text) in [
+            (
+                59_u32,
+                ServerRequestCode::GetEngineEndpoints,
+                SERVER_ENGINE_ENDPOINTS_GET,
+                "server.engine_endpoints.get",
+            ),
+            (
+                60,
+                ServerRequestCode::GetQuietEndpoints,
+                SERVER_QUIET_ENDPOINTS_GET,
+                "server.quiet_endpoints.get",
+            ),
+        ] {
+            assert_eq!(ServerRequestCode::from(number), code);
+            assert_eq!(from_server_request_code(code), Some(id));
+            assert_eq!(id.to_string(), text);
+        }
+        for id in [
+            COMMON_QUIET_ENDPOINTS,
+            SERVER_ENGINE_ENDPOINTS_GET,
+            SERVER_QUIET_ENDPOINTS_GET,
         ] {
             assert!(all().contains(&id), "{id}");
         }
@@ -1668,7 +1775,7 @@ mod tests {
 
     #[test]
     fn node_package_request_service_ids() {
-        use crate::types::node::{FailurePolicy, NodePackageRequest};
+        use crate::types::node::{FailurePolicy, ManagedConfig, NodePackageRequest};
 
         assert_eq!(
             NodePackageRequest::Install {
@@ -1683,6 +1790,7 @@ mod tests {
                 bind_addrs: None,
                 config_template: None,
                 privilege_profile: None,
+                managed_config: None,
             }
             .service_id(),
             NODE_PACKAGE_INSTALL
@@ -1712,6 +1820,19 @@ mod tests {
             NodePackageRequest::ListHostPorts.service_id(),
             NODE_PACKAGE_LIST_HOST_PORTS
         );
+        assert_eq!(
+            NodePackageRequest::ApplyConfig {
+                target: "siro".into(),
+                instance: None,
+                config: ManagedConfig {
+                    toml: Some("listen = 8443\n".into()),
+                    secrets: Vec::new(),
+                },
+                idempotency_key: "k".into(),
+            }
+            .service_id(),
+            NODE_PACKAGE_APPLY_CONFIG
+        );
 
         for id in [
             NODE_PACKAGE_INSTALL,
@@ -1719,6 +1840,7 @@ mod tests {
             NODE_PACKAGE_LIST,
             NODE_PACKAGE_STATUS,
             NODE_PACKAGE_LIST_HOST_PORTS,
+            NODE_PACKAGE_APPLY_CONFIG,
         ] {
             assert!(!id.is_family());
             assert!(all().contains(&id));

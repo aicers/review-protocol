@@ -585,6 +585,7 @@ fn install_request(size: u64) -> NodePackageRequest {
         bind_addrs: None,
         config_template: None,
         privilege_profile: Some("restricted".into()),
+        managed_config: None,
     }
 }
 
@@ -1473,6 +1474,52 @@ async fn signature_rule_pushes_round_trip() {
                 assert_eq!(&request, rules);
                 let answer = if request.sets.is_empty() {
                     Err("no rule sets".into())
+                } else {
+                    Ok(())
+                };
+                reply.respond(answer).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
+/// Complete list deliveries and their acknowledgements or rejection round-trip.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn indicator_list_pushes_round_trip() {
+    use review_protocol::test::indicator_lists;
+
+    let mut pushes = indicator_lists();
+    let mut rejected = pushes.last().unwrap().clone();
+    rejected.revision = 7;
+    pushes.push(rejected);
+    assert!(pushes.iter().any(|rules| rules.lists.len() == 2));
+    let (manager, _, _, mut incoming) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for rules in &pushes {
+                let result = manager.send_indicator_lists(rules).await;
+                if rules.revision == 7 {
+                    assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if message == "no lists")
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+        },
+        async {
+            for rules in &pushes {
+                let mut stream = incoming.accept().await.unwrap();
+                let AgentRequest::IndicatorLists { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(&request, rules);
+                let answer = if request.revision == 7 {
+                    Err("no lists".into())
                 } else {
                     Ok(())
                 };
@@ -2594,6 +2641,109 @@ async fn signature_rule_command_reaches_authorized_agent_runner() {
 }
 
 #[tokio::test]
+async fn indicator_list_command_reaches_authorized_agent_runner() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use oinq::frame::{FramedReader, FramedWriter};
+    use review_protocol::{
+        auth::{AuthorizationContext, PeerContext},
+        request::Handler,
+        service_id,
+        types::{DetectionModel, IndicatorListSet, IndicatorLists},
+    };
+
+    struct Policy;
+    impl review_protocol::auth::AuthorizerV2 for Policy {
+        fn authorize_with_context(
+            &self,
+            _context: &AuthorizationContext,
+            service: &review_protocol::service_id::ServiceId,
+        ) -> Result<(), review_protocol::auth::AuthorizationError> {
+            assert_eq!(*service, service_id::COMMON_INDICATOR_LISTS);
+            Ok(())
+        }
+    }
+
+    struct CountingHandler(AtomicUsize, Vec<IndicatorLists>);
+    #[async_trait::async_trait]
+    impl Handler for CountingHandler {
+        async fn indicator_lists(&mut self, rules: IndicatorLists) -> Result<(), String> {
+            let index = self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(Some(&rules), self.1.get(index));
+            if index == 2 {
+                Err("bundle rejected".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let rules = IndicatorLists {
+        revision: 7,
+        lists: vec![IndicatorListSet {
+            list_id: "feed".into(),
+            list_name: "Threat feed".into(),
+            model: DetectionModel::ThreatFeedMatch,
+            version_id: 9,
+            version_time: -1,
+            score: 0.75,
+            indicators_sha256: [128; 32],
+            indicators: vec![0, 128, 255],
+        }],
+    };
+    let pushes = vec![
+        rules.clone(),
+        IndicatorLists {
+            revision: 8,
+            lists: Vec::new(),
+        },
+        rules,
+    ];
+    let (_, mut incoming, manager, _) = raw_sessions(SessionOptions::legacy_compatible()).await;
+    let (send, recv) = manager.open_bi().await.unwrap();
+    let limit = FrameLimit::new(1024).unwrap();
+    let mut writer = FramedWriter::new(send, limit);
+    let mut reader = FramedReader::new(recv, limit);
+    let mut handler = CountingHandler(AtomicUsize::new(0), pushes.clone());
+    let context = AuthorizationContext::from_peer_context(&PeerContext::new("manager"));
+    let policy = Policy;
+    let ((), ()) = tokio::join!(
+        async {
+            for (index, lists) in pushes.iter().enumerate() {
+                writer.start((28_u32.to_le_bytes(), lists)).unwrap();
+                writer.flush().await.unwrap();
+                let answer = reader
+                    .read()
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .decode::<Result<(), String>>()
+                    .unwrap();
+                assert_eq!(
+                    answer,
+                    if index == 2 {
+                        Err("bundle rejected".into())
+                    } else {
+                        Ok(())
+                    }
+                );
+            }
+            writer.into_inner().finish().unwrap();
+        },
+        async {
+            incoming
+                .accept()
+                .await
+                .unwrap()
+                .run_authorized(&mut handler, &context, &policy)
+                .await
+                .unwrap();
+        }
+    );
+    assert_eq!(handler.0.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
 async fn hog_event_message_wire_shape_is_preserved() {
     #[derive(serde::Serialize)]
     enum HogKind {
@@ -3402,3 +3552,255 @@ mod classification;
 
 #[path = "session_transport/agent_helpers.rs"]
 mod agent_helpers;
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn indicator_list_pulls_round_trip() {
+    use review_protocol::test::indicator_lists;
+    let mut lists = indicator_lists();
+    let empty = lists.pop().unwrap();
+    let full = lists.pop().unwrap();
+    let pulls = [
+        (None, Ok(Some(full.clone()))),
+        (Some(full.revision), Ok(None)),
+        (Some(3), Ok(Some(full))),
+        (Some(4), Ok(Some(empty))),
+        (Some(5), Err("list unavailable".to_string())),
+    ];
+    let (_, mut incoming, engine, _) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for (revision, expected) in &pulls {
+                let result = engine.get_indicator_lists(*revision).await;
+                match expected {
+                    Ok(answer) => assert_eq!(&result.unwrap(), answer),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+        },
+        async {
+            for (revision, answer) in &pulls {
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::GetIndicatorLists { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(&request, revision);
+                reply.respond(answer.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
+/// Complete quiet endpoint lists, empty included, and their acknowledgement
+/// or rejection round-trip through the typed agent request stream.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn quiet_endpoint_pushes_round_trip() {
+    use review_protocol::test::quiet_endpoints;
+
+    let mut pushes = quiet_endpoints();
+    assert!(pushes.iter().any(|list| list.endpoints.is_empty()));
+    let rejected = pushes.first().unwrap().clone();
+    pushes.push(rejected);
+    let rejected_index = pushes.len() - 1;
+    let (manager, _, _, mut incoming) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for (index, list) in pushes.iter().enumerate() {
+                let result = manager.send_quiet_endpoints(list).await;
+                if index == rejected_index {
+                    assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if message == "list refused")
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+        },
+        async {
+            for (index, list) in pushes.iter().enumerate() {
+                let mut stream = incoming.accept().await.unwrap();
+                let AgentRequest::QuietEndpoints { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(&request, list);
+                let answer = if index == rejected_index {
+                    Err("list refused".into())
+                } else {
+                    Ok(())
+                };
+                reply.respond(answer).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
+/// Agent request 29 reaches an authorized runner's handler under
+/// `common.quiet_endpoints`, and a handler that does not implement it
+/// answers not supported.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn quiet_endpoint_command_reaches_authorized_agent_runner() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use oinq::frame::{FramedReader, FramedWriter};
+    use review_protocol::{
+        auth::{AuthorizationContext, PeerContext},
+        request::Handler,
+        service_id,
+        test::quiet_endpoints,
+        types::QuietEndpoints,
+    };
+
+    struct Policy;
+    impl review_protocol::auth::AuthorizerV2 for Policy {
+        fn authorize_with_context(
+            &self,
+            _context: &AuthorizationContext,
+            service: &review_protocol::service_id::ServiceId,
+        ) -> Result<(), review_protocol::auth::AuthorizationError> {
+            assert_eq!(*service, service_id::COMMON_QUIET_ENDPOINTS);
+            Ok(())
+        }
+    }
+
+    struct CountingHandler(AtomicUsize, Vec<QuietEndpoints>);
+    #[async_trait::async_trait]
+    impl Handler for CountingHandler {
+        async fn quiet_endpoints(&mut self, endpoints: QuietEndpoints) -> Result<(), String> {
+            let index = self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(Some(&endpoints), self.1.get(index));
+            if index == 2 {
+                Err("list rejected".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct DefaultHandler;
+    #[async_trait::async_trait]
+    impl Handler for DefaultHandler {}
+
+    let mut pushes = quiet_endpoints();
+    pushes.push(pushes.first().unwrap().clone());
+    let expected = |index: usize| -> Result<(), String> {
+        if index == 2 {
+            Err("list rejected".into())
+        } else {
+            Ok(())
+        }
+    };
+    let context = AuthorizationContext::from_peer_context(&PeerContext::new("manager"));
+    let policy = Policy;
+
+    let mut handler = CountingHandler(AtomicUsize::new(0), pushes.clone());
+    let mut default = DefaultHandler;
+    for supported in [true, false] {
+        let (_, mut incoming, manager, _) = raw_sessions(SessionOptions::legacy_compatible()).await;
+        let (send, recv) = manager.open_bi().await.unwrap();
+        let limit = FrameLimit::new(1024).unwrap();
+        let mut writer = FramedWriter::new(send, limit);
+        let mut reader = FramedReader::new(recv, limit);
+        let ((), ()) = tokio::join!(
+            async {
+                for (index, list) in pushes.iter().enumerate() {
+                    writer.start((29_u32.to_le_bytes(), list)).unwrap();
+                    writer.flush().await.unwrap();
+                    let answer = reader
+                        .read()
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .decode::<Result<(), String>>()
+                        .unwrap();
+                    if supported {
+                        assert_eq!(answer, expected(index));
+                    } else {
+                        assert_eq!(answer, Err("not supported".to_string()));
+                    }
+                }
+                writer.into_inner().finish().unwrap();
+            },
+            async {
+                let stream = incoming.accept().await.unwrap();
+                if supported {
+                    stream
+                        .run_authorized(&mut handler, &context, &policy)
+                        .await
+                        .unwrap();
+                } else {
+                    stream
+                        .run_authorized(&mut default, &context, &policy)
+                        .await
+                        .unwrap();
+                }
+            }
+        );
+    }
+    assert_eq!(handler.0.load(Ordering::SeqCst), 3);
+}
+
+/// The engine endpoint and quiet endpoint pulls, requests 59 and 60, reach
+/// the manager's request stream, and the manager's answers, empty lists
+/// included, and rejections reach the engine intact.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn engine_endpoint_pulls_round_trip() {
+    use review_protocol::test::{engine_endpoints, quiet_endpoints};
+
+    let mut engine_answers: Vec<Result<_, String>> =
+        engine_endpoints().into_iter().map(Ok).collect();
+    engine_answers.push(Err("no profile".to_string()));
+    let mut quiet_answers: Vec<Result<_, String>> = quiet_endpoints().into_iter().map(Ok).collect();
+    quiet_answers.push(Err("quiet list unavailable".to_string()));
+    let (_, mut incoming, engine, _) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for (endpoints, quiet) in engine_answers.iter().zip(&quiet_answers) {
+                let result = engine.get_engine_endpoints().await;
+                match endpoints {
+                    Ok(answer) => assert_eq!(&result.unwrap(), answer),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+                let result = engine.get_quiet_endpoints().await;
+                match quiet {
+                    Ok(answer) => assert_eq!(&result.unwrap(), answer),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+        },
+        async {
+            for (endpoints, quiet) in engine_answers.iter().zip(&quiet_answers) {
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::GetEngineEndpoints { request: (), reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                reply.respond(endpoints.clone()).await.unwrap();
+                stream.finish().unwrap();
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::GetQuietEndpoints { request: (), reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                reply.respond(quiet.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}

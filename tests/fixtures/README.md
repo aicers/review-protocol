@@ -278,6 +278,12 @@ the literal frame bodies for Proceed, terminal preflight and final success.
 These expected bytes were written from those declarations, not produced by the
 session encoder under test, and the existing fixtures are unchanged.
 
+Protocol 0.60.0 appends `managed_config` to `Install`, after
+`privilege_profile`. `current/package-request.bin` was edited by hand for it:
+the request carries `managed_config: None`, so its body gains one trailing
+`00` byte and its frame length moves from `00 00 00 28` to `00 00 00 29`.
+Every other byte is unchanged, and the other package fixtures are unchanged.
+
 ## Raw event bodies before E1d
 
 `current/raw-event-bodies-before-e1d.json` and

@@ -9,9 +9,9 @@ use std::io;
 use async_trait::async_trait;
 
 use crate::types::{
-    CloneModelRequest, CustomerDataDeletionRequest, HostNetworkGroup, NetworkListItem, Process,
-    ResourceUsage, SignatureRules, TimeSeriesGenerationPolicy, TrafficFilterRule,
-    TrainModelRequest,
+    CloneModelRequest, CustomerDataDeletionRequest, HostNetworkGroup, IndicatorLists,
+    NetworkListItem, Process, QuietEndpoints, ResourceUsage, SignatureRules,
+    TimeSeriesGenerationPolicy, TrafficFilterRule, TrainModelRequest,
     node::{
         InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
         NodeHostnameResponse, NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest,
@@ -306,8 +306,9 @@ pub trait NodeHandler: Send {
     /// Handles a unary node package-management request:
     /// [`Remove`](NodePackageRequest::Remove),
     /// [`ListInstalled`](NodePackageRequest::ListInstalled),
-    /// [`Status`](NodePackageRequest::Status) or
-    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts).
+    /// [`Status`](NodePackageRequest::Status),
+    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts) or
+    /// [`ApplyConfig`](NodePackageRequest::ApplyConfig).
     ///
     /// [`Install`](NodePackageRequest::Install) never reaches this
     /// method — it carries a payload and is served by
@@ -324,6 +325,15 @@ pub trait NodeHandler: Send {
     /// [`ObservationUnavailable`](crate::types::node::NodePackageError::ObservationUnavailable)
     /// rather than a short list, which would be indistinguishable
     /// from a host with fewer listeners.
+    ///
+    /// [`ApplyConfig`](NodePackageRequest::ApplyConfig) carries its
+    /// managed config in the request itself, so no payload follows.
+    /// It is answered with [`Done`](NodePackageResponse::Done), or with
+    /// [`Failed`](NodePackageResponse::Failed) carrying a refusal such
+    /// as
+    /// [`ManagedConfigInvalid`](crate::types::node::NodePackageError::ManagedConfigInvalid)
+    /// or a health-check failure,
+    /// [`ManagedConfigUnhealthy`](crate::types::node::NodePackageError::ManagedConfigUnhealthy).
     ///
     /// # Errors
     ///
@@ -679,6 +689,29 @@ pub trait Handler: Send {
         return Err("not supported".to_string());
     }
 
+    /// Replaces every indicator list with the complete set the manager pushed.
+    /// An empty set removes all lists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the engine refuses the lists.
+    async fn indicator_lists(&mut self, _lists: IndicatorLists) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Replaces the quiet endpoint list with the complete current list the
+    /// manager pushed. The list is never a difference: an endpoint absent
+    /// from it is no longer quiet.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the engine refuses the list.
+    async fn quiet_endpoints(&mut self, _endpoints: QuietEndpoints) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
     // ── grouped node handler methods ───────────────────────────
     //
     // One method per node feature family. Default implementations
@@ -853,8 +886,9 @@ pub trait Handler: Send {
     /// Handles a unary node package-management request:
     /// [`Remove`](NodePackageRequest::Remove),
     /// [`ListInstalled`](NodePackageRequest::ListInstalled),
-    /// [`Status`](NodePackageRequest::Status) or
-    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts).
+    /// [`Status`](NodePackageRequest::Status),
+    /// [`ListHostPorts`](NodePackageRequest::ListHostPorts) or
+    /// [`ApplyConfig`](NodePackageRequest::ApplyConfig).
     ///
     /// See [`NodeHandler::node_package`] for the full contract.
     ///
@@ -1064,6 +1098,9 @@ mod tests {
     /// Unsupervised Engine codes.
     #[test]
     fn signature_rules_request_code() {
+        assert_eq!(u32::from(RequestCode::QuietEndpoints), 29);
+        assert_eq!(RequestCode::from_primitive(29), RequestCode::QuietEndpoints);
+        assert_eq!(u32::from(RequestCode::IndicatorLists), 28);
         assert_eq!(u32::from(RequestCode::SignatureRules), 27);
         assert_eq!(RequestCode::from_primitive(27), RequestCode::SignatureRules);
     }
@@ -1096,14 +1133,19 @@ mod tests {
     /// (non-node) codes and that unknown values still map to `Unknown`.
     #[test]
     fn node_request_codes_no_collision() {
-        // All existing non-node codes live in 0..=27; node codes
+        // All existing non-node codes live in 0..=29; node codes
         // start at 100. Verify that the gap maps to Unknown.
         assert_eq!(
             RequestCode::from_primitive(27),
             RequestCode::SignatureRules,
-            "27 is the last non-node code"
+            "27 remains the signature rule push"
         );
-        assert_eq!(RequestCode::from_primitive(28), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(28), RequestCode::IndicatorLists);
+        assert_eq!(RequestCode::from_primitive(29), RequestCode::QuietEndpoints);
+        assert_eq!(RequestCode::from_primitive(30), RequestCode::Unknown);
+        // The gaps below the highest non-node code stay unknown.
+        assert_eq!(RequestCode::from_primitive(3), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(11), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(50), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(99), RequestCode::Unknown);
         assert_eq!(
@@ -1223,6 +1265,32 @@ mod tests {
         for rules in crate::test::signature_rules() {
             assert_eq!(
                 super::Handler::signature_rules(&mut NoopHandler, rules.clone())
+                    .await
+                    .unwrap_err(),
+                "not supported"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "server")]
+    async fn indicator_lists_default_not_supported() {
+        for rules in crate::test::indicator_lists() {
+            assert_eq!(
+                super::Handler::indicator_lists(&mut NoopHandler, rules.clone())
+                    .await
+                    .unwrap_err(),
+                "not supported"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "server")]
+    async fn quiet_endpoints_default_not_supported() {
+        for endpoints in crate::test::quiet_endpoints() {
+            assert_eq!(
+                super::Handler::quiet_endpoints(&mut NoopHandler, endpoints)
                     .await
                     .unwrap_err(),
                 "not supported"

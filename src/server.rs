@@ -153,8 +153,16 @@ pub(crate) enum RequestCode {
     /// knows, if any; the manager answers `None` when it is the manager's
     /// current revision and the current rule sets otherwise.
     GetSignatureRules = 56,
-    /// Reports the status of a Semi-supervised Engine's signature matching.
+    /// Reports a Semi-supervised Engine's shared rule and indicator status.
     ReportSignatureStatus = 57,
+    /// Pulls the complete current list set, or `None` for the known revision.
+    GetIndicatorLists = 58,
+    /// Pulls the endpoints of the calling engine node's current customer.
+    /// See [`crate::types::EngineEndpoints`].
+    GetEngineEndpoints = 59,
+    /// Pulls the complete current quiet endpoint list, without a revision.
+    /// See [`crate::types::QuietEndpoints`].
+    GetQuietEndpoints = 60,
 
     /// Unknown request
     #[num_enum(default)]
@@ -204,12 +212,32 @@ mod request_code_tests {
         let cases = [
             (RequestCode::GetSignatureRules, 56),
             (RequestCode::ReportSignatureStatus, 57),
+            (RequestCode::GetIndicatorLists, 58),
         ];
         for (code, num) in cases {
             assert_eq!(u32::from(code), num);
             assert_eq!(RequestCode::from_primitive(num), code);
         }
-        assert_eq!(RequestCode::from_primitive(58), RequestCode::Unknown);
+    }
+
+    #[test]
+    fn engine_endpoint_request_codes() {
+        for (code, num) in [
+            (RequestCode::GetEngineEndpoints, 59),
+            (RequestCode::GetQuietEndpoints, 60),
+        ] {
+            assert_eq!(u32::from(code), num);
+            assert_eq!(RequestCode::from_primitive(num), code);
+        }
+        assert_eq!(RequestCode::from_primitive(61), RequestCode::Unknown);
+        // Gaps below the highest code stay unknown.
+        for num in [16, 17, 18, 19, 21, 22, 27, 28, 29, 30, 37, 38] {
+            assert_eq!(
+                RequestCode::from_primitive(num),
+                RequestCode::Unknown,
+                "{num}"
+            );
+        }
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Raw event bodies, one per [`RawEventKind`](super::RawEventKind).
+//! Raw event bodies, one per [`RawEventKind`](super::RawEventKind) other than
+//! [`RawEventKind::HostState`](super::RawEventKind::HostState), which has none.
 //!
 //! Each struct copies, field for field, the ingest struct of the same kind
 //! in giganto-client
@@ -19,6 +20,11 @@
 //!   after `state`.
 //! - [`Arp`] follows tag `0.33.0`.
 //! - [`Dns`] and its shared DNS types follow tag `0.36.0`.
+//! - [`HostStateValue`], copying `ingest::host_state::HostStateValue`,
+//!   follows tag `0.36.0`. It is not a raw event body, since
+//!   [`RawEventKind::HostState`](super::RawEventKind::HostState) has none; it
+//!   carries the field values of a
+//!   [`HostStateChangeDetail`](super::HostStateChangeDetail).
 //! - [`SysmonServiceStateChange`], [`SysmonConfigChange`], [`SysmonError`],
 //!   [`Amsi`] and [`Etw`] follow tag `0.35.0`.
 //! - [`Kerberos`] and [`Dhcp`] follow tag `0.29.2` by deliberate exception:
@@ -1312,6 +1318,20 @@ pub enum OsFamily {
     Other(String),
 }
 
+/// A host state field value, copying giganto-client's
+/// `ingest::host_state::HostStateValue`.
+///
+/// A variant is serialized as its declaration index, in giganto-client's
+/// stored bincode variant order. Nesting depth is not limited.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HostStateValue {
+    Text(String),
+    Int(i64),
+    Bool(bool),
+    List(Vec<HostStateValue>),
+    Fields(Vec<(String, HostStateValue)>),
+}
+
 /// The collection mode an endpoint ran in, copying giganto-client's
 /// `ingest::endpoint::CollectionMode`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2034,7 +2054,7 @@ pub(super) mod tests {
     const AUDITD_BYTES: &[u8] = b"curl\0-u\0user:auditd-bytes-secret";
 
     /// The kinds and numbers the schema commits to.
-    const TABLE: [(RawEventKind, u32); 50] = [
+    const TABLE: [(RawEventKind, u32); 51] = [
         (RawEventKind::Conn, 0),
         (RawEventKind::Dns, 1),
         (RawEventKind::Http, 3),
@@ -2082,6 +2102,7 @@ pub(super) mod tests {
         (RawEventKind::WindowsEventLog, 80),
         (RawEventKind::Journald, 81),
         (RawEventKind::Auditd, 82),
+        (RawEventKind::HostState, 83),
         (RawEventKind::Amsi, 84),
         (RawEventKind::Etw, 85),
         (RawEventKind::SysmonError, 285),
@@ -2128,7 +2149,7 @@ pub(super) mod tests {
 
     #[test]
     fn try_from_rejects_numbers_outside_the_subset() {
-        for n in [2, 5, 11, 12, 13, 20, 26, 30, 57, 62, 79, 83, 1000, u32::MAX] {
+        for n in [2, 5, 11, 12, 13, 20, 26, 30, 57, 62, 79, 86, 1000, u32::MAX] {
             assert!(RawEventKind::try_from(n).is_err(), "{n} was accepted");
         }
         let accepted = (0..=u32::from(u16::MAX))
@@ -2251,7 +2272,8 @@ pub(super) mod tests {
     #[test]
     fn kinds_exist_in_giganto_client_with_same_number_and_name() {
         let kinds = scanned_kinds();
-        assert_eq!(kinds.len(), 50);
+        assert_eq!(kinds.len(), 51);
+        assert!(kinds.contains(&RawEventKind::HostState));
         for kind in kinds {
             let number = u32::from(kind);
             let giganto = giganto_client::RawEventKind::try_from(number)
@@ -2277,6 +2299,35 @@ pub(super) mod tests {
 
     fn s(value: &str) -> String {
         value.to_string()
+    }
+
+    /// Returns every [`HostStateValue`] variant, the edge values of each
+    /// scalar, and lists and fields nested in each other, empty and not.
+    pub(in crate::types) fn host_state_values() -> Vec<HostStateValue> {
+        let scalars = vec![
+            HostStateValue::Text(s("C:\\Windows\\System32\\svc.exe -k \"net\"\t\n")),
+            HostStateValue::Int(i64::MIN),
+            HostStateValue::Int(i64::MAX),
+            HostStateValue::Bool(true),
+        ];
+        let fields = HostStateValue::Fields(vec![
+            (s("name"), HostStateValue::Text(s("sshd"))),
+            (s("port"), HostStateValue::Int(22)),
+            (s("enabled"), HostStateValue::Bool(false)),
+            (s("members"), HostStateValue::List(scalars.clone())),
+            (
+                s("nested"),
+                HostStateValue::Fields(vec![(s("empty"), HostStateValue::Fields(Vec::new()))]),
+            ),
+        ]);
+        let mut values = scalars;
+        values.extend([
+            HostStateValue::List(Vec::new()),
+            HostStateValue::Fields(Vec::new()),
+            fields.clone(),
+            HostStateValue::List(vec![fields, HostStateValue::List(Vec::new())]),
+        ]);
+        values
     }
 
     /// Returns a fully populated host header, every `Option` `Some`, told
@@ -3728,7 +3779,8 @@ mod giganto_field_mapping {
     use std::fmt::Debug;
 
     use giganto_client::ingest::{
-        endpoint as g_endpoint, log as g_log, network as g_network, sysmon as g_sysmon,
+        endpoint as g_endpoint, host_state as g_host_state, log as g_log, network as g_network,
+        sysmon as g_sysmon,
     };
     use serde::{Serialize, de::DeserializeOwned};
 
@@ -4479,6 +4531,48 @@ mod giganto_field_mapping {
         }
     }
 
+    fn host_state_value(value: g_host_state::HostStateValue) -> HostStateValue {
+        match value {
+            g_host_state::HostStateValue::Text(text) => HostStateValue::Text(text),
+            g_host_state::HostStateValue::Int(value) => HostStateValue::Int(value),
+            g_host_state::HostStateValue::Bool(value) => HostStateValue::Bool(value),
+            g_host_state::HostStateValue::List(values) => {
+                HostStateValue::List(values.into_iter().map(host_state_value).collect())
+            }
+            g_host_state::HostStateValue::Fields(fields) => HostStateValue::Fields(
+                fields
+                    .into_iter()
+                    .map(|(name, value)| (name, host_state_value(value)))
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Every `HostStateValue` variant, nested and empty, maps to
+    /// giganto-client's with the same variant order and encoding.
+    #[test]
+    fn host_state_value_maps_every_variant() {
+        let values = super::tests::host_state_values();
+        assert_eq!(values.len(), 8);
+        for value in &values {
+            assert_maps(value, host_state_value);
+        }
+        // The variant tags are the declaration indexes 0 to 4, as in
+        // giganto-client's stored bincode variant order.
+        #[cfg(any(feature = "client", feature = "server"))]
+        for (tag, value) in [
+            (0_u8, HostStateValue::Text(String::new())),
+            (1, HostStateValue::Int(0)),
+            (2, HostStateValue::Bool(false)),
+            (3, HostStateValue::List(Vec::new())),
+            (4, HostStateValue::Fields(Vec::new())),
+        ] {
+            let bytes = bincode::serde::encode_to_vec(&value, bincode::config::standard())
+                .expect("serializes");
+            assert_eq!(bytes.first(), Some(&tag), "{value:?}");
+        }
+    }
+
     #[test]
     fn sysmon_and_log_bodies_map_every_field() {
         let mut mapped = 0;
@@ -4661,8 +4755,10 @@ mod bincode_tests {
     #[test]
     fn kind_serializes_as_number_in_bincode() {
         assert_eq!(encode(&RawEventKind::SysmonError), [0xfb, 0x1d, 0x01]);
+        assert_eq!(encode(&RawEventKind::HostState), [83]);
+        assert_eq!(decode::<RawEventKind>(&[83]), RawEventKind::HostState);
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 50);
+        assert_eq!(kinds.len(), 51);
         for (kind, number) in NEW_KINDS {
             let bytes = encode(&number);
             assert_eq!(encode(&kind), bytes, "{kind:?}");
@@ -4862,7 +4958,10 @@ mod bincode_tests {
         let mut covered: Vec<RawEventKind> = bodies.iter().map(kind_of).collect();
         covered.sort_unstable_by_key(|kind| u32::from(*kind));
         covered.dedup();
-        assert_eq!(covered, all_kinds(), "one body per kind");
+        // `HostState` is the one kind with no body.
+        let mut kinds = all_kinds();
+        kinds.retain(|kind| *kind != RawEventKind::HostState);
+        assert_eq!(covered, kinds, "one body per kind other than HostState");
         assert_eq!(bodies.len(), covered.len());
 
         for body in bodies_with_and_without_endpoint() {
