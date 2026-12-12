@@ -162,8 +162,7 @@ async fn reload_and_admit(
         SessionOptions::legacy_compatible(),
     )
     .unwrap();
-    let mut claims = super::claims();
-    claims.protocol_version = "0.61.0".into();
+    let claims = super::claims();
     let (unadmitted, agent) = tokio::join!(
         async {
             listener

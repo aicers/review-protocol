@@ -30,7 +30,8 @@ pub struct ProtocolWindow {
 }
 
 impl ProtocolWindow {
-    /// Validates the requirement and advertised version before accepting peers.
+    /// Validates the requirement and pairs it with the linked library's wire
+    /// version as the ceiling.
     ///
     /// For example, `ProtocolWindow::new(">=0.48.0")` accepts agents
     /// that satisfy `>=0.48.0` and are at most the linked library version, which is

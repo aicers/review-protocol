@@ -120,7 +120,6 @@ fn listener(
     tls: Arc<rustls::ServerConfig>,
     options: SessionOptions,
     requirement: &str,
-    _version: &str,
 ) -> ServerListener {
     ServerListener::bind(
         "127.0.0.1:0".parse().unwrap(),
@@ -152,14 +151,13 @@ async fn connect_sessions(
     server_options: SessionOptions,
     agent_options: SessionOptions,
     requirement: &str,
-    version: &str,
     info: &AgentInfo,
 ) -> (
     Result<(ServerHandle, ServerIncoming), SessionError>,
     Result<(AgentHandle, AgentIncoming), SessionError>,
 ) {
     let (server_tls, client_tls) = tls();
-    let listener = listener(server_tls, server_options, requirement, version);
+    let listener = listener(server_tls, server_options, requirement);
     let connector = AgentConnector::bind(
         "127.0.0.1:0".parse().unwrap(),
         client_tls,
@@ -177,20 +175,12 @@ async fn connect_sessions(
     })
 }
 
+/// Connects a typed agent and manager. Both use the linked library's wire
+/// version; tests of an earlier peer's version use a raw endpoint instead.
 async fn sessions(
     options: SessionOptions,
 ) -> (ServerHandle, ServerIncoming, AgentHandle, AgentIncoming) {
-    sessions_at(options, "0.49.0").await
-}
-
-async fn sessions_at(
-    options: SessionOptions,
-    version: &str,
-) -> (ServerHandle, ServerIncoming, AgentHandle, AgentIncoming) {
-    let mut info = claims();
-    info.protocol_version = version.into();
-    let (server, agent) =
-        connect_sessions(options.clone(), options, ">=0.48.0", version, &info).await;
+    let (server, agent) = connect_sessions(options.clone(), options, ">=0.48.0", &claims()).await;
     let (server, server_incoming) = server.unwrap();
     let (agent, agent_incoming) = agent.unwrap();
     (server, server_incoming, agent, agent_incoming)
@@ -224,7 +214,7 @@ async fn raw_agent_setup(
     Connection,
 ) {
     let (server_tls, client_tls) = tls();
-    let listener = listener(server_tls, options, ">=0.48.0", version);
+    let listener = listener(server_tls, options, ">=0.48.0");
     let endpoint = Endpoint::client(client_tls, "127.0.0.1:0".parse().unwrap(), transport).unwrap();
     let mut info = claims();
     info.protocol_version = version.into();
@@ -380,7 +370,7 @@ async fn oversized_header_rejected_without_waiting_for_payload() {
     let mut options = SessionOptions::legacy_compatible();
     options.unary = SessionFrameLimit::new(32).unwrap();
     let (server_tls, client_tls) = tls();
-    let listener = listener(server_tls, options, ">=0.48.0", "0.49.0");
+    let listener = listener(server_tls, options, ">=0.48.0");
     let endpoint = Endpoint::client(
         client_tls,
         "127.0.0.1:0".parse().unwrap(),
@@ -675,7 +665,6 @@ async fn connector_advertises_library_protocol() {
         SessionOptions::legacy_compatible(),
         SessionOptions::legacy_compatible(),
         ">=0.48.0",
-        "0.49.0",
         &info,
     )
     .await;
@@ -815,12 +804,7 @@ async fn timeout_while_waiting_for_stream_credit_is_not_sent() {
 #[tokio::test]
 async fn handshake_limit_and_base_only_wire_compatibility() {
     let (server_tls, client_tls) = tls();
-    let listener = listener(
-        server_tls,
-        SessionOptions::legacy_compatible(),
-        ">=0.48.0",
-        "0.49.0",
-    );
+    let listener = listener(server_tls, SessionOptions::legacy_compatible(), ">=0.48.0");
     let endpoint = Endpoint::client(
         client_tls,
         "127.0.0.1:0".parse().unwrap(),
@@ -861,7 +845,6 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
         options,
         SessionOptions::legacy_compatible(),
         ">=0.48.0",
-        "0.49.0",
         &claims(),
     )
     .await;
@@ -894,9 +877,7 @@ async fn raw_sessions_at(
         },
     )
     .await;
-    let mut info = claims();
-    info.protocol_version = version.into();
-    let (manager, (_agent, agent_incoming)) = raw_manager(options, version, &info).await;
+    let (manager, (_agent, agent_incoming)) = raw_manager(options, version, &claims()).await;
     (server.unwrap().1, agent_incoming, manager, node)
 }
 
@@ -1657,8 +1638,7 @@ async fn list_pulls_preserve_every_item_in_order() {
     let items = network_list_items();
     let mut reversed = items.clone();
     reversed.reverse();
-    let (_, mut incoming, agent, _) =
-        sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
+    let (_, mut incoming, agent, _) = sessions(SessionOptions::legacy_compatible()).await;
     let ((), ()) = tokio::join!(
         async {
             assert_eq!(agent.get_exclusion_list().await.unwrap(), items);
@@ -1716,9 +1696,7 @@ async fn list_pulls_reject_legacy_host_network_group_reply() {
     );
 
     let options = SessionOptions::legacy_compatible();
-    let mut info = claims();
-    info.protocol_version = "0.61.0".into();
-    let (manager, (agent, _)) = raw_manager(options, "0.61.0", &info).await;
+    let (manager, (agent, _)) = raw_manager(options, "0.61.0", &claims()).await;
     for pull_watchlist in [false, true] {
         let ((), result) = tokio::join!(
             async {
@@ -2097,10 +2075,8 @@ async fn list_pulls_refuse_an_agent_advertising_0_49_0() {
 #[tokio::test]
 async fn list_pulls_refuse_a_manager_replying_0_49_0() {
     assert_legacy_list_reply_decodes_in_full();
-    let mut info = claims();
-    info.protocol_version = "0.61.0".into();
     let (manager, (agent, _)) =
-        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &info).await;
+        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &claims()).await;
     assert_list_pulls_refused_locally(&agent, &manager, "0.49.0").await;
 }
 

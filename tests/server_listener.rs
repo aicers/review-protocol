@@ -1016,6 +1016,33 @@ async fn wire_reply_snapshots_and_handshake_tail_boundaries() {
     }
 }
 
+/// Given the window the 0.27.0 captures used, the listener still sends the
+/// bytes that release sent.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn handshake_replies_match_the_0_27_0_captures() {
+    let mut config = options();
+    config.protocol = review_protocol::test::protocol_window(">=0.49.0", "0.49.0").unwrap();
+    let (listener, endpoint) = setup(config);
+    let (_peer, session, reply) = handshake(&listener, &endpoint, FULL).await;
+    let _session = session.unwrap();
+    assert_eq!(
+        reply,
+        include_bytes!("fixtures/current/handshake-acceptance.bin")
+    );
+    let mut claims = FULL.to_vec();
+    claims[13..19].copy_from_slice(b"0.48.0");
+    let (_peer, result, reply) = handshake(&listener, &endpoint, &claims).await;
+    assert!(matches!(
+        result,
+        Err(SessionError::IncompatibleProtocol { .. })
+    ));
+    assert_eq!(
+        reply,
+        include_bytes!("fixtures/current/handshake-rejection.bin")
+    );
+}
+
 #[cfg(feature = "client")]
 #[tokio::test]
 async fn agent_connector_deadline_covers_connection_establishment() {
