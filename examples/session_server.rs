@@ -106,7 +106,7 @@ mod server {
     };
 
     use review_protocol::{
-        AgentInfo, MIN_PROTOCOL_VERSION_REQ, PROTOCOL_VERSION,
+        AgentInfo, MIN_PROTOCOL_VERSION_REQ,
         auth::{AuthorizationContext, AuthorizationError, AuthorizerV2, PeerContext},
         server::{DetectionEventStreamHandler, Handler},
         service_id::{self, ServiceId},
@@ -260,7 +260,7 @@ mod server {
                 // Frame budgets of the legacy wire; an application can lower
                 // each message family's `FrameLimit` instead.
                 session: SessionOptions::legacy_compatible(),
-                protocol: ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ, PROTOCOL_VERSION)?,
+                protocol: ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ)?,
                 handshake_timeout: HANDSHAKE_TIMEOUT,
             };
             let listener = Arc::new(ServerListener::bind(address, tls, options)?);
@@ -606,7 +606,6 @@ mod agent {
     use std::{collections::BTreeSet, net::SocketAddr};
 
     use review_protocol::{
-        AgentInfo, PROTOCOL_VERSION,
         session::{
             AgentConnector, AgentHandle, AgentIncoming, AgentRequest, AgentTransportOptions,
             CloseReason, SessionError, SessionOptions,
@@ -642,10 +641,9 @@ mod agent {
                 AgentTransportOptions::default(),
                 SessionOptions::legacy_compatible(),
             )?;
-            let claims = AgentInfo {
+            let claims = review_protocol::AgentMetadata {
                 agent_name: name.into(),
                 agent_version: env!("CARGO_PKG_VERSION").into(),
-                protocol_version: PROTOCOL_VERSION.into(),
                 addr: connector.local_addr()?,
                 status: Status::Ready,
                 capabilities: BTreeSet::new(),

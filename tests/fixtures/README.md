@@ -60,7 +60,10 @@ version to `0.48.0`.
 Both releases reply with `Ok("0.49.0")` on acceptance. The 0.21.0 rejection
 contains only the requirement, `Err(">=0.49.0")`. The 0.27.0 release and
 the listener report the full accepted range, `Err(">=0.49.0, <=0.49.0")`.
-Both results use bincode 2 standard serde encoding. The listener replays
+Both results use bincode 2 standard serde encoding. Given the same window
+through `test::protocol_window`, the listener sends the `current/` bytes
+exactly; with its own ceiling it sends the same layout carrying the linked
+library's wire version. The listener replays
 the acceptance bytes across all valid field boundaries and rejects
 truncated present fields using the existing bounded decoder.
 

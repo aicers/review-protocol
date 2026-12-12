@@ -94,14 +94,10 @@
 //!
 //! ## Protocol version and compatibility
 //!
-//! [`PROTOCOL_VERSION`] and [`MIN_PROTOCOL_VERSION_REQ`] are the wire
-//! protocol version this crate's surface implements and the requirement a
-//! manager that intends to route codes 109 and 110 enforces. They live in the
-//! **protocol** namespace, which is not the crate version and is never
-//! derived from it. They are values a caller may pass to
-//! `session::AgentConnector::connect` and `session::ProtocolWindow::new`; the crate
-//! itself reads them at no decision point, and a consumer passing its own
-//! strings is unaffected.
+//! The connector advertises the linked library's wire protocol version, and
+//! the server uses it as its inclusive ceiling and success reply. A manager
+//! supplies its own acceptance requirement, such as [`MIN_PROTOCOL_VERSION_REQ`].
+//! The wire protocol version is distinct from the crate version.
 //!
 //! The floor exists so that an agent too old to install anything is refused
 //! **at handshake** rather than one request at a time. It is not a substitute
@@ -211,23 +207,24 @@ use crate::types::{AuditHealth, ManifestFormatRange, ProvisioningFingerprint, St
 /// the one already in force and admits the agents it was meant to exclude,
 /// while a ceiling built from it refuses every agent in the field.
 ///
-/// An agent advertises this as its `protocol_version`; a manager passes it to
-/// `session::ProtocolWindow::new` as the advertised upper bound.
+/// The connector advertises this as the agent's `protocol_version`, and
+/// `session::ProtocolWindow::new` uses it as the advertised upper bound.
 ///
 /// It is a `&str` rather than a `semver::Version` because that type is not
-/// const-constructible and `semver` is an optional dependency. A caller parses
-/// it, exactly as `session::ProtocolWindow::new` parses its arguments.
+/// const-constructible and `semver` is an optional dependency. The window
+/// parses it when constructed.
 ///
 /// The value is maintained by hand, and nothing in this crate can check it
 /// against the deployed fleet.
-pub const PROTOCOL_VERSION: &str = "0.61.0";
+#[cfg(any(feature = "client", feature = "server", test))]
+const PROTOCOL_VERSION: &str = "0.61.0";
 
 /// The protocol version requirement a manager that intends to route the
 /// `node.package` (code 109) and `node.enroll` (code 110) request families
 /// enforces.
 ///
-/// This is a requirement in the **protocol** namespace, not the crate's. See
-/// [`PROTOCOL_VERSION`] for why the two must not be conflated.
+/// This is a requirement in the **protocol** namespace, not the crate's.
+/// The wire protocol version and the crate version must not be conflated.
 ///
 /// A manager passes it to `session::ProtocolWindow::new` as `requirement`, which
 /// refuses an agent too old to serve those families at the handshake rather
@@ -307,15 +304,8 @@ pub struct AgentInfo {
 
     /// The wire protocol version the agent advertises.
     ///
-    /// This is the **protocol** version, not the crate version. The value is
-    /// supplied by the caller — an agent passes it to
-    /// `session::AgentConnector::connect` — and this crate never fills it in.
-    /// [`PROTOCOL_VERSION`] is the value this crate's surface corresponds to.
-    ///
-    /// `session::ProtocolWindow` enforces a caller-supplied floor and ceiling.
-    /// A version outside either end produces `session::SessionError::IncompatibleProtocol`.
-    /// A crate version in either argument therefore breaks the handshake: its
-    /// floor admits incompatible agents and its ceiling refuses deployed agents.
+    /// This is the version advertised by the peer, preserved from the handshake.
+    /// The connector supplies the linked library's wire version automatically.
     pub protocol_version: String,
     pub addr: SocketAddr,
     pub status: Status,
@@ -379,6 +369,63 @@ pub struct AgentInfo {
     /// The registrar's audit-store health, relayed from its local endpoint, or
     /// `None` when the agent did not report it.
     pub audit_health: Option<AuditHealth>,
+}
+
+/// Agent metadata supplied to the connector. The wire version is added automatically.
+#[derive(Clone, Debug)]
+pub struct AgentMetadata {
+    /// Agent name.
+    pub agent_name: String,
+    /// Agent application version.
+    pub agent_version: String,
+    /// Agent address.
+    pub addr: SocketAddr,
+    /// Agent status.
+    pub status: Status,
+    /// Agent capabilities.
+    pub capabilities: BTreeSet<String>,
+    /// Reported active trust epoch, if known.
+    pub active_trust_epoch: Option<u64>,
+    /// Supported manifest formats, if known.
+    pub manifest_formats: Option<ManifestFormatRange>,
+    /// Provisioning fingerprint, if known.
+    pub provisioning_fingerprint: Option<ProvisioningFingerprint>,
+    /// Audit health, if known.
+    pub audit_health: Option<AuditHealth>,
+}
+
+impl From<&AgentInfo> for AgentMetadata {
+    fn from(info: &AgentInfo) -> Self {
+        Self {
+            agent_name: info.agent_name.clone(),
+            agent_version: info.agent_version.clone(),
+            addr: info.addr,
+            status: info.status,
+            capabilities: info.capabilities.clone(),
+            active_trust_epoch: info.active_trust_epoch,
+            manifest_formats: info.manifest_formats,
+            provisioning_fingerprint: info.provisioning_fingerprint.clone(),
+            audit_health: info.audit_health,
+        }
+    }
+}
+
+impl AgentMetadata {
+    #[cfg(feature = "client")]
+    pub(crate) fn with_version(&self, version: &str) -> AgentInfo {
+        AgentInfo {
+            protocol_version: version.to_owned(),
+            agent_name: self.agent_name.clone(),
+            agent_version: self.agent_version.clone(),
+            addr: self.addr,
+            status: self.status,
+            capabilities: self.capabilities.clone(),
+            active_trust_epoch: self.active_trust_epoch,
+            manifest_formats: self.manifest_formats,
+            provisioning_fingerprint: self.provisioning_fingerprint.clone(),
+            audit_health: self.audit_health,
+        }
+    }
 }
 
 /// The base fields of [`AgentInfo`], i.e. everything before the conditional

@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-#[cfg(all(feature = "client", feature = "server"))]
+#[cfg(feature = "client")]
 use std::net::SocketAddr;
 use std::net::{IpAddr, Ipv6Addr};
 #[cfg(all(feature = "client", feature = "server"))]
@@ -20,6 +20,38 @@ use crate::types::{
     HostNetworkGroup, LabelDb, LabelDbKind, LabelDbRule, Measure, NetworkListItem, RawEventKind,
     TimeSeriesGenerationPolicy,
 };
+
+/// Constructs a server window with an explicit ceiling for compatibility tests.
+///
+/// # Errors
+/// Returns an error for an invalid requirement or ceiling.
+#[cfg(feature = "server")]
+pub fn protocol_window(
+    requirement: &str,
+    ceiling: &str,
+) -> Result<crate::session::ProtocolWindow, crate::session::SessionError> {
+    crate::session::ProtocolWindow::with_ceiling(requirement, ceiling)
+}
+
+/// Connects with an explicit client wire version for compatibility tests.
+///
+/// # Errors
+/// Returns connection or handshake errors.
+#[cfg(feature = "client")]
+pub async fn connect_advertising(
+    connector: &crate::session::AgentConnector,
+    remote: SocketAddr,
+    server_name: &str,
+    metadata: &crate::AgentMetadata,
+    version: &str,
+) -> Result<
+    (crate::session::AgentHandle, crate::session::AgentIncoming),
+    crate::session::SessionError,
+> {
+    connector
+        .connect_with_version(remote, server_name, metadata, version)
+        .await
+}
 
 /// A mutually authenticated loopback session fixture using ephemeral ports.
 #[cfg(all(feature = "client", feature = "server"))]
@@ -136,7 +168,7 @@ impl TestEnvironment {
             ServerListenerOptions {
                 transport: ServerTransportOptions::default(),
                 session: options.clone(),
-                protocol: ProtocolWindow::new(protocol_version, crate::PROTOCOL_VERSION).unwrap(),
+                protocol: ProtocolWindow::new(protocol_version).unwrap(),
                 handshake_timeout: std::time::Duration::from_secs(10),
             },
         )
@@ -161,6 +193,7 @@ impl TestEnvironment {
             audit_health: None,
         };
         configure(&mut claims);
+        let metadata = (&claims).into();
         let (server, agent) = tokio::join!(
             async {
                 listener
@@ -172,7 +205,12 @@ impl TestEnvironment {
                     .await
                     .unwrap()
             },
-            connector.connect(listener.local_addr().unwrap(), "localhost", &claims)
+            connector.connect_with_version(
+                listener.local_addr().unwrap(),
+                "localhost",
+                &metadata,
+                &claims.protocol_version
+            )
         );
         let received = server.agent_claims().clone();
         let (server, server_incoming) = server.admit(

@@ -39,8 +39,8 @@ const LOOPBACK: SocketAddr =
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const FULL: &[u8] = include_bytes!("fixtures/current/handshake-tail.bin");
 const BASE: &[u8] = include_bytes!("fixtures/current/handshake-base.bin");
-const ACCEPTED: &[u8] = include_bytes!("fixtures/current/handshake-acceptance.bin");
-const REJECTED: &[u8] = include_bytes!("fixtures/current/handshake-rejection.bin");
+const ACCEPTED: &[u8] = b"\0\0\0\x08\0\x060.61.0";
+const REJECTED: &[u8] = b"\0\0\0\x14\x01\x12>=0.49.0, <=0.61.0";
 
 struct Certificate {
     der: CertificateDer<'static>,
@@ -110,7 +110,7 @@ fn options() -> ServerListenerOptions {
     ServerListenerOptions {
         transport: ServerTransportOptions::default(),
         session: SessionOptions::legacy_compatible(),
-        protocol: ProtocolWindow::new(">=0.49.0", "0.49.0").unwrap(),
+        protocol: ProtocolWindow::new(">=0.49.0").unwrap(),
         handshake_timeout: TEST_TIMEOUT,
     }
 }
@@ -366,7 +366,7 @@ fn listener_accept_reports_unexpected_endpoint_shutdown() {
 #[tokio::test]
 async fn stalled_handshake_does_not_block_acceptance_and_hits_deadline() {
     let mut config = options();
-    config.protocol = ProtocolWindow::new(">=0.48.0", "0.49.0").unwrap();
+    config.protocol = ProtocolWindow::new(">=0.48.0").unwrap();
     config.handshake_timeout = Duration::from_secs(5);
     let (listener, endpoint) = setup(config);
     assert_ne!(listener.local_addr().unwrap().port(), 0);
@@ -949,14 +949,14 @@ async fn wire_reply_snapshots_and_handshake_tail_boundaries() {
     let (listener, endpoint) = setup(options());
     let legacy_success = include_bytes!("fixtures/0.21.0/handshake-acceptance.bin");
     let legacy_reject = include_bytes!("fixtures/0.21.0/handshake-rejection.bin");
-    assert_eq!(legacy_success, ACCEPTED);
+    assert_eq!(legacy_success, b"\0\0\0\x08\0\x060.49.0");
     assert_eq!(legacy_reject, b"\0\0\0\x0a\x01\x08>=0.49.0");
 
     // Independent serialized field ends: base, capabilities, trust epoch,
     // manifest formats, provisioning fingerprint, and audit health.
     for end in [BASE.len(), 52, 54, 57, 58, FULL.len()] {
         let (_peer, session, reply) = handshake(&listener, &endpoint, &FULL[..end]).await;
-        assert_eq!(reply, legacy_success);
+        assert_eq!(reply, ACCEPTED);
         let session = session.unwrap();
         let claims = session.agent_claims();
         assert_eq!(claims.status, Status::Ready);
@@ -983,7 +983,7 @@ async fn wire_reply_snapshots_and_handshake_tail_boundaries() {
         .unwrap(),
     );
     let (_peer, session, reply) = handshake(&listener, &endpoint, &complete).await;
-    assert_eq!(reply, legacy_success);
+    assert_eq!(reply, ACCEPTED);
     let session = session.unwrap();
     assert_eq!(
         session.agent_claims().provisioning_fingerprint.as_ref(),
@@ -1003,17 +1003,44 @@ async fn wire_reply_snapshots_and_handshake_tail_boundaries() {
         assert!(matches!(result, Err(SessionError::Malformed { .. })));
         assert_eq!(bytes, [] as [u8; 0]);
     }
-    for version in [b"0.48.0", b"0.50.0", b"broken"] {
+    for version in [b"0.48.0", b"0.62.0", b"broken"] {
         let mut claims = FULL.to_vec();
         claims[13..19].copy_from_slice(version);
         let (_peer, result, reply) = handshake(&listener, &endpoint, &claims).await;
         assert!(matches!(
             result,
             Err(SessionError::IncompatibleProtocol { version: actual, required })
-                if actual.as_bytes() == version && required == ">=0.49.0, <=0.49.0"
+                if actual.as_bytes() == version && required == ">=0.49.0, <=0.61.0"
         ));
         assert_eq!(reply, REJECTED);
     }
+}
+
+/// Given the window the 0.27.0 captures used, the listener still sends the
+/// bytes that release sent.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn handshake_replies_match_the_0_27_0_captures() {
+    let mut config = options();
+    config.protocol = review_protocol::test::protocol_window(">=0.49.0", "0.49.0").unwrap();
+    let (listener, endpoint) = setup(config);
+    let (_peer, session, reply) = handshake(&listener, &endpoint, FULL).await;
+    let _session = session.unwrap();
+    assert_eq!(
+        reply,
+        include_bytes!("fixtures/current/handshake-acceptance.bin")
+    );
+    let mut claims = FULL.to_vec();
+    claims[13..19].copy_from_slice(b"0.48.0");
+    let (_peer, result, reply) = handshake(&listener, &endpoint, &claims).await;
+    assert!(matches!(
+        result,
+        Err(SessionError::IncompatibleProtocol { .. })
+    ));
+    assert_eq!(
+        reply,
+        include_bytes!("fixtures/current/handshake-rejection.bin")
+    );
 }
 
 #[cfg(feature = "client")]
@@ -1049,7 +1076,7 @@ async fn agent_connector_deadline_covers_connection_establishment() {
     let started = std::time::Instant::now();
     let error = timeout(
         TEST_TIMEOUT,
-        connector.connect(silent.local_addr().unwrap(), "localhost", &claims),
+        connector.connect(silent.local_addr().unwrap(), "localhost", &(&claims).into()),
     )
     .await
     .unwrap()
@@ -1099,14 +1126,23 @@ async fn agent_connector_preserves_tls_name_and_session_lifetime() {
             .0;
     let address = listener.local_addr().unwrap();
     let (failed_agent, failed_server) = tokio::join!(
-        connector.connect(address, "wrong.example", &claims),
+        async {
+            connector
+                .connect(address, "wrong.example", &(&claims).into())
+                .await
+        },
         async { listener.accept().await.unwrap().unwrap().handshake().await },
     );
     assert!(failed_agent.is_err());
     assert!(failed_server.is_err());
-    let (agent, server) = tokio::join!(connector.connect(address, "localhost", &claims), async {
-        listener.accept().await.unwrap().unwrap().handshake().await
-    },);
+    let (agent, server) = tokio::join!(
+        async {
+            connector
+                .connect(address, "localhost", &(&claims).into())
+                .await
+        },
+        async { listener.accept().await.unwrap().unwrap().handshake().await },
+    );
     let (agent, _incoming) = agent.unwrap();
     let server = server.unwrap();
     drop(connector);

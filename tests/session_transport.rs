@@ -7,7 +7,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use oinq::{Connection, Endpoint, TransportOptions, frame::FrameLimit};
 use review_protocol::{
-    AgentInfo, PROTOCOL_VERSION,
+    AgentInfo,
     session::{
         AgentCommand, AgentConnector, AgentHandle, AgentIncoming, AgentRequest, AgentRunError,
         AgentTransportOptions, ApplicationCode, CloseReason, DetectionEventReceiver,
@@ -120,7 +120,6 @@ fn listener(
     tls: Arc<rustls::ServerConfig>,
     options: SessionOptions,
     requirement: &str,
-    version: &str,
 ) -> ServerListener {
     ServerListener::bind(
         "127.0.0.1:0".parse().unwrap(),
@@ -131,7 +130,7 @@ fn listener(
                 ..ServerTransportOptions::default()
             },
             session: options,
-            protocol: ProtocolWindow::new(requirement, version).unwrap(),
+            protocol: ProtocolWindow::new(requirement).unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -152,14 +151,13 @@ async fn connect_sessions(
     server_options: SessionOptions,
     agent_options: SessionOptions,
     requirement: &str,
-    version: &str,
     info: &AgentInfo,
 ) -> (
     Result<(ServerHandle, ServerIncoming), SessionError>,
     Result<(AgentHandle, AgentIncoming), SessionError>,
 ) {
     let (server_tls, client_tls) = tls();
-    let listener = listener(server_tls, server_options, requirement, version);
+    let listener = listener(server_tls, server_options, requirement);
     let connector = AgentConnector::bind(
         "127.0.0.1:0".parse().unwrap(),
         client_tls,
@@ -170,26 +168,19 @@ async fn connect_sessions(
         agent_options,
     )
     .unwrap();
-    tokio::join!(
-        accept_session(&listener),
-        connector.connect(listener.local_addr().unwrap(), "localhost", info)
-    )
+    tokio::join!(accept_session(&listener), async {
+        connector
+            .connect(listener.local_addr().unwrap(), "localhost", &info.into())
+            .await
+    })
 }
 
+/// Connects a typed agent and manager. Both use the linked library's wire
+/// version; tests of an earlier peer's version use a raw endpoint instead.
 async fn sessions(
     options: SessionOptions,
 ) -> (ServerHandle, ServerIncoming, AgentHandle, AgentIncoming) {
-    sessions_at(options, "0.49.0").await
-}
-
-async fn sessions_at(
-    options: SessionOptions,
-    version: &str,
-) -> (ServerHandle, ServerIncoming, AgentHandle, AgentIncoming) {
-    let mut info = claims();
-    info.protocol_version = version.into();
-    let (server, agent) =
-        connect_sessions(options.clone(), options, ">=0.48.0", version, &info).await;
+    let (server, agent) = connect_sessions(options.clone(), options, ">=0.48.0", &claims()).await;
     let (server, server_incoming) = server.unwrap();
     let (agent, agent_incoming) = agent.unwrap();
     (server, server_incoming, agent, agent_incoming)
@@ -223,7 +214,7 @@ async fn raw_agent_setup(
     Connection,
 ) {
     let (server_tls, client_tls) = tls();
-    let listener = listener(server_tls, options, ">=0.48.0", version);
+    let listener = listener(server_tls, options, ">=0.48.0");
     let endpoint = Endpoint::client(client_tls, "127.0.0.1:0".parse().unwrap(), transport).unwrap();
     let mut info = claims();
     info.protocol_version = version.into();
@@ -279,7 +270,11 @@ async fn raw_manager_with_transport(
             writer.into_inner().finish().unwrap();
             manager
         },
-        connector.connect(endpoint.local_addr().unwrap(), "localhost", info)
+        async {
+            connector
+                .connect(endpoint.local_addr().unwrap(), "localhost", &info.into())
+                .await
+        }
     );
     (manager, agent.unwrap())
 }
@@ -375,7 +370,7 @@ async fn oversized_header_rejected_without_waiting_for_payload() {
     let mut options = SessionOptions::legacy_compatible();
     options.unary = SessionFrameLimit::new(32).unwrap();
     let (server_tls, client_tls) = tls();
-    let listener = listener(server_tls, options, ">=0.48.0", "0.49.0");
+    let listener = listener(server_tls, options, ">=0.48.0");
     let endpoint = Endpoint::client(
         client_tls,
         "127.0.0.1:0".parse().unwrap(),
@@ -663,41 +658,20 @@ async fn install_transfer_stops_at_size_and_truncation_aborts() {
 }
 
 #[tokio::test]
-async fn caller_selected_handshake_window_accepts_previous_protocol() {
+async fn connector_advertises_library_protocol() {
     let mut info = claims();
     info.protocol_version = "0.48.0".into();
     let (manager, node) = connect_sessions(
         SessionOptions::legacy_compatible(),
         SessionOptions::legacy_compatible(),
         ">=0.48.0",
-        "0.49.0",
         &info,
     )
     .await;
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.48.0")
-    );
-}
-
-#[tokio::test]
-async fn handshake_version_rejection_is_structured_on_both_sides() {
-    let mut info = claims();
-    info.protocol_version = "0.48.0".into();
-    let (manager, node) = connect_sessions(
-        SessionOptions::legacy_compatible(),
-        SessionOptions::legacy_compatible(),
-        ">=0.49.0",
-        "0.49.0",
-        &info,
-    )
-    .await;
-    assert!(
-        matches!(manager, Err(SessionError::IncompatibleProtocol { version, required }) if version == "0.48.0" && required == ">=0.49.0, <=0.49.0")
-    );
-    assert!(
-        matches!(node, Err(SessionError::IncompatibleProtocol { version, required }) if version == "0.48.0" && required == ">=0.49.0, <=0.49.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.61.0")
     );
 }
 
@@ -830,12 +804,7 @@ async fn timeout_while_waiting_for_stream_credit_is_not_sent() {
 #[tokio::test]
 async fn handshake_limit_and_base_only_wire_compatibility() {
     let (server_tls, client_tls) = tls();
-    let listener = listener(
-        server_tls,
-        SessionOptions::legacy_compatible(),
-        ">=0.48.0",
-        "0.49.0",
-    );
+    let listener = listener(server_tls, SessionOptions::legacy_compatible(), ">=0.48.0");
     let endpoint = Endpoint::client(
         client_tls,
         "127.0.0.1:0".parse().unwrap(),
@@ -862,7 +831,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.49.0".into())
+            Ok("0.61.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -876,7 +845,6 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
         options,
         SessionOptions::legacy_compatible(),
         ">=0.48.0",
-        "0.49.0",
         &claims(),
     )
     .await;
@@ -909,9 +877,7 @@ async fn raw_sessions_at(
         },
     )
     .await;
-    let mut info = claims();
-    info.protocol_version = version.into();
-    let (manager, (_agent, agent_incoming)) = raw_manager(options, version, &info).await;
+    let (manager, (_agent, agent_incoming)) = raw_manager(options, version, &claims()).await;
     (server.unwrap().1, agent_incoming, manager, node)
 }
 
@@ -1672,8 +1638,7 @@ async fn list_pulls_preserve_every_item_in_order() {
     let items = network_list_items();
     let mut reversed = items.clone();
     reversed.reverse();
-    let (_, mut incoming, agent, _) =
-        sessions_at(SessionOptions::legacy_compatible(), PROTOCOL_VERSION).await;
+    let (_, mut incoming, agent, _) = sessions(SessionOptions::legacy_compatible()).await;
     let ((), ()) = tokio::join!(
         async {
             assert_eq!(agent.get_exclusion_list().await.unwrap(), items);
@@ -1731,9 +1696,7 @@ async fn list_pulls_reject_legacy_host_network_group_reply() {
     );
 
     let options = SessionOptions::legacy_compatible();
-    let mut info = claims();
-    info.protocol_version = PROTOCOL_VERSION.into();
-    let (manager, (agent, _)) = raw_manager(options, PROTOCOL_VERSION, &info).await;
+    let (manager, (agent, _)) = raw_manager(options, "0.61.0", &claims()).await;
     for pull_watchlist in [false, true] {
         let ((), result) = tokio::join!(
             async {
@@ -2112,10 +2075,8 @@ async fn list_pulls_refuse_an_agent_advertising_0_49_0() {
 #[tokio::test]
 async fn list_pulls_refuse_a_manager_replying_0_49_0() {
     assert_legacy_list_reply_decodes_in_full();
-    let mut info = claims();
-    info.protocol_version = PROTOCOL_VERSION.into();
     let (manager, (agent, _)) =
-        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &info).await;
+        raw_manager(SessionOptions::legacy_compatible(), "0.49.0", &claims()).await;
     assert_list_pulls_refused_locally(&agent, &manager, "0.49.0").await;
 }
 
@@ -3803,4 +3764,100 @@ async fn engine_endpoint_pulls_round_trip() {
             }
         }
     );
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn fixture_callback_overrides_advertised_version() {
+    let env = review_protocol::test::TEST_ENV.lock().await;
+    let (server, _, _, _, received) = env
+        .setup_advertising("0.49.0", |claims| claims.protocol_version = "0.49.1".into())
+        .await;
+    assert_eq!(received.protocol_version, "0.49.1");
+    env.teardown(&server);
+}
+
+#[tokio::test]
+async fn current_agent_interoperates_with_previous_server_api() {
+    use review_protocol_previous::session as previous;
+
+    let (server_tls, client_tls) = tls();
+    let listener = previous::ServerListener::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        server_tls,
+        previous::ServerListenerOptions {
+            transport: previous::ServerTransportOptions::default(),
+            session: previous::SessionOptions::legacy_compatible(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.61.0").unwrap(),
+            handshake_timeout: Duration::from_secs(10),
+        },
+    )
+    .unwrap();
+    let connector = AgentConnector::bind(
+        "127.0.0.1:0".parse().unwrap(),
+        client_tls,
+        AgentTransportOptions::default(),
+        SessionOptions::legacy_compatible(),
+    )
+    .unwrap();
+    let metadata = (&claims()).into();
+    let (server, client) = tokio::join!(
+        async { listener.accept().await.unwrap().unwrap().handshake().await },
+        connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
+    );
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.61.0");
+    assert!(client.is_ok());
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn explicit_test_versions_cover_window_boundaries() {
+    for (version, accepted) in [
+        ("0.48.0", false),
+        ("0.49.0", true),
+        ("0.61.0", true),
+        ("0.62.0", false),
+    ] {
+        let (server_tls, client_tls) = tls();
+        let listener = ServerListener::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            server_tls,
+            ServerListenerOptions {
+                transport: ServerTransportOptions::default(),
+                session: SessionOptions::legacy_compatible(),
+                protocol: review_protocol::test::protocol_window(">=0.49.0", "0.61.0").unwrap(),
+                handshake_timeout: Duration::from_secs(10),
+            },
+        )
+        .unwrap();
+        let connector = AgentConnector::bind(
+            "127.0.0.1:0".parse().unwrap(),
+            client_tls,
+            AgentTransportOptions::default(),
+            SessionOptions::legacy_compatible(),
+        )
+        .unwrap();
+        let metadata = (&claims()).into();
+        let (server, client) = tokio::join!(
+            async { listener.accept().await.unwrap().unwrap().handshake().await },
+            review_protocol::test::connect_advertising(
+                &connector,
+                listener.local_addr().unwrap(),
+                "localhost",
+                &metadata,
+                version
+            )
+        );
+        if accepted {
+            assert_eq!(server.unwrap().agent_claims().protocol_version, version);
+            assert!(client.is_ok());
+        } else {
+            assert!(
+                matches!(server, Err(SessionError::IncompatibleProtocol { ref required, .. }) if required == ">=0.49.0, <=0.61.0")
+            );
+            assert!(
+                matches!(client, Err(SessionError::IncompatibleProtocol { ref required, .. }) if required == ">=0.49.0, <=0.61.0")
+            );
+        }
+    }
 }

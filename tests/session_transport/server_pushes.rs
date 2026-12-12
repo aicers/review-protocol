@@ -11,7 +11,6 @@ use std::{
 
 use oinq::frame::FrameLimit;
 use review_protocol::{
-    PROTOCOL_VERSION,
     session::{
         ApplicationCode, FrameLimit as SessionFrameLimit, OutcomeCertainty, ServerHandle,
         SessionError, SessionOptions,
@@ -225,7 +224,7 @@ fn cases() -> Vec<(Push, u32, Vec<u8>)> {
 /// `Ok(())` and `Err(text)` to `RemoteRejection(text)`.
 #[tokio::test]
 async fn pushes_send_pinned_requests_and_map_replies() {
-    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), PROTOCOL_VERSION).await;
+    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), "0.61.0").await;
     for (push, code, body) in cases() {
         for reply in [ACCEPTED, REJECTED] {
             let (result, frame) = tokio::join!(push.send(&server), answer_raw_frame(&agent, reply));
@@ -248,7 +247,7 @@ async fn pushes_send_pinned_requests_and_map_replies() {
 /// included, in the order the manager gave them.
 #[tokio::test]
 async fn network_list_pushes_preserve_order_and_duplicates() {
-    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), PROTOCOL_VERSION).await;
+    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), "0.61.0").await;
     for (list, watch) in [(exclusion_list(), false), (watchlist(), true)] {
         let (result, frame) = tokio::join!(
             async {
@@ -301,7 +300,7 @@ async fn network_list_pushes_refuse_an_agent_advertising_0_49_0() {
 async fn oversized_push_is_not_sent() {
     let mut options = SessionOptions::legacy_compatible();
     options.unary = SessionFrameLimit::new(64).unwrap();
-    let (server, agent) = raw_agent(options, PROTOCOL_VERSION).await;
+    let (server, agent) = raw_agent(options, "0.61.0").await;
     let long = vec![item(1, &"x".repeat(64), Vec::new())];
     let error = server.send_exclusion_list(&long).await.unwrap_err();
     assert!(
@@ -343,7 +342,7 @@ async fn oversized_push_is_not_sent() {
 /// A push on a closed connection fails before sending.
 #[tokio::test]
 async fn push_on_a_closed_connection_is_not_sent() {
-    let (server, _agent) = raw_agent(SessionOptions::legacy_compatible(), PROTOCOL_VERSION).await;
+    let (server, _agent) = raw_agent(SessionOptions::legacy_compatible(), "0.61.0").await;
     server.close(ApplicationCode::default(), b"closed before the push");
     let list = strings(&["example.org"]);
     let error = server.send_trusted_domain_list(&list).await.unwrap_err();
@@ -357,7 +356,7 @@ async fn push_on_a_closed_connection_is_not_sent() {
 async fn push_without_a_reply_is_unknown() {
     use oinq::frame::FramedReader;
 
-    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), PROTOCOL_VERSION).await;
+    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), "0.61.0").await;
     let (result, ()) = tokio::join!(server.send_config_update_cmd(), async {
         let (_send, recv) = agent.accept_bi().await.unwrap();
         let mut reader = FramedReader::new(recv, FrameLimit::new(1024).unwrap());
@@ -379,7 +378,7 @@ async fn push_to_a_silent_peer_hits_the_deadline() {
 
     let mut options = SessionOptions::legacy_compatible();
     options.operation_timeout = Some(Duration::from_secs(1));
-    let (server, agent) = raw_agent(options, PROTOCOL_VERSION).await;
+    let (server, agent) = raw_agent(options, "0.61.0").await;
     let list = strings(&["1.2.3.4"]);
     let (result, ()) = tokio::join!(server.send_tor_exit_node_list(&list), async {
         let (send, recv) = agent.accept_bi().await.unwrap();
@@ -405,7 +404,7 @@ async fn push_to_a_silent_peer_hits_the_deadline() {
 async fn abandoned_push_resets_the_stream() {
     use oinq::frame::FramedReader;
 
-    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), PROTOCOL_VERSION).await;
+    let (server, agent) = raw_agent(SessionOptions::legacy_compatible(), "0.61.0").await;
     let caller = server.clone();
     let operation = tokio::spawn(async move {
         caller

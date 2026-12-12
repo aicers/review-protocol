@@ -124,13 +124,17 @@ identity. It adds no wire message: admitting is a local ownership transfer,
 and refusing is closing the connection with `control().abort(reason)` after
 the agent has seen handshake success.
 
+The agent passes `AgentMetadata` to `AgentConnector::connect`; the connector
+advertises the linked library’s wire version. The server receives that value in
+`AgentInfo.protocol_version` and handshake metadata.
+
 ### Protocol window, deadlines and frame limits
 
 `ServerListenerOptions` holds every per-listener choice:
 
 - `protocol`: a `ProtocolWindow`, for example
-  `ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ, PROTOCOL_VERSION)`. A peer
-  must satisfy the requirement and be at or below the advertised version;
+  `ProtocolWindow::new(MIN_PROTOCOL_VERSION_REQ)`. A peer
+  must satisfy the requirement and be at or below the linked library’s wire version;
   others get the structured rejection reply.
 - `handshake_timeout`: one deadline spanning TLS and the protocol handshake,
   measured from `accept`, so a stalled peer cannot hold a pending slot.

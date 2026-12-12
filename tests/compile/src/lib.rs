@@ -17,7 +17,7 @@ pub fn options() -> review_protocol::session::SessionOptions {
 pub async fn agent(
     connector: &review_protocol::session::AgentConnector,
     remote: std::net::SocketAddr,
-    info: &AgentInfo,
+    info: &review_protocol::AgentMetadata,
 ) -> Result<(), review_protocol::session::SessionError> {
     use review_protocol::session::{AgentHandle, AgentRequest};
     let (handle, mut incoming) = connector.connect(remote, "manager.example", info).await?;
@@ -47,7 +47,7 @@ pub async fn dial_agent(
     tls: std::sync::Arc<rustls::ClientConfig>,
     bind: std::net::SocketAddr,
     remote: std::net::SocketAddr,
-    info: &AgentInfo,
+    info: &review_protocol::AgentMetadata,
 ) -> Result<(), review_protocol::session::SessionError> {
     use review_protocol::session::{AgentConnector, AgentTransportOptions, ApplicationCode};
     let connector = AgentConnector::bind(bind, tls, AgentTransportOptions::default(), options())?;
@@ -63,7 +63,7 @@ pub async fn dial_agent_from_socket(
     socket: std::net::UdpSocket,
     tls: std::sync::Arc<rustls::ClientConfig>,
     remote: std::net::SocketAddr,
-    info: &AgentInfo,
+    info: &review_protocol::AgentMetadata,
 ) -> Result<(), review_protocol::session::SessionError> {
     use review_protocol::session::{AgentConnector, AgentTransportOptions};
     let connector =

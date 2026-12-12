@@ -28,7 +28,7 @@ async fn established(idle: Option<Duration>) -> (AgentHandle, ServerHandle, Serv
                 ..ServerTransportOptions::default()
             },
             session: SessionOptions::legacy_compatible(),
-            protocol: super::ProtocolWindow::new(">=0.48.0", "0.49.0").unwrap(),
+            protocol: super::ProtocolWindow::new(">=0.48.0").unwrap(),
             handshake_timeout: DEADLINE,
         },
     )
@@ -45,10 +45,11 @@ async fn established(idle: Option<Duration>) -> (AgentHandle, ServerHandle, Serv
     )
     .unwrap();
     let info = claims();
-    let (server, agent) = tokio::join!(
-        accept_session(&listener),
-        connector.connect(listener.local_addr().unwrap(), "localhost", &info)
-    );
+    let (server, agent) = tokio::join!(accept_session(&listener), async {
+        connector
+            .connect(listener.local_addr().unwrap(), "localhost", &(&info).into())
+            .await
+    });
     let (server, incoming) = server.unwrap();
     (agent.unwrap().0, server, incoming.control())
 }
@@ -199,12 +200,7 @@ async fn idle_timeout_classifies_and_queries_both_roles() {
 #[tokio::test]
 async fn untrusted_agent_certificate_is_crypto_connect_failure() {
     let (server_tls, client_tls) = tls_with_client(false);
-    let listener = super::listener(
-        server_tls,
-        SessionOptions::legacy_compatible(),
-        ">=0.48.0",
-        "0.49.0",
-    );
+    let listener = super::listener(server_tls, SessionOptions::legacy_compatible(), ">=0.48.0");
     let connector = AgentConnector::bind(
         "127.0.0.1:0".parse().unwrap(),
         client_tls,
@@ -214,10 +210,11 @@ async fn untrusted_agent_certificate_is_crypto_connect_failure() {
     .unwrap();
     let info = claims();
     let (server, agent) = timeout(DEADLINE, async {
-        tokio::join!(
-            accept_session(&listener),
-            connector.connect(listener.local_addr().unwrap(), "localhost", &info)
-        )
+        tokio::join!(accept_session(&listener), async {
+            connector
+                .connect(listener.local_addr().unwrap(), "localhost", &(&info).into())
+                .await
+        })
     })
     .await
     .unwrap();

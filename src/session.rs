@@ -42,7 +42,7 @@
 //!
 //! With the server feature, use `ServerListener::bind` or
 //! `ServerListener::from_socket` with application-supplied rustls configuration,
-//! transport options, frame budgets, an explicit protocol window, and a handshake
+//! transport options, frame budgets, a protocol requirement, and a handshake
 //! deadline. The application owns certificate verification policy and interprets
 //! peer identities, including SANs. `ServerListener::reload_tls` replaces TLS
 //! policy for future connections on the same socket.
@@ -759,7 +759,7 @@ impl PeerCertificates {
 pub enum HandshakeMetadata {
     /// Agent-advertised claims, which do not grant permissions.
     Agent(crate::AgentInfo),
-    /// The manager's selected protocol ceiling.
+    /// The version advertised by the manager in its handshake reply.
     Server { protocol_version: String },
 }
 
