@@ -534,6 +534,37 @@ pub fn host_schema(
     review_protocol::types::Detail::HostStateChange(detail)
 }
 
+/// The raw-event clustering detection schemas need no transport
+/// dependencies.
+pub fn clustering_schema(
+    detail: review_protocol::types::ClusterNoveltyDetail,
+) -> review_protocol::types::Detail {
+    use review_protocol::types::{
+        ClusterInflowSurgeDetail, ClusterShape, DetectionModel, FarOutlierDetail,
+        MAX_REPRESENTATIVES, RepeatedOutlierDetail, RepresentativeEvent,
+        SourceConcentratedOutlierDetail,
+    };
+    let _: fn(&RepeatedOutlierDetail) -> u32 = |detail| detail.rounds;
+    let _: fn(&SourceConcentratedOutlierDetail) -> &[RepresentativeEvent] =
+        |detail| &detail.representatives;
+    let _: fn(&ClusterInflowSurgeDetail) -> &ClusterShape = |detail| &detail.shape;
+    let _: fn(&RepresentativeEvent) -> (&str, i64) = |event| (&event.sensor, event.time);
+    let _ = FarOutlierDetail::Centroid {
+        nearest_cluster_id: None,
+        distance: 0.0,
+        eps: 1.0,
+        top_columns: Vec::new(),
+    };
+    let _ = (
+        MAX_REPRESENTATIVES,
+        DetectionModel::RepeatedOutlier,
+        DetectionModel::SourceConcentratedOutlier,
+        DetectionModel::ClusterNovelty,
+        DetectionModel::ClusterInflowSurge,
+    );
+    review_protocol::types::Detail::ClusterNovelty(detail)
+}
+
 #[cfg(feature = "client")]
 pub async fn endpoint_pulls(
     handle: &review_protocol::session::AgentHandle,

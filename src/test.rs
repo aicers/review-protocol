@@ -433,7 +433,11 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// ARP/DHCP details added with protocol `0.55.0`, followed by three raw-event
 /// indicator/agentic detections added with protocol `0.58.0` and one event
 /// per host detection model added with protocol `0.59.0`, each built per its
-/// model's producer contract.
+/// model's producer contract. One event per raw-event clustering detection
+/// model added with protocol `0.62.0` follows, in model order and each built
+/// per its model's producer contract: `RepeatedOutlier` on a raw event,
+/// `SourceConcentratedOutlier` on a host, and `ClusterNovelty` and
+/// `ClusterInflowSurge` on clusters.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1101,7 +1105,200 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         }),
     );
     events.extend(host_detection_events());
+    events.extend(clustering_detection_events());
     events
+}
+
+/// Returns one detection event per raw-event clustering detection model, in
+/// model order, each built per its model's producer contract.
+#[allow(clippy::too_many_lines)] // One synthetic event per clustering detection model.
+fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use std::net::Ipv4Addr;
+
+    use crate::types::{
+        ClusterInflowSurgeDetail, ClusterNoveltyDetail, ClusterShape, Detail, DetectionEvent,
+        EndpointRole, PrimarySubject, RawEventBody, RawEventKind, RelatedIp, RepeatedOutlierDetail,
+        RepresentativeEvent, SourceConcentratedOutlierDetail, Target, ThreatRole, TimeWindow,
+        raw_event,
+    };
+
+    /// The start of the analysis round's raw event time range.
+    const ROUND_START: i64 = 1_773_600_000_000_000_000;
+    /// The end of the analysis round's raw event time range.
+    const ROUND_END: i64 = 1_773_603_599_999_999_999;
+    /// The time of the `RepeatedOutlier` raw event.
+    const OUTLIER_TIME: i64 = 1_773_600_120_000_000_000;
+    /// The seconds in a day.
+    const DAY_SECONDS: u64 = 86_400;
+    /// The `ClusterNovelty` cluster's age in days.
+    const AGE_DAYS: u32 = 1;
+    /// τ of the `ClusterNovelty` score in days.
+    const TAU_DAYS: u32 = 7;
+
+    let at = |nanos: i64| {
+        jiff::Timestamp::from_nanosecond(i128::from(nanos))
+            .expect("the test timestamps are in range")
+    };
+    let round = TimeWindow {
+        start: at(ROUND_START),
+        end: at(ROUND_END),
+    };
+    let source = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 70));
+    let representative = |sensor: &str, time: i64| RepresentativeEvent {
+        sensor: sensor.to_string(),
+        time,
+    };
+    let sources = |count: u8| {
+        (1..=count)
+            .map(|i| RelatedIp {
+                ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 70 + i)),
+                role: EndpointRole::Source,
+            })
+            .collect::<Vec<_>>()
+    };
+    let cluster = |cluster_id: u32, related_ips: Vec<RelatedIp>| Target::Subject {
+        primary: PrimarySubject::Cluster {
+            clustering_model: 12,
+            cluster_id,
+        },
+        related_ips,
+        window: round.clone(),
+    };
+    let subject_event = |sensor: &str, target: Target, score: f64, detail: Detail| DetectionEvent {
+        time: at(ROUND_START),
+        sensor: Some(sensor.to_string()),
+        detection_model: detail.detection_model(),
+        raw_event_kind: RawEventKind::Http,
+        category: None,
+        target,
+        score,
+        detail,
+    };
+
+    let rounds = 4;
+    let novelty_score = (-f64::from(AGE_DAYS) / f64::from(TAU_DAYS)).exp();
+    vec![
+        DetectionEvent {
+            time: at(OUTLIER_TIME),
+            sensor: Some("sensor-1".to_string()),
+            detection_model: crate::types::DetectionModel::RepeatedOutlier,
+            raw_event_kind: RawEventKind::Conn,
+            category: None,
+            target: Target::RawEvent {
+                time: at(OUTLIER_TIME),
+                body: RawEventBody::Conn(raw_event::Conn {
+                    orig_addr: source,
+                    orig_port: 51_234,
+                    resp_addr: IpAddr::V4(Ipv4Addr::new(198, 51, 100, 80)),
+                    resp_port: 8443,
+                    proto: 6,
+                    conn_state: "S0".to_string(),
+                    start_time: OUTLIER_TIME,
+                    duration: 0,
+                    service: "-".to_string(),
+                    orig_bytes: 0,
+                    resp_bytes: 0,
+                    orig_pkts: 1,
+                    resp_pkts: 0,
+                    orig_l2_bytes: 60,
+                    resp_l2_bytes: 0,
+                }),
+            },
+            score: f64::from(rounds),
+            detail: Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                pattern: "S0 tcp 8443 -".to_string(),
+                first_seen: 1_773_340_800_000_000_000,
+                rounds,
+                cumulative: 11,
+                this_round: 2,
+                sources: 3,
+                top_sources: vec![
+                    "192.0.2.70".to_string(),
+                    "192.0.2.71".to_string(),
+                    "192.0.2.72".to_string(),
+                ],
+                truncated_in_pattern: 1,
+            }),
+        },
+        subject_event(
+            "sensor-2",
+            Target::Subject {
+                primary: PrimarySubject::Host {
+                    ip: source,
+                    role: ThreatRole::Actor,
+                },
+                related_ips: Vec::new(),
+                window: round.clone(),
+            },
+            // −log10 P(X ≥ 9) for X ~ Binomial(40, 0.015625).
+            8.009,
+            Detail::SourceConcentratedOutlier(SourceConcentratedOutlierDetail {
+                outliers: 9,
+                events: 40,
+                base_rate: 0.015_625,
+                distinct_shapes: 2,
+                top_shapes: vec!["GET /a -".to_string(), "POST /b -".to_string()],
+                top_destinations: vec!["198.51.100.80".to_string()],
+                representatives: vec![
+                    representative("sensor-2", ROUND_START + 1_000),
+                    representative("sensor-2", ROUND_START + 2_000),
+                    representative("sensor-3", ROUND_START + 3_000),
+                ],
+            }),
+        ),
+        subject_event(
+            "sensor-1",
+            cluster(41, sources(2)),
+            novelty_score,
+            Detail::ClusterNovelty(ClusterNoveltyDetail {
+                created_at: ROUND_START - 86_400_000_000_000,
+                age_seconds: u64::from(AGE_DAYS) * DAY_SECONDS,
+                first_seen: Some(ROUND_START - 259_200_000_000_000),
+                outlier_rounds: Some(3),
+                cumulative: 27,
+                this_round: 6,
+                sources: 2,
+                top_sources: vec!["192.0.2.71".to_string(), "192.0.2.72".to_string()],
+                truncated_related_ips: 0,
+                shape: ClusterShape::Prefix {
+                    signature: "GET /api/v1 -".to_string(),
+                },
+                representatives: vec![
+                    // A carried-over raw event, earlier than the window.
+                    representative("sensor-1", ROUND_START - 259_200_000_000_000),
+                    representative("sensor-2", ROUND_START + 5_000),
+                ],
+            }),
+        ),
+        subject_event(
+            "sensor-3",
+            cluster(7, sources(3)),
+            41.25,
+            Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
+                inflow: 180,
+                carried_inflow: 30,
+                expected: 12.5,
+                ratio: 14.4,
+                top_sources: vec![
+                    ("192.0.2.71".to_string(), 90),
+                    ("192.0.2.72".to_string(), 60),
+                    ("192.0.2.73".to_string(), 30),
+                ],
+                truncated_related_ips: 0,
+                shape: ClusterShape::Profile {
+                    columns: vec![
+                        ("method".to_string(), "GET".to_string()),
+                        ("resp_body_len".to_string(), "512".to_string()),
+                    ],
+                },
+                representatives: vec![
+                    // From the carried inflow, earlier than the window.
+                    representative("sensor-3", ROUND_START - 3_600_000_000_000),
+                    representative("sensor-1", ROUND_START + 7_000),
+                ],
+            }),
+        ),
+    ]
 }
 
 /// Returns one detection event per host detection model, each built per its

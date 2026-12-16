@@ -16,6 +16,12 @@ use super::{EventCategory, RawEventBody, RawEventKind};
 /// `truncated_related_ips`.
 pub const MAX_RELATED_IPS: usize = 64;
 
+/// The maximum number of representatives a
+/// [`SourceConcentratedOutlierDetail`], [`ClusterNoveltyDetail`] or
+/// [`ClusterInflowSurgeDetail`] carries ([`DetectionEvent::validate`] rule
+/// 14).
+pub const MAX_REPRESENTATIVES: usize = 20;
+
 /// The maximum number of slots in [`WindowOutlierDetail::top_slots`].
 const MAX_TOP_SLOTS: usize = 3;
 
@@ -72,15 +78,23 @@ pub enum DetectionModel {
     /// when the rule has one, otherwise the match score
     /// ([`LabelDbMatchDetail::match_score`]).
     LabelDbMatch = 18,
-    /// Raw events of a new outlier token pattern far from every known cluster
-    /// prefix of a clustering model's round.
+    /// Raw events of a new outlier far from every known cluster of a
+    /// clustering model's round.
     ///
-    /// Each raw event that is a new outlier of this round (not an outlier
-    /// carried over from an earlier round), and whose token pattern is not
-    /// the pattern of any carried-over outlier, is one candidate. A candidate
-    /// becomes a detection event, carrying a [`Detail::FarOutlier`], unless
-    /// the exclusion-list filter, the per-pattern cap or the per-round cap
-    /// removes it. `category` is `None`.
+    /// A candidate becomes a detection event, carrying a
+    /// [`Detail::FarOutlier`], unless the exclusion-list filter, the
+    /// per-pattern cap or the per-round cap removes it. `category` is `None`.
+    /// Which raw events are candidates, the `score` and the detail variant
+    /// depend on the clustering type's approach.
+    ///
+    /// **Prefix approach.** Each raw event that is a new outlier of this
+    /// round (not an outlier carried over from an earlier round), and whose
+    /// token pattern is not the pattern of any carried-over outlier, is one
+    /// candidate. A pattern that appeared as an outlier in an earlier round,
+    /// the pattern of a carried-over outlier, is
+    /// [`RepeatedOutlier`](Self::RepeatedOutlier)'s, not this model's, so in
+    /// one round a pattern comes from only one of the two models. The detail
+    /// is a [`FarOutlierDetail::Prefix`].
     ///
     /// The **best prefix** is chosen among the prefixes of all clusters after
     /// the round's clustering, including clusters created in this round. It
@@ -88,9 +102,21 @@ pub enum DetectionModel {
     /// outlier's pattern from the first token on. Ties go to more matched
     /// tokens, then the lower cluster id, then the earlier regex.
     ///
-    /// `score` is 1 − (`matched_tokens` ÷ `prefix_len`) for the best prefix
-    /// (see [`FarOutlierDetail::Prefix`]), and 1 when there is no cluster
-    /// prefix or the pattern has no token.
+    /// For the prefix approach, `score` is 1 − (`matched_tokens` ÷
+    /// `prefix_len`) for the best prefix (see [`FarOutlierDetail::Prefix`]),
+    /// and 1 when there is no cluster prefix or the pattern has no token.
+    ///
+    /// **Centroid and joint-distance approaches.** `RepeatedOutlier` does not
+    /// run for these. Every raw event that is a new outlier of this round
+    /// (carried-over outliers excluded) is one candidate, whether or not its
+    /// values appeared as an outlier in earlier rounds. `score` is the
+    /// distance to the nearest cluster divided by the clustering type's
+    /// `eps`, 0 or more with no upper bound; for the centroid approach it is
+    /// 1 when there is no centroid. The detail is a
+    /// [`FarOutlierDetail::Centroid`] for the centroid approach and a
+    /// [`FarOutlierDetail::Joint`] for the joint-distance approach, which
+    /// combines the prefix token distance and the numeric distance into one
+    /// distance from 0 to 1.
     FarOutlier = 19,
     /// Windows of per-IP time series that fall in no cluster of a time-series
     /// clustering model's round.
@@ -272,6 +298,103 @@ pub enum DetectionModel {
     /// - `raw_event_kind` is [`RawEventKind::Conn`].
     /// - `category` is [`EventCategory::DefenseEvasion`].
     EndpointTelemetryGap = 34,
+    /// Raw events of a new outlier whose token pattern was already an
+    /// outlier in an earlier round of a clustering model.
+    ///
+    /// The prefix approach only. Every producer follows this contract:
+    ///
+    /// - One candidate per raw event that is a new outlier of this round
+    ///   (not a carried-over outlier) and whose token pattern is the pattern
+    ///   of a carried-over outlier. Such a pattern is this model's, not
+    ///   [`FarOutlier`](Self::FarOutlier)'s. A candidate becomes a detection
+    ///   event, carrying a [`Detail::RepeatedOutlier`], unless the per-pattern
+    ///   cap or the per-round cap removes it; the caps apply as for
+    ///   `FarOutlier`.
+    /// - The target is [`Target::RawEvent`].
+    /// - `score` is the number of analysis rounds the pattern has appeared
+    ///   in as an outlier, this round included
+    ///   ([`RepeatedOutlierDetail::rounds`]).
+    /// - `category` is `None`, and `raw_event_kind` is the raw event kind of
+    ///   the clustering type the model ran on.
+    RepeatedOutlier = 35,
+    /// A source whose share of new outliers in a clustering model's round
+    /// exceeds the round's outlier rate.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - One detection event per source whose share of this round's new
+    ///   outliers among its new raw events exceeds the round's outlier rate,
+    ///   with at least two outliers, carrying a
+    ///   [`Detail::SourceConcentratedOutlier`].
+    /// - The target is [`Target::Subject`] with no `related_ips`. `primary`
+    ///   is [`PrimarySubject::Host`] `{ ip, role: ThreatRole::Actor }` when
+    ///   the source is an IP, and [`PrimarySubject::Endpoint`] with `role`
+    ///   [`ThreatRole::Actor`] when it is an endpoint.
+    /// - `score` is −log10 of the binomial tail probability of that many
+    ///   outliers at the round's rate, capped at 300.
+    /// - [`representatives`](SourceConcentratedOutlierDetail::representatives)
+    ///   are at most 3 of the source's new outliers of this round. This is a
+    ///   producer contract; rule 14 of [`DetectionEvent::validate`] allows up
+    ///   to [`MAX_REPRESENTATIVES`].
+    /// - `time` is the start of the analysis round's raw event time range,
+    ///   and `window` is that range. `sensor` is the first representative's
+    ///   sensor, except for an `Endpoint` subject, where it is the endpoint
+    ///   id (rule 11). Representatives may be earlier than `window`
+    ///   (carried-over raw events).
+    /// - `category` is `None`, and `raw_event_kind` is the raw event kind of
+    ///   the clustering type the model ran on.
+    SourceConcentratedOutlier = 36,
+    /// A cluster created after training, not yet graduated, that received
+    /// raw events in a clustering model's round.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - One detection event per cluster created after training that has not
+    ///   graduated and received raw events this round, carrying a
+    ///   [`Detail::ClusterNovelty`].
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Cluster`]. `related_ips` are the cluster's
+    ///   distinct sources this round, with role [`EndpointRole::Source`];
+    ///   they are empty for host-record types.
+    /// - `score` is exp(−age / τ), τ = 7 days, where age is the cluster's age
+    ///   ([`ClusterNoveltyDetail::age_seconds`]).
+    /// - `time` is the start of the analysis round's raw event time range,
+    ///   and `window` is that range. `sensor` is the first representative's
+    ///   sensor. Representatives may be earlier than `window` (carried-over
+    ///   raw events); the earliest time is in
+    ///   [`first_seen`](ClusterNoveltyDetail::first_seen).
+    /// - `category` is `None`, and `raw_event_kind` is the raw event kind of
+    ///   the clustering type the model ran on.
+    ClusterNovelty = 37,
+    /// A cluster whose inflow in a clustering model's round exceeds the
+    /// expectation of its learned rate.
+    ///
+    /// The clusters it covers are the clusters from training and the
+    /// clusters created after training that have graduated. A cluster that
+    /// has not graduated is [`ClusterNovelty`](Self::ClusterNovelty)'s, so
+    /// in one round a cluster is never both models'. Every producer follows
+    /// this contract:
+    ///
+    /// - One detection event per covered cluster whose inflow exceeds the
+    ///   expectation of its learned rate, carrying a
+    ///   [`Detail::ClusterInflowSurge`]. The inflow includes raw events
+    ///   carried from earlier rounds that could not be scored, so a detection
+    ///   can be produced from that carried inflow alone, with no new member
+    ///   this round.
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Cluster`]. `related_ips` are the distinct sources
+    ///   of the cluster's members this round together with the sources of the
+    ///   carried inflow, with role [`EndpointRole::Source`]; they are empty
+    ///   for host-record types. The representatives likewise come from both.
+    /// - `score` is −log10 of the negative binomial tail probability of the
+    ///   inflow under the cluster's Gamma–Poisson rate, capped at 300.
+    /// - `time` is the start of the analysis round's raw event time range,
+    ///   and `window` is that range. `sensor` is the first representative's
+    ///   sensor. Representatives may be earlier than `window` (carried-over
+    ///   raw events).
+    /// - `category` is `None`, and `raw_event_kind` is the raw event kind of
+    ///   the clustering type the model ran on.
+    ClusterInflowSurge = 38,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -478,6 +601,10 @@ pub enum Detail {
     Kerberoasting(KerberoastingDetail),
     HostStateChange(HostStateChangeDetail),
     EndpointTelemetryGap(EndpointTelemetryGapDetail),
+    RepeatedOutlier(RepeatedOutlierDetail),
+    SourceConcentratedOutlier(SourceConcentratedOutlierDetail),
+    ClusterNovelty(ClusterNoveltyDetail),
+    ClusterInflowSurge(ClusterInflowSurgeDetail),
 }
 
 impl Detail {
@@ -520,6 +647,10 @@ impl Detail {
             Self::Kerberoasting(_) => DetectionModel::Kerberoasting,
             Self::HostStateChange(_) => DetectionModel::HostStateChange,
             Self::EndpointTelemetryGap(_) => DetectionModel::EndpointTelemetryGap,
+            Self::RepeatedOutlier(_) => DetectionModel::RepeatedOutlier,
+            Self::SourceConcentratedOutlier(_) => DetectionModel::SourceConcentratedOutlier,
+            Self::ClusterNovelty(_) => DetectionModel::ClusterNovelty,
+            Self::ClusterInflowSurge(_) => DetectionModel::ClusterInflowSurge,
         }
     }
 
@@ -566,7 +697,11 @@ impl Detail {
             | Self::DefenderAlert(_)
             | Self::Kerberoasting(_)
             | Self::HostStateChange(_)
-            | Self::EndpointTelemetryGap(_) => None,
+            | Self::EndpointTelemetryGap(_)
+            | Self::RepeatedOutlier(_)
+            | Self::SourceConcentratedOutlier(_)
+            | Self::ClusterNovelty(_)
+            | Self::ClusterInflowSurge(_) => None,
         }
     }
 }
@@ -868,8 +1003,7 @@ pub struct LabelDbMatchDetail {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FarOutlierDetail {
     /// The prefix-approach form, measured against the best prefix that
-    /// [`DetectionModel::FarOutlier`] defines. Other approaches may add
-    /// variants later.
+    /// [`DetectionModel::FarOutlier`] defines.
     Prefix {
         /// The cluster of the best prefix; `None` when there is no cluster
         /// prefix.
@@ -900,6 +1034,41 @@ pub enum FarOutlierDetail {
         ///
         /// [`DetectionModelStatus::truncated`]: super::DetectionModelStatus::truncated
         truncated_in_pattern: u64,
+    },
+    /// The centroid-approach form, measured against the nearest cluster
+    /// centroid.
+    Centroid {
+        /// The cluster of the nearest centroid; `None` when there is no
+        /// centroid.
+        nearest_cluster_id: Option<u32>,
+        /// The distance from the outlier to the nearest centroid.
+        distance: f64,
+        /// The clustering type's `eps`.
+        eps: f64,
+        /// At most 3 columns, each with its share of the squared distance.
+        top_columns: Vec<(String, f64)>,
+    },
+    /// The joint-distance form: the prefix token distance and the numeric
+    /// distance combined into one distance from 0 to 1, measured against the
+    /// nearest cluster by that distance.
+    Joint {
+        /// The nearest cluster by joint distance; `None` when there is no
+        /// core row.
+        nearest_cluster_id: Option<u32>,
+        /// The joint distance from the outlier to the nearest cluster.
+        distance: f64,
+        /// The clustering type's `eps`.
+        eps: f64,
+        /// The share of the weighted squared distance from prefix columns.
+        ///
+        /// It and [`numeric_share`](Self::Joint::numeric_share) sum to 1, and
+        /// both are 0 when the distance is 0.
+        prefix_share: f64,
+        /// The share of the weighted squared distance from numeric columns.
+        numeric_share: f64,
+        /// At most 3 columns, each with its share of the weighted squared
+        /// distance.
+        top_columns: Vec<(String, f64)>,
     },
 }
 
@@ -1244,6 +1413,175 @@ pub struct EndpointTelemetryGapDetail {
     pub truncated: u64,
 }
 
+/// The key of a raw event a [`Target::Subject`] detection rests on.
+///
+/// The raw event's kind is the event's
+/// [`raw_event_kind`](DetectionEvent::raw_event_kind) and is not repeated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepresentativeEvent {
+    /// The sensor the raw event came from.
+    pub sensor: String,
+    /// The raw event's time, in nanoseconds since the Unix epoch, UTC.
+    pub time: i64,
+}
+
+/// What a cluster of a clustering model is.
+///
+/// `Debug` is derived: the signature, the column names and the value
+/// summaries are printed as is, because RFC 0008 leaves their classification
+/// and masking to RFC 0010 D112.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClusterShape {
+    /// The prefix approach: the cluster's signature.
+    Prefix {
+        /// The cluster signature.
+        signature: String,
+    },
+    /// The centroid and joint-distance approaches: a summary of the cluster's
+    /// members this round.
+    Profile {
+        /// For each feature column (weight > 0), in format order, the column
+        /// name and a summary of the original values of the cluster's members
+        /// this round: the median for a numeric column, the lower one for an
+        /// even count; otherwise the most frequent value, ties going to the
+        /// lower in string order.
+        columns: Vec<(String, String)>,
+    },
+}
+
+/// The detail of a [`DetectionModel::RepeatedOutlier`] detection.
+///
+/// `Debug` is derived: `pattern` and `top_sources` are printed as is, because
+/// RFC 0008 leaves their classification and masking to RFC 0010 D112. The
+/// collection limit is a producer contract, not a validation rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepeatedOutlierDetail {
+    /// The token pattern, its tokens joined by spaces.
+    pub pattern: String,
+    /// The earliest raw event time among the pattern's carried-over
+    /// outliers, in nanoseconds since the Unix epoch, UTC.
+    ///
+    /// An approximation: only the carried-over outliers `REview` returned
+    /// are seen.
+    pub first_seen: i64,
+    /// The number of analysis rounds the pattern has appeared in as an
+    /// outlier, this round included; the event's `score`.
+    pub rounds: u32,
+    /// The number of the pattern's outliers: the carried-over ones and this
+    /// round's.
+    pub cumulative: u64,
+    /// The number of the pattern's outliers this round.
+    pub this_round: u64,
+    /// The number of distinct sources, this round and among the carried-over
+    /// outliers.
+    pub sources: u32,
+    /// The 3 sources with the most raw events, each an IP or an endpoint id
+    /// string, ties going to the lower in string order.
+    pub top_sources: Vec<String>,
+    /// The number of this pattern's detection events dropped by the
+    /// per-pattern cap, as in [`FarOutlierDetail::Prefix`]'s
+    /// `truncated_in_pattern`.
+    pub truncated_in_pattern: u64,
+}
+
+/// The detail of a [`DetectionModel::SourceConcentratedOutlier`] detection.
+///
+/// `Debug` is derived: `top_shapes` and `top_destinations` are printed as
+/// is, because RFC 0008 leaves their classification and masking to RFC 0010
+/// D112. The top-3 lists break ties by string order. The collection limits,
+/// other than [`MAX_REPRESENTATIVES`], are producer contracts, not
+/// validation rules.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceConcentratedOutlierDetail {
+    /// The number of the source's new outliers this round.
+    pub outliers: u64,
+    /// The number of the source's new raw events this round.
+    pub events: u64,
+    /// The round's outlier rate.
+    pub base_rate: f64,
+    /// The number of distinct token patterns among the source's outliers for
+    /// the prefix approach, and of distinct nearest clusters otherwise.
+    pub distinct_shapes: u32,
+    /// The 3 most frequent token patterns, or nearest cluster ids as strings.
+    pub top_shapes: Vec<String>,
+    /// The 3 most frequent `resp_addr` values for network types; empty for
+    /// host-record types.
+    pub top_destinations: Vec<String>,
+    /// At most 3 of the source's new outliers this round; never more than
+    /// [`MAX_REPRESENTATIVES`] ([`DetectionEvent::validate`] rule 14).
+    pub representatives: Vec<RepresentativeEvent>,
+}
+
+/// The detail of a [`DetectionModel::ClusterNovelty`] detection.
+///
+/// `Debug` is derived: `top_sources` and `shape` are printed as is, because
+/// RFC 0008 leaves their classification and masking to RFC 0010 D112. The
+/// collection limits, other than [`MAX_REPRESENTATIVES`], are producer
+/// contracts, not validation rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClusterNoveltyDetail {
+    /// When the cluster was created, in nanoseconds since the Unix epoch,
+    /// UTC.
+    pub created_at: i64,
+    /// The cluster's age in seconds.
+    pub age_seconds: u64,
+    /// The earliest time of the carried-over outliers absorbed into the
+    /// cluster when it was created, in nanoseconds since the Unix epoch, UTC;
+    /// `None` when it absorbed none.
+    pub first_seen: Option<i64>,
+    /// The number of earlier rounds the absorbed carried-over outliers were
+    /// outliers in; `None` when the cluster absorbed none.
+    pub outlier_rounds: Option<u32>,
+    /// The number of the cluster's raw events, this round included.
+    pub cumulative: u64,
+    /// The number of the cluster's raw events this round.
+    pub this_round: u64,
+    /// The number of distinct sources seen; counting stops at 64.
+    pub sources: u32,
+    /// The 3 sources with the most raw events this round, ties going to the
+    /// lower in string order.
+    pub top_sources: Vec<String>,
+    /// The number of related IPs dropped to stay within [`MAX_RELATED_IPS`];
+    /// greater than 0 whenever the related IPs were cut.
+    pub truncated_related_ips: u64,
+    /// What the cluster is.
+    pub shape: ClusterShape,
+    /// The raw events the detection rests on, at most
+    /// [`MAX_REPRESENTATIVES`] ([`DetectionEvent::validate`] rule 14).
+    pub representatives: Vec<RepresentativeEvent>,
+}
+
+/// The detail of a [`DetectionModel::ClusterInflowSurge`] detection.
+///
+/// `Debug` is derived: `top_sources` and `shape` are printed as is, because
+/// RFC 0008 leaves their classification and masking to RFC 0010 D112. The
+/// collection limits, other than [`MAX_REPRESENTATIVES`], are producer
+/// contracts, not validation rules.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClusterInflowSurgeDetail {
+    /// The inflow scored, k.
+    pub inflow: u64,
+    /// The part of [`inflow`](Self::inflow) carried from rounds that could
+    /// not be scored.
+    pub carried_inflow: u64,
+    /// The inflow expected from the cluster's learned rate.
+    pub expected: f64,
+    /// The ratio of the inflow to the expected inflow.
+    pub ratio: f64,
+    /// The 5 sources with the most raw events, each with its count, ties
+    /// going to the lower in string order.
+    pub top_sources: Vec<(String, u64)>,
+    /// The number of related IPs dropped to stay within [`MAX_RELATED_IPS`];
+    /// greater than 0 whenever the related IPs were cut.
+    pub truncated_related_ips: u64,
+    /// What the cluster is.
+    pub shape: ClusterShape,
+    /// The raw events the detection rests on, from this round's members and
+    /// the carried inflow, at most [`MAX_REPRESENTATIVES`]
+    /// ([`DetectionEvent::validate`] rule 14).
+    pub representatives: Vec<RepresentativeEvent>,
+}
+
 /// One slot of a [`WindowOutlierDetail`]'s window and how far it lies from
 /// the nearest centroid.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1308,6 +1646,18 @@ impl DetectionEvent {
     ///     current customer, and that customer has no customer data deletion
     ///     job.
     ///
+    /// Rules 14 and 15 are checked after rule 12, rule 14 first:
+    ///
+    /// 14. For [`Detail::SourceConcentratedOutlier`],
+    ///     [`Detail::ClusterNovelty`] or [`Detail::ClusterInflowSurge`]:
+    ///     `representatives` has at most [`MAX_REPRESENTATIVES`] entries.
+    /// 15. For [`Detail::ClusterNovelty`] or [`Detail::ClusterInflowSurge`]:
+    ///     the target is [`Target::Subject`] with a
+    ///     [`PrimarySubject::Cluster`] primary subject. For
+    ///     [`Detail::SourceConcentratedOutlier`]: the target is
+    ///     [`Target::Subject`] with a [`PrimarySubject::Host`] or
+    ///     [`PrimarySubject::Endpoint`] primary subject.
+    ///
     /// It accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
     /// subjects: whether to take those depends on the connection and request,
     /// which the receiver checks. A [`PrimarySubject::Endpoint`] subject falls
@@ -1320,8 +1670,8 @@ impl DetectionEvent {
     ///
     /// # Errors
     ///
-    /// Returns the first rule, in the order 1 to 7, 10, 11, 12, that the
-    /// event breaks.
+    /// Returns the first rule, in the order 1 to 7, 10, 11, 12, 14, 15, that
+    /// the event breaks.
     pub fn validate(&self) -> Result<(), DetectionEventError> {
         let detail = self.detail.detection_model();
         if detail != self.detection_model {
@@ -1402,7 +1752,50 @@ impl DetectionEvent {
                 sensor: sensor.clone(),
             });
         }
+        if let Some(representatives) = detail_representatives(&self.detail)
+            && representatives.len() > MAX_REPRESENTATIVES
+        {
+            return Err(DetectionEventError::TooManyRepresentatives {
+                count: representatives.len(),
+            });
+        }
+        if !detail_allows_target(&self.detail, &self.target) {
+            return Err(DetectionEventError::TargetMismatch {
+                detection_model: self.detail.detection_model(),
+            });
+        }
         Ok(())
+    }
+}
+
+/// Returns the representatives of a detail that carries them, the details
+/// rule 14 of [`DetectionEvent::validate`] bounds.
+fn detail_representatives(detail: &Detail) -> Option<&[RepresentativeEvent]> {
+    match detail {
+        Detail::SourceConcentratedOutlier(detail) => Some(&detail.representatives),
+        Detail::ClusterNovelty(detail) => Some(&detail.representatives),
+        Detail::ClusterInflowSurge(detail) => Some(&detail.representatives),
+        _ => None,
+    }
+}
+
+/// Returns whether `target` is one rule 15 of [`DetectionEvent::validate`]
+/// allows for `detail`; every target is allowed for a detail the rule does
+/// not cover.
+fn detail_allows_target(detail: &Detail, target: &Target) -> bool {
+    let primary = match target {
+        Target::Subject { primary, .. } => Some(primary),
+        Target::RawEvent { .. } => None,
+    };
+    match detail {
+        Detail::ClusterNovelty(_) | Detail::ClusterInflowSurge(_) => {
+            matches!(primary, Some(PrimarySubject::Cluster { .. }))
+        }
+        Detail::SourceConcentratedOutlier(_) => matches!(
+            primary,
+            Some(PrimarySubject::Host { .. } | PrimarySubject::Endpoint { .. })
+        ),
+        _ => true,
     }
 }
 
@@ -1645,6 +2038,18 @@ pub enum DetectionEventError {
         /// The event's `sensor`.
         sensor: String,
     },
+    /// Rule 14: a [`Detail::SourceConcentratedOutlier`],
+    /// [`Detail::ClusterNovelty`] or [`Detail::ClusterInflowSurge`] has more
+    /// than [`MAX_REPRESENTATIVES`] representatives.
+    TooManyRepresentatives {
+        /// The number of representatives.
+        count: usize,
+    },
+    /// Rule 15: the target is not one the detail's model allows.
+    TargetMismatch {
+        /// The model the event's `detail` belongs to.
+        detection_model: DetectionModel,
+    },
 }
 
 /// The requirement of rule 10 of [`DetectionEvent::validate`] that a
@@ -1702,7 +2107,7 @@ impl fmt::Display for WindowOutlierViolation {
 
 impl DetectionEventError {
     /// Returns the number of the rule of [`DetectionEvent::validate`] that
-    /// failed: 1 to 7, 10, 11 or 12.
+    /// failed: 1 to 7, 10, 11, 12, 14 or 15.
     ///
     /// Numbers 8, 9 and 13 are never returned: they name the checks the
     /// receiver makes on receipt, which `validate` does not make.
@@ -1719,6 +2124,8 @@ impl DetectionEventError {
             Self::InvalidWindowOutlier(_) => 10,
             Self::EndpointSensorMismatch { .. } => 11,
             Self::RawEventEndpointSensorMismatch { .. } => 12,
+            Self::TooManyRepresentatives { .. } => 14,
+            Self::TargetMismatch { .. } => 15,
         }
     }
 }
@@ -1775,6 +2182,14 @@ impl fmt::Display for DetectionEventError {
                 f,
                 "the raw event's endpoint header {endpoint_id} is not the sensor {sensor}"
             ),
+            Self::TooManyRepresentatives { count } => write!(
+                f,
+                "{count} representatives exceed the maximum of {MAX_REPRESENTATIVES}"
+            ),
+            Self::TargetMismatch { detection_model } => write!(
+                f,
+                "the target is not one a {detection_model:?} detail allows"
+            ),
         }
     }
 }
@@ -1789,7 +2204,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 35] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 39] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -1825,6 +2240,10 @@ mod tests {
         (DetectionModel::Kerberoasting, 32),
         (DetectionModel::HostStateChange, 33),
         (DetectionModel::EndpointTelemetryGap, 34),
+        (DetectionModel::RepeatedOutlier, 35),
+        (DetectionModel::SourceConcentratedOutlier, 36),
+        (DetectionModel::ClusterNovelty, 37),
+        (DetectionModel::ClusterInflowSurge, 38),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -2151,6 +2570,10 @@ mod tests {
             Detail::Kerberoasting(kerberoasting()),
             Detail::HostStateChange(host_state_change()),
             Detail::EndpointTelemetryGap(endpoint_telemetry_gap()),
+            Detail::RepeatedOutlier(repeated_outlier()),
+            Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
+            Detail::ClusterNovelty(cluster_novelty()),
+            Detail::ClusterInflowSurge(cluster_inflow_surge()),
         ]
     }
 
@@ -2301,6 +2724,237 @@ mod tests {
             first_conn_after_gap: i64::MAX,
             conn_count: 9,
             truncated: 4,
+        }
+    }
+
+    /// `count` representatives, a nanosecond apart from [`NANOS`].
+    pub(super) fn representatives(count: usize) -> Vec<RepresentativeEvent> {
+        (0..count)
+            .map(|index| RepresentativeEvent {
+                sensor: format!("sensor-{}", index % 3),
+                time: i64::try_from(NANOS).expect("NANOS fits i64")
+                    + i64::try_from(index).expect("the test counts fit i64"),
+            })
+            .collect()
+    }
+
+    pub(super) fn repeated_outlier() -> RepeatedOutlierDetail {
+        RepeatedOutlierDetail {
+            pattern: "GET /a x".to_string(),
+            first_seen: -1,
+            rounds: 4,
+            cumulative: u64::MAX,
+            this_round: 2,
+            sources: u32::MAX,
+            top_sources: vec![
+                "192.0.2.1".to_string(),
+                "2001:db8::2".to_string(),
+                ENDPOINT_ID.to_string(),
+            ],
+            truncated_in_pattern: 7,
+        }
+    }
+
+    /// A [`SourceConcentratedOutlierDetail`] with its 3 representatives.
+    pub(super) fn source_concentrated_outlier() -> SourceConcentratedOutlierDetail {
+        SourceConcentratedOutlierDetail {
+            outliers: 9,
+            events: 40,
+            base_rate: 0.015_625,
+            distinct_shapes: 2,
+            top_shapes: vec!["GET /a x".to_string(), "17".to_string()],
+            top_destinations: vec!["198.51.100.7".to_string()],
+            representatives: representatives(3),
+        }
+    }
+
+    /// A [`ClusterNoveltyDetail`] of a prefix cluster that absorbed
+    /// carried-over outliers.
+    pub(super) fn cluster_novelty() -> ClusterNoveltyDetail {
+        ClusterNoveltyDetail {
+            created_at: 1_773_500_000_000_000_000,
+            age_seconds: 86_400,
+            first_seen: Some(-1),
+            outlier_rounds: Some(3),
+            cumulative: 27,
+            this_round: 6,
+            sources: 64,
+            top_sources: vec!["192.0.2.1".to_string(), "192.0.2.2".to_string()],
+            truncated_related_ips: 5,
+            shape: ClusterShape::Prefix {
+                signature: "GET /api".to_string(),
+            },
+            representatives: representatives(2),
+        }
+    }
+
+    /// A [`ClusterInflowSurgeDetail`] of a profile cluster.
+    pub(super) fn cluster_inflow_surge() -> ClusterInflowSurgeDetail {
+        ClusterInflowSurgeDetail {
+            inflow: 180,
+            carried_inflow: 30,
+            expected: 12.5,
+            ratio: 14.4,
+            top_sources: vec![
+                ("192.0.2.1".to_string(), 90),
+                ("192.0.2.2".to_string(), u64::MAX),
+            ],
+            truncated_related_ips: 0,
+            shape: ClusterShape::Profile {
+                columns: vec![
+                    ("method".to_string(), "GET".to_string()),
+                    ("resp_body_len".to_string(), "512".to_string()),
+                ],
+            },
+            representatives: representatives(MAX_REPRESENTATIVES),
+        }
+    }
+
+    /// A [`FarOutlierDetail::Centroid`] with a nearest centroid.
+    pub(super) fn far_outlier_centroid() -> FarOutlierDetail {
+        FarOutlierDetail::Centroid {
+            nearest_cluster_id: Some(9),
+            distance: 3.5,
+            eps: 0.5,
+            top_columns: vec![
+                ("duration".to_string(), 0.75),
+                ("orig_bytes".to_string(), 0.25),
+            ],
+        }
+    }
+
+    /// A [`FarOutlierDetail::Joint`] with a nearest cluster.
+    pub(super) fn far_outlier_joint() -> FarOutlierDetail {
+        FarOutlierDetail::Joint {
+            nearest_cluster_id: Some(u32::MAX),
+            distance: 0.875,
+            eps: 0.25,
+            prefix_share: 0.375,
+            numeric_share: 0.625,
+            top_columns: vec![
+                ("uri".to_string(), 0.375),
+                ("resp_body_len".to_string(), 0.5),
+                ("duration".to_string(), 0.125),
+            ],
+        }
+    }
+
+    /// Every `FarOutlierDetail` form, each with its nearest cluster `Some`
+    /// and `None`.
+    pub(super) fn far_outlier_forms() -> Vec<FarOutlierDetail> {
+        vec![
+            far_outlier(),
+            far_outlier_without_prefix(),
+            far_outlier_centroid(),
+            FarOutlierDetail::Centroid {
+                nearest_cluster_id: None,
+                distance: 0.0,
+                eps: 0.5,
+                top_columns: Vec::new(),
+            },
+            far_outlier_joint(),
+            FarOutlierDetail::Joint {
+                nearest_cluster_id: None,
+                distance: 0.0,
+                eps: 0.25,
+                prefix_share: 0.0,
+                numeric_share: 0.0,
+                top_columns: Vec::new(),
+            },
+        ]
+    }
+
+    /// Returns every clustering detail: [`details`]'s four and their
+    /// variants, covering both [`ClusterShape`]s and empty lists.
+    pub(super) fn clustering_details() -> Vec<Detail> {
+        vec![
+            Detail::RepeatedOutlier(repeated_outlier()),
+            Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                top_sources: Vec::new(),
+                ..repeated_outlier()
+            }),
+            Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
+            Detail::SourceConcentratedOutlier(SourceConcentratedOutlierDetail {
+                top_shapes: Vec::new(),
+                top_destinations: Vec::new(),
+                representatives: Vec::new(),
+                ..source_concentrated_outlier()
+            }),
+            Detail::ClusterNovelty(cluster_novelty()),
+            Detail::ClusterNovelty(ClusterNoveltyDetail {
+                first_seen: None,
+                outlier_rounds: None,
+                shape: cluster_inflow_surge().shape,
+                ..cluster_novelty()
+            }),
+            Detail::ClusterInflowSurge(cluster_inflow_surge()),
+            Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
+                top_sources: Vec::new(),
+                shape: cluster_novelty().shape,
+                representatives: Vec::new(),
+                ..cluster_inflow_surge()
+            }),
+            Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
+                shape: ClusterShape::Profile {
+                    columns: Vec::new(),
+                },
+                ..cluster_inflow_surge()
+            }),
+        ]
+    }
+
+    /// The cluster subject the clustering events are about.
+    pub(super) fn cluster() -> PrimarySubject {
+        PrimarySubject::Cluster {
+            clustering_model: 4,
+            cluster_id: 17,
+        }
+    }
+
+    /// A valid event carrying `detail`, on a target its model allows: a raw
+    /// event for `RepeatedOutlier` and `FarOutlier`, a cluster subject for
+    /// `ClusterNovelty` and `ClusterInflowSurge`, and a host subject for
+    /// every other model.
+    pub(super) fn event_with(detail: Detail) -> DetectionEvent {
+        let mut event = match &detail {
+            Detail::RepeatedOutlier(_) | Detail::FarOutlier(_) => {
+                let mut event = raw_event_target();
+                event.category = None;
+                event
+            }
+            Detail::ClusterNovelty(_) | Detail::ClusterInflowSurge(_) => {
+                let mut event = subject(cluster());
+                if let Target::Subject { related_ips, .. } = &mut event.target {
+                    for related in related_ips {
+                        related.role = EndpointRole::Source;
+                    }
+                }
+                event.sensor = Some("sensor-0".to_string());
+                event
+            }
+            Detail::SourceConcentratedOutlier(_) => {
+                let mut event = subject(host());
+                if let Target::Subject { related_ips, .. } = &mut event.target {
+                    related_ips.clear();
+                }
+                event.sensor = Some("sensor-0".to_string());
+                event
+            }
+            _ => subject(host()),
+        };
+        event.detection_model = detail.detection_model();
+        event.detail = detail;
+        event
+    }
+
+    /// Returns a mutable reference to the representatives of a detail that
+    /// carries them.
+    fn representatives_of(detail: &mut Detail) -> &mut Vec<RepresentativeEvent> {
+        match detail {
+            Detail::SourceConcentratedOutlier(detail) => &mut detail.representatives,
+            Detail::ClusterNovelty(detail) => &mut detail.representatives,
+            Detail::ClusterInflowSurge(detail) => &mut detail.representatives,
+            _ => unreachable!("the detail carries representatives"),
         }
     }
 
@@ -2640,7 +3294,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 34"
+                "numbers are contiguous from 0 through 38"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -2669,11 +3323,15 @@ mod tests {
             (DetectionModel::Kerberoasting, 32),
             (DetectionModel::HostStateChange, 33),
             (DetectionModel::EndpointTelemetryGap, 34),
+            (DetectionModel::RepeatedOutlier, 35),
+            (DetectionModel::SourceConcentratedOutlier, 36),
+            (DetectionModel::ClusterNovelty, 37),
+            (DetectionModel::ClusterInflowSurge, 38),
         ] {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(35_u32).is_err());
+        assert!(DetectionModel::try_from(39_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -2732,7 +3390,19 @@ mod tests {
             serde_json::from_str::<DetectionModel>("34").ok(),
             Some(DetectionModel::EndpointTelemetryGap)
         );
-        assert!(serde_json::from_str::<DetectionModel>("35").is_err());
+        for (model, json) in [
+            (DetectionModel::RepeatedOutlier, "35"),
+            (DetectionModel::SourceConcentratedOutlier, "36"),
+            (DetectionModel::ClusterNovelty, "37"),
+            (DetectionModel::ClusterInflowSurge, "38"),
+        ] {
+            assert_eq!(serde_json::to_string(&model).expect("serializes"), json);
+            assert_eq!(
+                serde_json::from_str::<DetectionModel>(json).ok(),
+                Some(model)
+            );
+        }
+        assert!(serde_json::from_str::<DetectionModel>("39").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -3179,9 +3849,8 @@ mod tests {
     #[test]
     fn validate_accepts_every_detail_with_its_model() {
         for (detail, (model, _)) in details().into_iter().zip(TABLE) {
-            let mut event = subject(host());
-            event.detection_model = model;
-            event.detail = detail;
+            let event = event_with(detail);
+            assert_eq!(event.detection_model, model);
             event.validate().expect("matching detail");
         }
     }
@@ -4171,6 +4840,390 @@ mod tests {
     }
 
     #[test]
+    fn clustering_details_name_their_models() {
+        for (detail, model) in [
+            (
+                Detail::RepeatedOutlier(repeated_outlier()),
+                DetectionModel::RepeatedOutlier,
+            ),
+            (
+                Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
+                DetectionModel::SourceConcentratedOutlier,
+            ),
+            (
+                Detail::ClusterNovelty(cluster_novelty()),
+                DetectionModel::ClusterNovelty,
+            ),
+            (
+                Detail::ClusterInflowSurge(cluster_inflow_surge()),
+                DetectionModel::ClusterInflowSurge,
+            ),
+        ] {
+            assert_eq!(detail.detection_model(), model);
+            assert_eq!(detail.time_series_id(), None);
+        }
+        for detail in far_outlier_forms() {
+            let detail = Detail::FarOutlier(detail);
+            assert_eq!(detail.detection_model(), DetectionModel::FarOutlier);
+            assert_eq!(detail.time_series_id(), None);
+        }
+    }
+
+    #[test]
+    fn max_representatives_is_20() {
+        assert_eq!(MAX_REPRESENTATIVES, 20);
+    }
+
+    /// An event of each clustering model built per its contract is valid, as
+    /// is a `FarOutlier` event with each detail form, and the producer
+    /// limits other than rule 14 add no validation rule.
+    #[test]
+    fn validate_accepts_clustering_detection_contracts() {
+        for detail in clustering_details() {
+            let event = event_with(detail);
+            assert_eq!(event.validate(), Ok(()), "{event:?}");
+        }
+        for detail in far_outlier_forms() {
+            let event = event_with(Detail::FarOutlier(detail));
+            assert!(matches!(event.target, Target::RawEvent { .. }));
+            assert_eq!(event.validate(), Ok(()), "{event:?}");
+        }
+
+        // A `SourceConcentratedOutlier` about an endpoint, whose `sensor` is
+        // the endpoint id; rule 11 still applies to it.
+        let mut event = endpoint_event();
+        if let Target::Subject { related_ips, .. } = &mut event.target {
+            related_ips.clear();
+        }
+        event.detection_model = DetectionModel::SourceConcentratedOutlier;
+        event.detail = Detail::SourceConcentratedOutlier(source_concentrated_outlier());
+        assert_eq!(event.sensor.as_deref(), Some(ENDPOINT_ID));
+        assert_eq!(event.validate(), Ok(()));
+        event.sensor = Some("sensor-0".to_string());
+        assert_rule(&event, 11);
+
+        // `RepeatedOutlier` gets no target rule.
+        let mut event = subject(host());
+        event.detection_model = DetectionModel::RepeatedOutlier;
+        event.detail = Detail::RepeatedOutlier(repeated_outlier());
+        assert_eq!(event.validate(), Ok(()));
+
+        // The top-N lists, the 64-source cap and `SourceConcentratedOutlier`'s
+        // 3 representatives are not checked.
+        let many = |count: usize| (0..count).map(|n| format!("s-{n}")).collect::<Vec<_>>();
+        for detail in [
+            Detail::RepeatedOutlier(RepeatedOutlierDetail {
+                top_sources: many(4),
+                ..repeated_outlier()
+            }),
+            Detail::SourceConcentratedOutlier(SourceConcentratedOutlierDetail {
+                top_shapes: many(4),
+                top_destinations: many(4),
+                representatives: representatives(MAX_REPRESENTATIVES),
+                ..source_concentrated_outlier()
+            }),
+            Detail::ClusterNovelty(ClusterNoveltyDetail {
+                sources: u32::MAX,
+                top_sources: many(4),
+                ..cluster_novelty()
+            }),
+            Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
+                top_sources: many(6).into_iter().map(|source| (source, 1)).collect(),
+                ..cluster_inflow_surge()
+            }),
+            Detail::FarOutlier(FarOutlierDetail::Centroid {
+                nearest_cluster_id: None,
+                distance: 1.0e300,
+                eps: 0.5,
+                top_columns: many(4).into_iter().map(|column| (column, 0.25)).collect(),
+            }),
+        ] {
+            let event = event_with(detail);
+            assert_eq!(event.validate(), Ok(()), "{event:?}");
+        }
+    }
+
+    #[test]
+    fn validate_bounds_representatives_at_the_maximum() {
+        for detail in [
+            Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
+            Detail::ClusterNovelty(cluster_novelty()),
+            Detail::ClusterInflowSurge(cluster_inflow_surge()),
+        ] {
+            let mut event = event_with(detail);
+            *representatives_of(&mut event.detail) = representatives(MAX_REPRESENTATIVES);
+            assert_eq!(event.validate(), Ok(()), "{event:?}");
+            *representatives_of(&mut event.detail) = representatives(MAX_REPRESENTATIVES + 1);
+            let error = assert_rule(&event, 14);
+            assert_eq!(
+                error,
+                DetectionEventError::TooManyRepresentatives { count: 21 }
+            );
+            assert_eq!(
+                error.to_string(),
+                "detection event rule 14: 21 representatives exceed the maximum of 20"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_requires_the_target_each_clustering_model_allows() {
+        let raw_event = || {
+            let mut event = raw_event_target();
+            event.category = None;
+            event
+        };
+        let mut sensor = subject(PrimarySubject::Sensor);
+        sensor.sensor = Some("sensor-1".to_string());
+        let network = subject(PrimarySubject::Network {
+            customer: 2,
+            name: "office".to_string(),
+            role: ThreatRole::Target,
+        });
+        let mut cases = Vec::new();
+        for detail in [
+            Detail::ClusterNovelty(cluster_novelty()),
+            Detail::ClusterInflowSurge(cluster_inflow_surge()),
+        ] {
+            for event in [
+                subject(host()),
+                endpoint_event(),
+                raw_event(),
+                sensor.clone(),
+                network.clone(),
+            ] {
+                cases.push((event, detail.clone()));
+            }
+        }
+        for event in [subject(cluster()), raw_event(), sensor, network] {
+            cases.push((
+                event,
+                Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
+            ));
+        }
+        for (mut event, detail) in cases {
+            let detection_model = detail.detection_model();
+            event.detection_model = detection_model;
+            event.detail = detail;
+            let error = assert_rule(&event, 15);
+            assert_eq!(
+                error,
+                DetectionEventError::TargetMismatch { detection_model },
+                "{event:?}"
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "detection event rule 15: the target is not one a {detection_model:?} detail \
+                     allows"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn validate_rejects_clustering_details_under_another_model() {
+        for detail in [
+            Detail::RepeatedOutlier(repeated_outlier()),
+            Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
+            Detail::ClusterNovelty(cluster_novelty()),
+            Detail::ClusterInflowSurge(cluster_inflow_surge()),
+        ] {
+            let detail_model = detail.detection_model();
+            let mut event = event_with(detail);
+            event.detection_model = DetectionModel::FarOutlier;
+            assert_eq!(
+                assert_rule(&event, 1),
+                DetectionEventError::DetailMismatch {
+                    detection_model: DetectionModel::FarOutlier,
+                    detail: detail_model,
+                }
+            );
+        }
+        for detail in [far_outlier_centroid(), far_outlier_joint()] {
+            let mut event = event_with(Detail::FarOutlier(detail));
+            event.detection_model = DetectionModel::RepeatedOutlier;
+            assert_eq!(
+                assert_rule(&event, 1),
+                DetectionEventError::DetailMismatch {
+                    detection_model: DetectionModel::RepeatedOutlier,
+                    detail: DetectionModel::FarOutlier,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn validate_checks_rules_14_and_15_after_rule_12() {
+        let too_many = || {
+            let mut detail = Detail::ClusterNovelty(cluster_novelty());
+            *representatives_of(&mut detail) = representatives(MAX_REPRESENTATIVES + 1);
+            detail
+        };
+        // Rule 14 before rule 15: a host subject breaks rule 15 too.
+        let mut event = subject(host());
+        event.detection_model = DetectionModel::ClusterNovelty;
+        event.detail = too_many();
+        assert_rule(&event, 14);
+        if let Target::Subject { primary, .. } = &mut event.target {
+            *primary = cluster();
+        }
+        assert_rule(&event, 14);
+
+        // Lower-numbered rules first.
+        let mut event = subject(host());
+        event.detection_model = DetectionModel::ClusterNovelty;
+        event.detail = too_many();
+        let mut mismatch = event.clone();
+        mismatch.detection_model = DetectionModel::FarOutlier;
+        assert_rule(&mismatch, 1);
+        let mut inverted = event.clone();
+        window_of(&mut inverted).start = at(NANOS + 1);
+        assert_rule(&inverted, 4);
+        let mut score = event.clone();
+        score.score = f64::NAN;
+        assert_rule(&score, 6);
+
+        let mut endpoint = endpoint_event();
+        endpoint.sensor = Some("sensor-1".to_string());
+        endpoint.detection_model = DetectionModel::ClusterNovelty;
+        endpoint.detail = too_many();
+        assert_rule(&endpoint, 11);
+
+        let header_body = raw_event::tests::bodies()
+            .into_iter()
+            .find(|body| matches!(body, RawEventBody::Journald(_)))
+            .expect("bodies() has a Journald body");
+        let mut raw = raw_event_with(header_body);
+        raw.detection_model = DetectionModel::ClusterInflowSurge;
+        raw.detail = Detail::ClusterInflowSurge(cluster_inflow_surge());
+        assert_rule(&raw, 15);
+        raw.sensor = Some("sensor-1".to_string());
+        assert_rule(&raw, 12);
+    }
+
+    #[test]
+    fn rule_numbers_of_the_clustering_errors() {
+        let rule_14 = DetectionEventError::TooManyRepresentatives { count: 25 };
+        assert_eq!(rule_14.rule(), 14);
+        assert_eq!(
+            rule_14.to_string(),
+            "detection event rule 14: 25 representatives exceed the maximum of 20"
+        );
+        let rule_15 = DetectionEventError::TargetMismatch {
+            detection_model: DetectionModel::SourceConcentratedOutlier,
+        };
+        assert_eq!(rule_15.rule(), 15);
+        assert_eq!(
+            rule_15.to_string(),
+            "detection event rule 15: the target is not one a SourceConcentratedOutlier detail \
+             allows"
+        );
+    }
+
+    #[test]
+    fn clustering_details_and_events_round_trip_through_json() {
+        let far_outliers = far_outlier_forms().into_iter().map(Detail::FarOutlier);
+        for detail in clustering_details().into_iter().chain(far_outliers) {
+            let json = serde_json::to_string(&detail).expect("serializes");
+            assert_eq!(
+                serde_json::from_str::<Detail>(&json).ok(),
+                Some(detail.clone())
+            );
+            let event = event_with(detail);
+            let json = serde_json::to_vec(&event).expect("serializes");
+            assert_eq!(
+                serde_json::from_slice::<DetectionEvent>(&json).ok(),
+                Some(event)
+            );
+        }
+        for (value, json) in [
+            (
+                RepresentativeEvent {
+                    sensor: "sensor-0".to_string(),
+                    time: -1,
+                },
+                r#"{"sensor":"sensor-0","time":-1}"#,
+            ),
+            (
+                RepresentativeEvent {
+                    sensor: String::new(),
+                    time: i64::MAX,
+                },
+                r#"{"sensor":"","time":9223372036854775807}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&value).expect("serializes"), json);
+            assert_eq!(
+                serde_json::from_str::<RepresentativeEvent>(json).ok(),
+                Some(value)
+            );
+        }
+        for (shape, json) in [
+            (
+                cluster_novelty().shape,
+                r#"{"Prefix":{"signature":"GET /api"}}"#,
+            ),
+            (
+                cluster_inflow_surge().shape,
+                r#"{"Profile":{"columns":[["method","GET"],["resp_body_len","512"]]}}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&shape).expect("serializes"), json);
+            assert_eq!(serde_json::from_str::<ClusterShape>(json).ok(), Some(shape));
+        }
+        for (detail, json) in [
+            (
+                far_outlier_centroid(),
+                r#"{"Centroid":{"nearest_cluster_id":9,"distance":3.5,"eps":0.5,"top_columns":[["duration",0.75],["orig_bytes",0.25]]}}"#,
+            ),
+            (
+                far_outlier_joint(),
+                r#"{"Joint":{"nearest_cluster_id":4294967295,"distance":0.875,"eps":0.25,"prefix_share":0.375,"numeric_share":0.625,"top_columns":[["uri",0.375],["resp_body_len",0.5],["duration",0.125]]}}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&detail).expect("serializes"), json);
+            assert_eq!(
+                serde_json::from_str::<FarOutlierDetail>(json).ok(),
+                Some(detail)
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&Detail::RepeatedOutlier(repeated_outlier()))
+                .expect("serializes"),
+            r#"{"RepeatedOutlier":{"pattern":"GET /a x","first_seen":-1,"rounds":4,"cumulative":18446744073709551615,"this_round":2,"sources":4294967295,"top_sources":["192.0.2.1","2001:db8::2","6f1d7a52-93c4-4b8e-a0f5-2c7e9b41d308"],"truncated_in_pattern":7}}"#
+        );
+    }
+
+    #[test]
+    fn clustering_details_debug_print_their_strings_as_is() {
+        let rendered = format!("{:?}", repeated_outlier());
+        assert!(rendered.contains(r#"pattern: "GET /a x""#), "{rendered}");
+        assert!(rendered.contains(r#""2001:db8::2""#), "{rendered}");
+        let rendered = format!("{:?}", source_concentrated_outlier());
+        assert!(
+            rendered.contains(r#"top_shapes: ["GET /a x", "17"]"#),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(r#"top_destinations: ["198.51.100.7"]"#),
+            "{rendered}"
+        );
+        let rendered = format!("{:?}", cluster_novelty());
+        assert!(
+            rendered.contains(r#"shape: Prefix { signature: "GET /api" }"#),
+            "{rendered}"
+        );
+        assert!(rendered.contains(r#""192.0.2.2""#), "{rendered}");
+        let rendered = format!("{:?}", cluster_inflow_surge());
+        assert!(
+            rendered.contains(r#"("method", "GET"), ("resp_body_len", "512")"#),
+            "{rendered}"
+        );
+        assert!(rendered.contains(r#"("192.0.2.1", 90)"#), "{rendered}");
+    }
+
+    #[test]
     fn error_is_a_std_error() {
         fn assert_error<E: std::error::Error + Send + Sync + 'static>() {}
         assert_error::<DetectionEventError>();
@@ -4483,7 +5536,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&35_u32),
+                &encode(&39_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -4492,6 +5545,11 @@ mod bincode_tests {
         assert_eq!(
             decode::<DetectionModel>(&[34]),
             DetectionModel::EndpointTelemetryGap
+        );
+        assert_eq!(encode(&DetectionModel::RepeatedOutlier), [35]);
+        assert_eq!(
+            decode::<DetectionModel>(&[38]),
+            DetectionModel::ClusterInflowSurge
         );
     }
 
@@ -5108,11 +6166,260 @@ mod bincode_tests {
 
     #[test]
     fn every_detail_round_trips_through_bincode() {
+        use super::tests::{clustering_details, far_outlier_forms};
         let window_outliers = window_outlier_variants()
             .into_iter()
             .map(Detail::WindowOutlier);
-        for detail in details().into_iter().chain(window_outliers) {
+        let far_outliers = far_outlier_forms().into_iter().map(Detail::FarOutlier);
+        for detail in details()
+            .into_iter()
+            .chain(window_outliers)
+            .chain(clustering_details())
+            .chain(far_outliers)
+        {
             assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+        }
+    }
+
+    /// The clustering details are declared after every existing variant, in
+    /// model order, and each struct encodes its fields in declaration order.
+    #[test]
+    #[allow(clippy::too_many_lines)] // One expected field encoding per clustering detail.
+    fn clustering_details_append_after_every_existing_variant() {
+        use super::tests::{
+            cluster_inflow_surge, cluster_novelty, repeated_outlier, source_concentrated_outlier,
+        };
+        let representatives = |list: &[RepresentativeEvent]| {
+            encode(
+                &list
+                    .iter()
+                    .map(|representative| (&representative.sensor, representative.time))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let shape = |shape: &ClusterShape| match shape {
+            ClusterShape::Prefix { signature } => {
+                let mut bytes = vec![0];
+                bytes.extend(encode(signature));
+                bytes
+            }
+            ClusterShape::Profile { columns } => {
+                let mut bytes = vec![1];
+                bytes.extend(encode(columns));
+                bytes
+            }
+        };
+        let repeated = repeated_outlier();
+        let source = source_concentrated_outlier();
+        let novelty = cluster_novelty();
+        let surge = cluster_inflow_surge();
+        let mut novelty_fields = encode(&(
+            novelty.created_at,
+            novelty.age_seconds,
+            novelty.first_seen,
+            novelty.outlier_rounds,
+            novelty.cumulative,
+            novelty.this_round,
+            novelty.sources,
+            &novelty.top_sources,
+            novelty.truncated_related_ips,
+        ));
+        novelty_fields.extend(shape(&novelty.shape));
+        novelty_fields.extend(representatives(&novelty.representatives));
+        let mut surge_fields = encode(&(
+            surge.inflow,
+            surge.carried_inflow,
+            surge.expected,
+            surge.ratio,
+            &surge.top_sources,
+            surge.truncated_related_ips,
+        ));
+        surge_fields.extend(shape(&surge.shape));
+        surge_fields.extend(representatives(&surge.representatives));
+        let mut source_fields = encode(&(
+            source.outliers,
+            source.events,
+            source.base_rate,
+            source.distinct_shapes,
+            &source.top_shapes,
+            &source.top_destinations,
+        ));
+        source_fields.extend(representatives(&source.representatives));
+        for (tag, detail, fields) in [
+            (
+                35_u8,
+                Detail::RepeatedOutlier(repeated.clone()),
+                encode(&(
+                    &repeated.pattern,
+                    repeated.first_seen,
+                    repeated.rounds,
+                    repeated.cumulative,
+                    repeated.this_round,
+                    repeated.sources,
+                    &repeated.top_sources,
+                    repeated.truncated_in_pattern,
+                )),
+            ),
+            (
+                36,
+                Detail::SourceConcentratedOutlier(source.clone()),
+                source_fields,
+            ),
+            (37, Detail::ClusterNovelty(novelty.clone()), novelty_fields),
+            (38, Detail::ClusterInflowSurge(surge.clone()), surge_fields),
+        ] {
+            let mut expected = vec![tag];
+            expected.extend(fields);
+            assert_eq!(encode(&detail), expected, "{detail:?}");
+            assert_eq!(decode::<Detail>(&expected), detail);
+        }
+
+        // The shared types, byte by byte.
+        let representative = RepresentativeEvent {
+            sensor: "s".to_string(),
+            time: -1,
+        };
+        assert_eq!(encode(&representative), [1, b's', 1]);
+        assert_eq!(decode::<RepresentativeEvent>(&[1, b's', 1]), representative);
+        for (shape, bytes) in [
+            (
+                ClusterShape::Prefix {
+                    signature: "ab".to_string(),
+                },
+                &[0, 2, b'a', b'b'][..],
+            ),
+            (
+                ClusterShape::Profile {
+                    columns: vec![("a".to_string(), "b".to_string())],
+                },
+                &[1, 1, 1, b'a', 1, b'b'][..],
+            ),
+            (
+                ClusterShape::Profile {
+                    columns: Vec::new(),
+                },
+                &[1, 0][..],
+            ),
+        ] {
+            assert_eq!(encode(&shape), bytes, "{shape:?}");
+            assert_eq!(decode::<ClusterShape>(bytes), shape);
+        }
+    }
+
+    /// `Centroid` and `Joint` follow `Prefix`, whose tag stays 0, and each
+    /// encodes its fields in declaration order.
+    #[test]
+    fn far_outlier_forms_append_after_prefix() {
+        use super::tests::far_outlier_forms;
+        let mut tags = Vec::new();
+        for form in far_outlier_forms() {
+            let (tag, fields) = match &form {
+                FarOutlierDetail::Prefix {
+                    nearest_cluster_id,
+                    nearest_signature,
+                    matched_tokens,
+                    prefix_len,
+                    diverged_token,
+                    pattern_count,
+                    truncated_in_pattern,
+                } => (
+                    0_u8,
+                    encode(&(
+                        nearest_cluster_id,
+                        nearest_signature,
+                        matched_tokens,
+                        prefix_len,
+                        diverged_token,
+                        pattern_count,
+                        truncated_in_pattern,
+                    )),
+                ),
+                FarOutlierDetail::Centroid {
+                    nearest_cluster_id,
+                    distance,
+                    eps,
+                    top_columns,
+                } => (1, encode(&(nearest_cluster_id, distance, eps, top_columns))),
+                FarOutlierDetail::Joint {
+                    nearest_cluster_id,
+                    distance,
+                    eps,
+                    prefix_share,
+                    numeric_share,
+                    top_columns,
+                } => (
+                    2,
+                    encode(&(
+                        nearest_cluster_id,
+                        distance,
+                        eps,
+                        prefix_share,
+                        numeric_share,
+                        top_columns,
+                    )),
+                ),
+            };
+            tags.push(tag);
+            let mut expected = vec![tag];
+            expected.extend(fields);
+            assert_eq!(encode(&form), expected, "{form:?}");
+            assert_eq!(decode::<FarOutlierDetail>(&expected), form);
+            let mut wrapped = vec![19];
+            wrapped.extend(&expected);
+            let detail = Detail::FarOutlier(form);
+            assert_eq!(encode(&detail), wrapped);
+            assert_eq!(decode::<Detail>(&wrapped), detail);
+        }
+        assert_eq!(tags, [0, 0, 1, 1, 2, 2]);
+
+        // Byte by byte, with no nearest cluster and no columns.
+        let mut centroid = vec![19, 1, 0];
+        centroid.extend(0.0_f64.to_le_bytes());
+        centroid.extend(0.5_f64.to_le_bytes());
+        centroid.push(0);
+        let mut joint = vec![19, 2, 1, 7];
+        joint.extend(1.0_f64.to_le_bytes());
+        joint.extend(0.25_f64.to_le_bytes());
+        joint.extend(1.0_f64.to_le_bytes());
+        joint.extend(0.0_f64.to_le_bytes());
+        joint.extend([1, 1, b'x']);
+        joint.extend(1.0_f64.to_le_bytes());
+        for (detail, bytes) in [
+            (
+                FarOutlierDetail::Centroid {
+                    nearest_cluster_id: None,
+                    distance: 0.0,
+                    eps: 0.5,
+                    top_columns: Vec::new(),
+                },
+                centroid,
+            ),
+            (
+                FarOutlierDetail::Joint {
+                    nearest_cluster_id: Some(7),
+                    distance: 1.0,
+                    eps: 0.25,
+                    prefix_share: 1.0,
+                    numeric_share: 0.0,
+                    top_columns: vec![("x".to_string(), 1.0)],
+                },
+                joint,
+            ),
+        ] {
+            let detail = Detail::FarOutlier(detail);
+            assert_eq!(encode(&detail), bytes, "{detail:?}");
+            assert_eq!(decode::<Detail>(&bytes), detail);
+        }
+    }
+
+    #[test]
+    fn clustering_events_round_trip_through_bincode() {
+        use super::tests::{clustering_details, event_with, far_outlier_forms};
+        let far_outliers = far_outlier_forms().into_iter().map(Detail::FarOutlier);
+        for detail in clustering_details().into_iter().chain(far_outliers) {
+            let event = event_with(detail);
+            assert_eq!(event.validate(), Ok(()));
+            assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
         }
     }
 
@@ -5159,18 +6466,18 @@ mod bincode_tests {
         ));
 
         // Every detail variant appears, by its encoded tag; the three signature
-        // events, two ARP/DHCP events, three indicator/agentic events and six
-        // host events follow it.
+        // events, two ARP/DHCP events, three indicator/agentic events, six
+        // host events and four raw-event clustering events follow it.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
             .collect();
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
-        assert_eq!(appended, (21..35).map(Some).collect::<Vec<_>>());
+        assert_eq!(appended, (21..39).map(Some).collect::<Vec<_>>());
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..35).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..39).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 
