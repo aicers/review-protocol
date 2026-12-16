@@ -59,7 +59,7 @@ uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
 # Exercise interoperability with the previous public session API.
-review-protocol-previous = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", rev = "2196acd4509e58f6ee288735d30a6e96224632f6", features = ["server"] }
+review-protocol-previous = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", tag = "0.46.0", features = ["server"] }
 # Checks `types::RawEventKind`, and the fields of the host header, Sysmon, log,
 # AMSI, ETW and network `Http`, `Arp` and `Dns` copies, and `HostStateValue`,
 # in `types::raw_event`. Copies keep the layouts documented there; `Dns` and
