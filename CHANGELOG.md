@@ -5,6 +5,20 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.47.0](https://github.com/aicers/review-protocol/compare/0.46.0...0.47.0) - 2026-12-16
+
+### Added
+
+- [**breaking**] add raw-event clustering detection models and FarOutlier centroid and joint-distance forms ([#446](https://github.com/aicers/review-protocol/pull/446))
+
+### Other
+
+- *(deps)* pin the previous-release test dependency by its 0.46.0 tag ([#448](https://github.com/aicers/review-protocol/pull/448))
+- *(session)* [**breaking**] derive handshake versions from the linked library ([#443](https://github.com/aicers/review-protocol/pull/443))
+- *(deps)* update oinq to 0.15.0 ([#427](https://github.com/aicers/review-protocol/pull/427))
+- *(deps)* bump release-plz/action from 0.5.148 to 0.5.149 in the github-actions-minor-patch group ([#439](https://github.com/aicers/review-protocol/pull/439))
+- *(deps)* bump giganto-client from 0.36.0 to 0.37.0 ([#441](https://github.com/aicers/review-protocol/pull/441))
+
 ## [0.46.0](https://github.com/aicers/review-protocol/compare/0.45.0...0.46.0) - 2026-12-09
 
 ### Added
