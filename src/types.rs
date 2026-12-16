@@ -32,16 +32,18 @@ pub use self::dai::{
     DaiStoreAck,
 };
 pub use self::detection::{
-    ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, DefenderAlertDetail,
-    Detail, DetectionEvent, DetectionEventError, DetectionModel, EndpointRole,
-    EndpointTelemetryGapDetail, ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail,
-    HostLogonBruteForceDetail, HostStateChange, HostStateChangeDetail, IndicatorContext,
-    IndicatorKind, IndicatorMatchDetail, KerberoastingDetail, LabelDbMatchDetail,
-    LdapBruteForceDetail, MAX_RELATED_IPS, MultiHostPortScanDetail, PasswordSprayDetail,
-    PasswordSpraySuccess, PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp,
-    RepeatedHttpSessionsDetail, RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource,
-    SlotDeviation, Target, ThreatRole, TimeWindow, UnusualDestinationPatternDetail,
-    WatchlistMatchDetail, WindowOutlierDetail, WindowOutlierViolation,
+    ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,
+    ClusterShape, CryptocurrencyMiningPoolDetail, DefenderAlertDetail, Detail, DetectionEvent,
+    DetectionEventError, DetectionModel, EndpointRole, EndpointTelemetryGapDetail,
+    ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, HostLogonBruteForceDetail,
+    HostStateChange, HostStateChangeDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail,
+    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_RELATED_IPS,
+    MAX_REPRESENTATIVES, MultiHostPortScanDetail, PasswordSprayDetail, PasswordSpraySuccess,
+    PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail,
+    RepeatedOutlierDetail, RepresentativeEvent, RogueDhcpServerDetail, SignatureMatchDetail,
+    SignatureSource, SlotDeviation, SourceConcentratedOutlierDetail, Target, ThreatRole,
+    TimeWindow, UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail,
+    WindowOutlierViolation,
 };
 
 /// A request to delete data belonging to a customer from a service.

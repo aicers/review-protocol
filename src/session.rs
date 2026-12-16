@@ -373,11 +373,17 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.61.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.61.0` turns each entry of the `GetEngineEndpoints` answer
-//! from an endpoint id into an `EngineEndpoint` carrying the id and the
-//! SHA-256 digests of the endpoint's policy Sysmon configurations, so the
-//! answer's bytes differ from `0.60.0`, with no old-engine fallback.
+//! The protocol is `0.62.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.62.0` adds the raw-event clustering detection models 35–38,
+//! `RepeatedOutlier`, `SourceConcentratedOutlier`, `ClusterNovelty` and
+//! `ClusterInflowSurge`, with their details, appended after every existing
+//! `Detail` variant; the `RepresentativeEvent` and `ClusterShape` types they
+//! carry; and the `FarOutlierDetail::Centroid` and `Joint` forms, appended
+//! after `Prefix`. Every existing payload keeps its bytes. `0.61.0` turns
+//! each entry of the `GetEngineEndpoints` answer from an endpoint id into an
+//! `EngineEndpoint` carrying the id and the SHA-256 digests of the endpoint's
+//! policy Sysmon configurations, so the answer's bytes differ from `0.60.0`,
+//! with no old-engine fallback.
 //! `0.60.0` adds managed config to `node.package`: `Install` gains a
 //! trailing `managed_config`, `PackageState` gains a trailing
 //! `managed_config_digest` and `managed_config_listen_port`, so their bytes
