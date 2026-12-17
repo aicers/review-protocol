@@ -3,7 +3,7 @@
 //!
 //! Each struct copies, field for field, the ingest struct of the same kind
 //! in giganto-client
-//! (`giganto_client::ingest::{network, sysmon, netflow, endpoint, log}`);
+//! (`giganto_client::ingest::{network, sysmon, netflow, endpoint, endpoint_verdict, log}`);
 //! each struct's documentation names the giganto-client struct it copies.
 //!
 //! The copies follow different giganto-client tags:
@@ -5343,7 +5343,8 @@ mod giganto_field_mapping {
             mapped += 1;
         }
         // 22 Sysmon bodies with and without headers, 3 logs, and 2 E1d
-        // log bodies with all optional fields present and absent.
+        // log bodies with all optional fields present and absent, plus the
+        // endpoint verdict body.
         assert_eq!(mapped, 22 * 2 + 3 + 2 * 2 + 1);
     }
 

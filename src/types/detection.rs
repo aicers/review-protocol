@@ -209,8 +209,6 @@ pub enum DetectionModel {
     /// The score comes from the list unless the indicator has its own score.
     /// Domain and URL indicators use [`EventCategory::InitialAccess`]; IP,
     /// JA3 and User-Agent indicators use [`EventCategory::CommandAndControl`].
-    /// SHA-256 indicators use [`EventCategory::Execution`] and the host record
-    /// target described by [`IndicatorMatchDetail`].
     AgenticAttackIndicator = 26,
     /// Failed logons to one account on one endpoint, read from its host
     /// records.
@@ -2335,7 +2333,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 39] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 41] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -2375,6 +2373,8 @@ mod tests {
         (DetectionModel::SourceConcentratedOutlier, 36),
         (DetectionModel::ClusterNovelty, 37),
         (DetectionModel::ClusterInflowSurge, 38),
+        (DetectionModel::EndpointVerdict, 39),
+        (DetectionModel::CustomerFirstSeenBinary, 40),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -2706,6 +2706,9 @@ mod tests {
             Detail::ClusterNovelty(cluster_novelty()),
             Detail::ClusterInflowSurge(cluster_inflow_surge()),
         ]
+        .into_iter()
+        .chain(endpoint_details())
+        .collect()
     }
 
     /// The id of the domain controller in [`kerberoasting`].
@@ -4424,7 +4427,7 @@ mod tests {
             );
         }
         // 22 Sysmon bodies with headers, 3 logs, and AMSI/ETW with
-        // optional fields present and absent.
+        // optional fields present and absent, plus the endpoint verdict body.
         assert_eq!(checked, 22 + 3 + 2 * 2 + 1);
     }
 
@@ -6749,17 +6752,18 @@ mod bincode_tests {
 
         // Every detail variant appears, by its encoded tag; the three signature
         // events, two ARP/DHCP events, three indicator/agentic events, six
-        // host events and four raw-event clustering events follow it.
+        // host events, four raw-event clustering events and two endpoint
+        // verdict/binary events follow it.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
             .collect();
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
-        assert_eq!(appended, (21..39).map(Some).collect::<Vec<_>>());
+        assert_eq!(appended, (21..41).map(Some).collect::<Vec<_>>());
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..39).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..41).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 
