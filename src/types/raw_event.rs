@@ -4883,33 +4883,81 @@ mod giganto_field_mapping {
     fn verdict_record(
         value: giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord,
     ) -> EndpointVerdictRecord {
+        use giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord as Record;
+
         match value {
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::ProcessCreate(value) => EndpointVerdictRecord::ProcessCreate(Box::new(process_create(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::FileCreateTime(value) => EndpointVerdictRecord::FileCreateTime(Box::new(file_create_time(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::NetworkConnect(value) => EndpointVerdictRecord::NetworkConnect(Box::new(network_connect(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::ProcessTerminate(value) => EndpointVerdictRecord::ProcessTerminate(Box::new(process_terminate(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::DriverLoad(value) => EndpointVerdictRecord::DriverLoad(Box::new(driver_load(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::ImageLoad(value) => EndpointVerdictRecord::ImageLoad(Box::new(image_load(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::CreateRemoteThread(value) => EndpointVerdictRecord::CreateRemoteThread(Box::new(create_remote_thread(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::RawAccessRead(value) => EndpointVerdictRecord::RawAccessRead(Box::new(raw_access_read(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::ProcessAccess(value) => EndpointVerdictRecord::ProcessAccess(Box::new(process_access(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::FileCreate(value) => EndpointVerdictRecord::FileCreate(Box::new(file_create(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::RegistryObjectAddDel(value) => EndpointVerdictRecord::RegistryObjectAddDel(Box::new(registry_object_add_del(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::RegistryValueSet(value) => EndpointVerdictRecord::RegistryValueSet(Box::new(registry_value_set(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::RegistryKeyRename(value) => EndpointVerdictRecord::RegistryKeyRename(Box::new(registry_key_rename(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::FileCreateStreamHash(value) => EndpointVerdictRecord::FileCreateStreamHash(Box::new(file_create_stream_hash(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::PipeEvent(value) => EndpointVerdictRecord::PipeEvent(Box::new(pipe_event(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::DnsQuery(value) => EndpointVerdictRecord::DnsQuery(Box::new(dns_query(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::FileDelete(value) => EndpointVerdictRecord::FileDelete(Box::new(file_delete(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::ProcessTamper(value) => EndpointVerdictRecord::ProcessTamper(Box::new(process_tamper(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::FileDeleteDetected(value) => EndpointVerdictRecord::FileDeleteDetected(Box::new(file_delete_detected(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::SysmonServiceStateChange(value) => EndpointVerdictRecord::SysmonServiceStateChange(Box::new(sysmon_service_state_change(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::SysmonConfigChange(value) => EndpointVerdictRecord::SysmonConfigChange(Box::new(sysmon_config_change(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::SysmonError(value) => EndpointVerdictRecord::SysmonError(Box::new(sysmon_error(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::WindowsEventLog(value) => EndpointVerdictRecord::WindowsEventLog(Box::new(windows_event_log(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::Journald(value) => EndpointVerdictRecord::Journald(Box::new(journald(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::Auditd(value) => EndpointVerdictRecord::Auditd(Box::new(auditd(*value))),
-            giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord::Amsi(value) => EndpointVerdictRecord::Amsi(Box::new(amsi(*value))),
+            Record::ProcessCreate(value) => {
+                EndpointVerdictRecord::ProcessCreate(Box::new(process_create(*value)))
+            }
+            Record::FileCreateTime(value) => {
+                EndpointVerdictRecord::FileCreateTime(Box::new(file_create_time(*value)))
+            }
+            Record::NetworkConnect(value) => {
+                EndpointVerdictRecord::NetworkConnect(Box::new(network_connect(*value)))
+            }
+            Record::ProcessTerminate(value) => {
+                EndpointVerdictRecord::ProcessTerminate(Box::new(process_terminate(*value)))
+            }
+            Record::DriverLoad(value) => {
+                EndpointVerdictRecord::DriverLoad(Box::new(driver_load(*value)))
+            }
+            Record::ImageLoad(value) => {
+                EndpointVerdictRecord::ImageLoad(Box::new(image_load(*value)))
+            }
+            Record::CreateRemoteThread(value) => {
+                EndpointVerdictRecord::CreateRemoteThread(Box::new(create_remote_thread(*value)))
+            }
+            Record::RawAccessRead(value) => {
+                EndpointVerdictRecord::RawAccessRead(Box::new(raw_access_read(*value)))
+            }
+            Record::ProcessAccess(value) => {
+                EndpointVerdictRecord::ProcessAccess(Box::new(process_access(*value)))
+            }
+            Record::FileCreate(value) => {
+                EndpointVerdictRecord::FileCreate(Box::new(file_create(*value)))
+            }
+            Record::RegistryObjectAddDel(value) => EndpointVerdictRecord::RegistryObjectAddDel(
+                Box::new(registry_object_add_del(*value)),
+            ),
+            Record::RegistryValueSet(value) => {
+                EndpointVerdictRecord::RegistryValueSet(Box::new(registry_value_set(*value)))
+            }
+            Record::RegistryKeyRename(value) => {
+                EndpointVerdictRecord::RegistryKeyRename(Box::new(registry_key_rename(*value)))
+            }
+            Record::FileCreateStreamHash(value) => EndpointVerdictRecord::FileCreateStreamHash(
+                Box::new(file_create_stream_hash(*value)),
+            ),
+            Record::PipeEvent(value) => {
+                EndpointVerdictRecord::PipeEvent(Box::new(pipe_event(*value)))
+            }
+            Record::DnsQuery(value) => EndpointVerdictRecord::DnsQuery(Box::new(dns_query(*value))),
+            Record::FileDelete(value) => {
+                EndpointVerdictRecord::FileDelete(Box::new(file_delete(*value)))
+            }
+            Record::ProcessTamper(value) => {
+                EndpointVerdictRecord::ProcessTamper(Box::new(process_tamper(*value)))
+            }
+            Record::FileDeleteDetected(value) => {
+                EndpointVerdictRecord::FileDeleteDetected(Box::new(file_delete_detected(*value)))
+            }
+            Record::SysmonServiceStateChange(value) => {
+                EndpointVerdictRecord::SysmonServiceStateChange(Box::new(
+                    sysmon_service_state_change(*value),
+                ))
+            }
+            Record::SysmonConfigChange(value) => {
+                EndpointVerdictRecord::SysmonConfigChange(Box::new(sysmon_config_change(*value)))
+            }
+            Record::SysmonError(value) => {
+                EndpointVerdictRecord::SysmonError(Box::new(sysmon_error(*value)))
+            }
+            Record::WindowsEventLog(value) => {
+                EndpointVerdictRecord::WindowsEventLog(Box::new(windows_event_log(*value)))
+            }
+            Record::Journald(value) => EndpointVerdictRecord::Journald(Box::new(journald(*value))),
+            Record::Auditd(value) => EndpointVerdictRecord::Auditd(Box::new(auditd(*value))),
+            Record::Amsi(value) => EndpointVerdictRecord::Amsi(Box::new(amsi(*value))),
         }
     }
 
@@ -4938,6 +4986,31 @@ mod giganto_field_mapping {
             "{copy:?} field and variant order",
         );
         assert_eq!(&convert(giganto), copy);
+    }
+
+    /// Checks decoding as well as encoding, including all nested evidence bodies.
+    fn assert_verdict_maps(copy: &EndpointVerdict) {
+        assert_maps(copy, endpoint_verdict);
+        let json = serde_json::to_vec(copy).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<EndpointVerdict>(&json).unwrap(),
+            *copy
+        );
+        #[cfg(any(feature = "client", feature = "server"))]
+        {
+            let config = bincode::config::standard();
+            let bytes = bincode::serde::encode_to_vec(copy, config).unwrap();
+            let (decoded, used): (EndpointVerdict, usize) =
+                bincode::serde::decode_from_slice(&bytes, config).unwrap();
+            assert_eq!(decoded, *copy);
+            assert_eq!(used, bytes.len());
+            let (upstream, used): (
+                giganto_client::ingest::endpoint_verdict::EndpointVerdict,
+                usize,
+            ) = bincode::serde::decode_from_slice(&bytes, config).unwrap();
+            assert_eq!(endpoint_verdict(upstream), *copy);
+            assert_eq!(used, bytes.len());
+        }
     }
 
     #[test]
@@ -5022,12 +5095,12 @@ mod giganto_field_mapping {
             let mut full = super::tests::verdict();
             full.record = Some(record);
             full.record_truncated = Some(true);
-            assert_maps(&full, endpoint_verdict);
+            assert_verdict_maps(&full);
         }
         assert_eq!(count, 26);
         let mut excluded = super::tests::verdict();
         excluded.reason = EndpointVerdictReason::FieldsExcluded;
-        assert_maps(&excluded, endpoint_verdict);
+        assert_verdict_maps(&excluded);
         let mut summary = super::tests::verdict();
         summary.reason = EndpointVerdictReason::Summary;
         summary.rule = None;
@@ -5055,7 +5128,7 @@ mod giganto_field_mapping {
                 count: 6,
             },
         ];
-        assert_maps(&summary, endpoint_verdict);
+        assert_verdict_maps(&summary);
         for reason in [
             "not_sent",
             "fields_excluded",
@@ -5074,7 +5147,7 @@ mod giganto_field_mapping {
         let rule = excluded.rule.as_mut().unwrap();
         rule.source = "future_source".to_string();
         rule.severity = "future_severity".to_string();
-        assert_maps(&excluded, endpoint_verdict);
+        assert_verdict_maps(&excluded);
     }
 
     #[test]

@@ -1752,8 +1752,9 @@ impl DetectionEvent {
     ///     (`endpoint_id.to_string()`).
     /// 12. For [`Target::RawEvent`] whose body has a host header (a Sysmon
     ///     body whose `endpoint` is `Some`, or a [`WindowsEventLog`],
-    ///     [`Journald`], [`Auditd`], [`super::raw_event::Amsi`] or
-    ///     [`super::raw_event::Etw`] or [`super::raw_event::EndpointVerdict`] body): `sensor` equals the header's
+    ///     [`Journald`], [`Auditd`], [`super::raw_event::Amsi`],
+    ///     [`super::raw_event::Etw`] or [`super::raw_event::EndpointVerdict`]
+    ///     body): `sensor` equals the header's
     ///     `endpoint_id` as a lowercase hyphenated UUID string. A Sysmon body
     ///     whose `endpoint` is `None` is not checked by this rule, and a
     ///     Sysmon body's `agent_id` is never compared.
