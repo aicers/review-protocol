@@ -3,7 +3,7 @@
 //!
 //! Each struct copies, field for field, the ingest struct of the same kind
 //! in giganto-client
-//! (`giganto_client::ingest::{network, sysmon, netflow, endpoint, log}`);
+//! (`giganto_client::ingest::{network, sysmon, netflow, endpoint, endpoint_verdict, log}`);
 //! each struct's documentation names the giganto-client struct it copies.
 //!
 //! The copies follow different giganto-client tags:
@@ -29,6 +29,7 @@
 //!   [`Amsi`] and [`Etw`] follow tag `0.35.0`.
 //! - [`Kerberos`] and [`Dhcp`] follow tag `0.29.2` by deliberate exception:
 //!   the fields giganto-client `0.30.0` appended to them are not copied.
+//! - [`EndpointVerdict`] and its inner types follow tag `0.38.0`.
 //! - Every other copy follows tag `0.29.2`.
 //!
 //! Time fields are nanosecond `i64`, as in giganto-client.
@@ -43,6 +44,263 @@ use std::{fmt, net::IpAddr};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+/// An endpoint rule verdict or per-minute summary, copying
+/// giganto-client `0.38.0`'s `ingest::endpoint_verdict::EndpointVerdict`.
+///
+/// Giganto builds this from a record senta has already validated; this type
+/// does not enforce field presence. Summaries omit verdict-only fields,
+/// including the optional evidence identifiers and body. The process GUIDs,
+/// image, target filename, SHA-256 and event record ID are absent in summaries
+/// and are populated in verdicts only when available in the evidence.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EndpointVerdict {
+    /// The verdict identifier.
+    pub verdict_id: Uuid,
+    /// The verdict reason, or `Summary` for a per-minute summary.
+    pub reason: EndpointVerdictReason,
+    /// The rule pack SHA-256, as 64 lowercase hexadecimal characters.
+    pub pack_sha256: String,
+    /// The version of the signed document pointing at the pack.
+    pub pack_version: u64,
+    /// The Hog rule revision used to build the pack.
+    pub hog_revision: u64,
+    /// The matching rule; absent only in a summary.
+    pub rule: Option<EndpointVerdictRule>,
+    /// The evidence senta kind number; absent only in a summary.
+    pub matched_kind: Option<u16>,
+    /// The matching Giganto field names, without values; empty only in a summary.
+    pub matched_fields: Vec<String>,
+    /// Whether a matched value hit senta's length limit; absent only in a summary.
+    pub value_truncated: Option<bool>,
+    /// The senta repetition key; absent only in a summary.
+    pub dedup_key: Option<Vec<u8>>,
+    /// The process GUID in uppercase, braced Sysmon notation, when available.
+    pub process_guid: Option<String>,
+    /// The parent GUID in uppercase, braced Sysmon notation, when available.
+    pub parent_process_guid: Option<String>,
+    /// The evidence image, when available.
+    pub image: Option<String>,
+    /// The evidence target filename, when available.
+    pub target_filename: Option<String>,
+    /// The evidence Hashes SHA-256, as 64 lowercase hexadecimal characters, when available.
+    pub sha256: Option<String>,
+    /// The event log record ID, when available.
+    pub event_record_id: Option<u64>,
+    /// The evidence body; present only for `NotSent` when senta supplied it.
+    pub record: Option<EndpointVerdictRecord>,
+    /// Whether the evidence body was truncated; present exactly when `record` is.
+    pub record_truncated: Option<bool>,
+    /// The endpoint action; absent only in a summary.
+    pub action: Option<EndpointVerdictAction>,
+    /// The summarized minute start, in ns since the Unix epoch; present only in a summary.
+    pub minute: Option<i64>,
+    /// The per-rule drop counts; non-empty only in a summary.
+    pub dropped: Vec<DroppedVerdicts>,
+    /// The verdict record's endpoint header.
+    pub endpoint: EndpointHeader,
+}
+
+/// A matching rule's metadata.
+///
+/// Known sources are `sigma_hq` and `sigma_hq_emerging`; known severities are
+/// `informational`, `low`, `medium`, `high`, and `critical`. Other strings are
+/// preserved as received.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EndpointVerdictRule {
+    /// The rule source, preserving values beyond the known Sigma sources.
+    pub source: String,
+    /// The rule identifier within its source.
+    pub source_rule_id: String,
+    /// The version of the source rule.
+    pub source_version: String,
+    /// The rule title.
+    pub title: String,
+    /// The severity, preserving values beyond the known severity levels.
+    pub severity: String,
+    /// The rule author, when supplied.
+    pub author: Option<String>,
+    /// The rule license, when supplied.
+    pub license: Option<String>,
+    /// The techniques associated with the rule.
+    pub techniques: Vec<String>,
+    /// The tactics associated with the rule.
+    pub tactics: Vec<String>,
+}
+
+/// A per-rule count of dropped verdicts.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DroppedVerdicts {
+    /// The dropped rule's source.
+    pub source: String,
+    /// The dropped rule's identifier within its source.
+    pub source_rule_id: String,
+    /// The number of verdicts dropped for this rule in the summarized minute.
+    pub count: u64,
+}
+
+/// An endpoint verdict reason, preserving unknown strings in `Other`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum EndpointVerdictReason {
+    /// The evidence record was not sent.
+    NotSent,
+    /// Matching fields were excluded from the sent record.
+    FieldsExcluded,
+    /// Matching fields changed in the sent record.
+    FieldsChanged,
+    /// A per-minute summary of dropped verdicts.
+    Summary,
+    /// An unrecognized wire value, preserved verbatim.
+    Other(String),
+}
+
+impl fmt::Display for EndpointVerdictReason {
+    fn fmt(&self, f: &mut fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::NotSent => f.write_str("not_sent"),
+            Self::FieldsExcluded => f.write_str("fields_excluded"),
+            Self::FieldsChanged => f.write_str("fields_changed"),
+            Self::Summary => f.write_str("summary"),
+            Self::Other(value) => f.write_str(value),
+        }
+    }
+}
+
+impl From<&str> for EndpointVerdictReason {
+    fn from(value: &str) -> Self {
+        match value {
+            "not_sent" => Self::NotSent,
+            "fields_excluded" => Self::FieldsExcluded,
+            "fields_changed" => Self::FieldsChanged,
+            "summary" => Self::Summary,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+/// An endpoint verdict action, preserving unknown strings in `Other`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum EndpointVerdictAction {
+    /// No action was taken.
+    None,
+    /// An unrecognized wire value, preserved verbatim.
+    Other(String),
+}
+
+impl fmt::Display for EndpointVerdictAction {
+    fn fmt(&self, f: &mut fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::None => f.write_str("none"),
+            Self::Other(value) => f.write_str(value),
+        }
+    }
+}
+
+impl From<&str> for EndpointVerdictAction {
+    fn from(value: &str) -> Self {
+        match value {
+            "none" => Self::None,
+            other => Self::Other(other.to_owned()),
+        }
+    }
+}
+
+/// An evidence record stored using its existing per-kind structure.
+///
+/// Giganto fills the inner struct exactly as it would have stored the evidence
+/// had it been sent. Its endpoint header is the verdict's header with `schema`
+/// replaced by the evidence record's schema version. Sysmon structs carry
+/// `Some(endpoint)`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum EndpointVerdictRecord {
+    /// A `ProcessCreate` evidence record.
+    ProcessCreate(Box<ProcessCreate>),
+    /// A `FileCreateTime` evidence record.
+    FileCreateTime(Box<FileCreateTime>),
+    /// A `NetworkConnect` evidence record.
+    NetworkConnect(Box<NetworkConnect>),
+    /// A `ProcessTerminate` evidence record.
+    ProcessTerminate(Box<ProcessTerminate>),
+    /// A `DriverLoad` evidence record.
+    DriverLoad(Box<DriverLoad>),
+    /// An `ImageLoad` evidence record.
+    ImageLoad(Box<ImageLoad>),
+    /// A `CreateRemoteThread` evidence record.
+    CreateRemoteThread(Box<CreateRemoteThread>),
+    /// A `RawAccessRead` evidence record.
+    RawAccessRead(Box<RawAccessRead>),
+    /// A `ProcessAccess` evidence record.
+    ProcessAccess(Box<ProcessAccess>),
+    /// A `FileCreate` evidence record.
+    FileCreate(Box<FileCreate>),
+    /// A `RegistryObjectAddDel` evidence record.
+    RegistryObjectAddDel(Box<RegistryObjectAddDel>),
+    /// A `RegistryValueSet` evidence record.
+    RegistryValueSet(Box<RegistryValueSet>),
+    /// A `RegistryKeyRename` evidence record.
+    RegistryKeyRename(Box<RegistryKeyRename>),
+    /// A `FileCreateStreamHash` evidence record.
+    FileCreateStreamHash(Box<FileCreateStreamHash>),
+    /// A `PipeEvent` evidence record.
+    PipeEvent(Box<PipeEvent>),
+    /// A `DnsQuery` evidence record.
+    DnsQuery(Box<DnsQuery>),
+    /// A `FileDelete` evidence record.
+    FileDelete(Box<FileDelete>),
+    /// A `ProcessTamper` evidence record.
+    ProcessTamper(Box<ProcessTamper>),
+    /// A `FileDeleteDetected` evidence record.
+    FileDeleteDetected(Box<FileDeleteDetected>),
+    /// A `SysmonServiceStateChange` evidence record.
+    SysmonServiceStateChange(Box<SysmonServiceStateChange>),
+    /// A `SysmonConfigChange` evidence record.
+    SysmonConfigChange(Box<SysmonConfigChange>),
+    /// A `SysmonError` evidence record.
+    SysmonError(Box<SysmonError>),
+    /// A `WindowsEventLog` evidence record.
+    WindowsEventLog(Box<WindowsEventLog>),
+    /// A `Journald` evidence record.
+    Journald(Box<Journald>),
+    /// An `Auditd` evidence record.
+    Auditd(Box<Auditd>),
+    /// An `Amsi` evidence record.
+    Amsi(Box<Amsi>),
+}
+
+impl EndpointVerdictRecord {
+    /// Returns the raw event kind of the evidence record.
+    #[must_use]
+    pub fn raw_event_kind(&self) -> super::RawEventKind {
+        match self {
+            Self::ProcessCreate(_) => super::RawEventKind::ProcessCreate,
+            Self::FileCreateTime(_) => super::RawEventKind::FileCreateTime,
+            Self::NetworkConnect(_) => super::RawEventKind::NetworkConnect,
+            Self::ProcessTerminate(_) => super::RawEventKind::ProcessTerminate,
+            Self::DriverLoad(_) => super::RawEventKind::DriverLoad,
+            Self::ImageLoad(_) => super::RawEventKind::ImageLoad,
+            Self::CreateRemoteThread(_) => super::RawEventKind::CreateRemoteThread,
+            Self::RawAccessRead(_) => super::RawEventKind::RawAccessRead,
+            Self::ProcessAccess(_) => super::RawEventKind::ProcessAccess,
+            Self::FileCreate(_) => super::RawEventKind::FileCreate,
+            Self::RegistryObjectAddDel(_) => super::RawEventKind::RegistryObjectAddDel,
+            Self::RegistryValueSet(_) => super::RawEventKind::RegistryValueSet,
+            Self::RegistryKeyRename(_) => super::RawEventKind::RegistryKeyRename,
+            Self::FileCreateStreamHash(_) => super::RawEventKind::FileCreateStreamHash,
+            Self::PipeEvent(_) => super::RawEventKind::PipeEvent,
+            Self::DnsQuery(_) => super::RawEventKind::DnsQuery,
+            Self::FileDelete(_) => super::RawEventKind::FileDelete,
+            Self::ProcessTamper(_) => super::RawEventKind::ProcessTamper,
+            Self::FileDeleteDetected(_) => super::RawEventKind::FileDeleteDetected,
+            Self::SysmonServiceStateChange(_) => super::RawEventKind::SysmonServiceStateChange,
+            Self::SysmonConfigChange(_) => super::RawEventKind::SysmonConfigChange,
+            Self::SysmonError(_) => super::RawEventKind::SysmonError,
+            Self::WindowsEventLog(_) => super::RawEventKind::WindowsEventLog,
+            Self::Journald(_) => super::RawEventKind::Journald,
+            Self::Auditd(_) => super::RawEventKind::Auditd,
+            Self::Amsi(_) => super::RawEventKind::Amsi,
+        }
+    }
+}
 
 /// What a hand-written `Debug` prints in place of a credential field.
 const REDACTED: &str = "<redacted>";
@@ -2054,7 +2312,7 @@ pub(super) mod tests {
     const AUDITD_BYTES: &[u8] = b"curl\0-u\0user:auditd-bytes-secret";
 
     /// The kinds and numbers the schema commits to.
-    const TABLE: [(RawEventKind, u32); 51] = [
+    const TABLE: [(RawEventKind, u32); 52] = [
         (RawEventKind::Conn, 0),
         (RawEventKind::Dns, 1),
         (RawEventKind::Http, 3),
@@ -2105,12 +2363,13 @@ pub(super) mod tests {
         (RawEventKind::HostState, 83),
         (RawEventKind::Amsi, 84),
         (RawEventKind::Etw, 85),
+        (RawEventKind::EndpointVerdict, 86),
         (RawEventKind::SysmonError, 285),
     ];
 
     /// The kinds appended since the original body enum, in
     /// `RawEventBody` declaration order, with their numbers.
-    pub(super) const NEW_KINDS: [(RawEventKind, u32); 14] = [
+    pub(super) const NEW_KINDS: [(RawEventKind, u32); 15] = [
         (RawEventKind::DriverLoad, 36),
         (RawEventKind::CreateRemoteThread, 38),
         (RawEventKind::RawAccessRead, 39),
@@ -2125,6 +2384,7 @@ pub(super) mod tests {
         (RawEventKind::SysmonError, 285),
         (RawEventKind::Amsi, 84),
         (RawEventKind::Etw, 85),
+        (RawEventKind::EndpointVerdict, 86),
     ];
 
     /// Returns every `RawEventKind`, found by scanning the numbers the enum
@@ -2149,7 +2409,7 @@ pub(super) mod tests {
 
     #[test]
     fn try_from_rejects_numbers_outside_the_subset() {
-        for n in [2, 5, 11, 12, 13, 20, 26, 30, 57, 62, 79, 86, 1000, u32::MAX] {
+        for n in [2, 5, 11, 12, 13, 20, 26, 30, 57, 62, 79, 87, 1000, u32::MAX] {
             assert!(RawEventKind::try_from(n).is_err(), "{n} was accepted");
         }
         let accepted = (0..=u32::from(u16::MAX))
@@ -2272,7 +2532,7 @@ pub(super) mod tests {
     #[test]
     fn kinds_exist_in_giganto_client_with_same_number_and_name() {
         let kinds = scanned_kinds();
-        assert_eq!(kinds.len(), 51);
+        assert_eq!(kinds.len(), 52);
         assert!(kinds.contains(&RawEventKind::HostState));
         for kind in kinds {
             let number = u32::from(kind);
@@ -2299,6 +2559,43 @@ pub(super) mod tests {
 
     fn s(value: &str) -> String {
         value.to_string()
+    }
+
+    pub(in crate::types) fn verdict() -> EndpointVerdict {
+        EndpointVerdict {
+            verdict_id: Uuid::from_u128(123),
+            reason: EndpointVerdictReason::NotSent,
+            pack_sha256: "a".repeat(64),
+            pack_version: 42,
+            hog_revision: 99,
+            rule: Some(EndpointVerdictRule {
+                source: s("sigma_hq"),
+                source_rule_id: s("rule"),
+                source_version: s("v1"),
+                title: s("title"),
+                severity: s("high"),
+                author: Some(s("author")),
+                license: Some(s("license")),
+                techniques: strings("T"),
+                tactics: strings("TA"),
+            }),
+            matched_kind: Some(1),
+            matched_fields: strings("field"),
+            value_truncated: Some(true),
+            dedup_key: Some(vec![0, 255]),
+            process_guid: Some(s("process")),
+            parent_process_guid: Some(s("parent")),
+            image: Some(s("image")),
+            target_filename: Some(s("target")),
+            sha256: Some("b".repeat(64)),
+            event_record_id: Some(u64::MAX),
+            record: None,
+            record_truncated: None,
+            action: Some(EndpointVerdictAction::None),
+            minute: None,
+            dropped: vec![],
+            endpoint: endpoint_header(28),
+        }
     }
 
     /// Returns every [`HostStateValue`] variant, the edge values of each
@@ -2422,7 +2719,8 @@ pub(super) mod tests {
             | RawEventBody::Auditd(_)
             | RawEventBody::Arp(_)
             | RawEventBody::Amsi(_)
-            | RawEventBody::Etw(_) => {}
+            | RawEventBody::Etw(_)
+            | RawEventBody::EndpointVerdict(_) => {}
         }
         body
     }
@@ -3584,6 +3882,7 @@ pub(super) mod tests {
                 ],
                 endpoint: endpoint_header(27),
             }),
+            RawEventBody::EndpointVerdict(verdict()),
         ]
     }
 
@@ -4456,6 +4755,212 @@ mod giganto_field_mapping {
         }
     }
 
+    fn endpoint_verdict(
+        value: giganto_client::ingest::endpoint_verdict::EndpointVerdict,
+    ) -> EndpointVerdict {
+        let giganto_client::ingest::endpoint_verdict::EndpointVerdict {
+            verdict_id,
+            reason,
+            pack_sha256,
+            pack_version,
+            hog_revision,
+            rule,
+            matched_kind,
+            matched_fields,
+            value_truncated,
+            dedup_key,
+            process_guid,
+            parent_process_guid,
+            image,
+            target_filename,
+            sha256,
+            event_record_id,
+            record,
+            record_truncated,
+            action,
+            minute,
+            dropped,
+            endpoint,
+        } = value;
+        EndpointVerdict {
+            verdict_id,
+            reason: verdict_reason(reason),
+            pack_sha256,
+            pack_version,
+            hog_revision,
+            rule: rule.map(verdict_rule),
+            matched_kind,
+            matched_fields,
+            value_truncated,
+            dedup_key,
+            process_guid,
+            parent_process_guid,
+            image,
+            target_filename,
+            sha256,
+            event_record_id,
+            record: record.map(verdict_record),
+            record_truncated,
+            action: action.map(verdict_action),
+            minute,
+            dropped: dropped.into_iter().map(dropped_verdicts).collect(),
+            endpoint: header(endpoint),
+        }
+    }
+    fn verdict_rule(
+        value: giganto_client::ingest::endpoint_verdict::EndpointVerdictRule,
+    ) -> EndpointVerdictRule {
+        let giganto_client::ingest::endpoint_verdict::EndpointVerdictRule {
+            source,
+            source_rule_id,
+            source_version,
+            title,
+            severity,
+            author,
+            license,
+            techniques,
+            tactics,
+        } = value;
+        EndpointVerdictRule {
+            source,
+            source_rule_id,
+            source_version,
+            title,
+            severity,
+            author,
+            license,
+            techniques,
+            tactics,
+        }
+    }
+    fn dropped_verdicts(
+        value: giganto_client::ingest::endpoint_verdict::DroppedVerdicts,
+    ) -> DroppedVerdicts {
+        let giganto_client::ingest::endpoint_verdict::DroppedVerdicts {
+            source,
+            source_rule_id,
+            count,
+        } = value;
+        DroppedVerdicts {
+            source,
+            source_rule_id,
+            count,
+        }
+    }
+    fn verdict_reason(
+        value: giganto_client::ingest::endpoint_verdict::EndpointVerdictReason,
+    ) -> EndpointVerdictReason {
+        match value {
+            giganto_client::ingest::endpoint_verdict::EndpointVerdictReason::NotSent => {
+                EndpointVerdictReason::NotSent
+            }
+            giganto_client::ingest::endpoint_verdict::EndpointVerdictReason::FieldsExcluded => {
+                EndpointVerdictReason::FieldsExcluded
+            }
+            giganto_client::ingest::endpoint_verdict::EndpointVerdictReason::FieldsChanged => {
+                EndpointVerdictReason::FieldsChanged
+            }
+            giganto_client::ingest::endpoint_verdict::EndpointVerdictReason::Summary => {
+                EndpointVerdictReason::Summary
+            }
+            giganto_client::ingest::endpoint_verdict::EndpointVerdictReason::Other(value) => {
+                EndpointVerdictReason::Other(value)
+            }
+        }
+    }
+    fn verdict_action(
+        value: giganto_client::ingest::endpoint_verdict::EndpointVerdictAction,
+    ) -> EndpointVerdictAction {
+        match value {
+            giganto_client::ingest::endpoint_verdict::EndpointVerdictAction::None => {
+                EndpointVerdictAction::None
+            }
+            giganto_client::ingest::endpoint_verdict::EndpointVerdictAction::Other(value) => {
+                EndpointVerdictAction::Other(value)
+            }
+        }
+    }
+    fn verdict_record(
+        value: giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord,
+    ) -> EndpointVerdictRecord {
+        use giganto_client::ingest::endpoint_verdict::EndpointVerdictRecord as Record;
+
+        match value {
+            Record::ProcessCreate(value) => {
+                EndpointVerdictRecord::ProcessCreate(Box::new(process_create(*value)))
+            }
+            Record::FileCreateTime(value) => {
+                EndpointVerdictRecord::FileCreateTime(Box::new(file_create_time(*value)))
+            }
+            Record::NetworkConnect(value) => {
+                EndpointVerdictRecord::NetworkConnect(Box::new(network_connect(*value)))
+            }
+            Record::ProcessTerminate(value) => {
+                EndpointVerdictRecord::ProcessTerminate(Box::new(process_terminate(*value)))
+            }
+            Record::DriverLoad(value) => {
+                EndpointVerdictRecord::DriverLoad(Box::new(driver_load(*value)))
+            }
+            Record::ImageLoad(value) => {
+                EndpointVerdictRecord::ImageLoad(Box::new(image_load(*value)))
+            }
+            Record::CreateRemoteThread(value) => {
+                EndpointVerdictRecord::CreateRemoteThread(Box::new(create_remote_thread(*value)))
+            }
+            Record::RawAccessRead(value) => {
+                EndpointVerdictRecord::RawAccessRead(Box::new(raw_access_read(*value)))
+            }
+            Record::ProcessAccess(value) => {
+                EndpointVerdictRecord::ProcessAccess(Box::new(process_access(*value)))
+            }
+            Record::FileCreate(value) => {
+                EndpointVerdictRecord::FileCreate(Box::new(file_create(*value)))
+            }
+            Record::RegistryObjectAddDel(value) => EndpointVerdictRecord::RegistryObjectAddDel(
+                Box::new(registry_object_add_del(*value)),
+            ),
+            Record::RegistryValueSet(value) => {
+                EndpointVerdictRecord::RegistryValueSet(Box::new(registry_value_set(*value)))
+            }
+            Record::RegistryKeyRename(value) => {
+                EndpointVerdictRecord::RegistryKeyRename(Box::new(registry_key_rename(*value)))
+            }
+            Record::FileCreateStreamHash(value) => EndpointVerdictRecord::FileCreateStreamHash(
+                Box::new(file_create_stream_hash(*value)),
+            ),
+            Record::PipeEvent(value) => {
+                EndpointVerdictRecord::PipeEvent(Box::new(pipe_event(*value)))
+            }
+            Record::DnsQuery(value) => EndpointVerdictRecord::DnsQuery(Box::new(dns_query(*value))),
+            Record::FileDelete(value) => {
+                EndpointVerdictRecord::FileDelete(Box::new(file_delete(*value)))
+            }
+            Record::ProcessTamper(value) => {
+                EndpointVerdictRecord::ProcessTamper(Box::new(process_tamper(*value)))
+            }
+            Record::FileDeleteDetected(value) => {
+                EndpointVerdictRecord::FileDeleteDetected(Box::new(file_delete_detected(*value)))
+            }
+            Record::SysmonServiceStateChange(value) => {
+                EndpointVerdictRecord::SysmonServiceStateChange(Box::new(
+                    sysmon_service_state_change(*value),
+                ))
+            }
+            Record::SysmonConfigChange(value) => {
+                EndpointVerdictRecord::SysmonConfigChange(Box::new(sysmon_config_change(*value)))
+            }
+            Record::SysmonError(value) => {
+                EndpointVerdictRecord::SysmonError(Box::new(sysmon_error(*value)))
+            }
+            Record::WindowsEventLog(value) => {
+                EndpointVerdictRecord::WindowsEventLog(Box::new(windows_event_log(*value)))
+            }
+            Record::Journald(value) => EndpointVerdictRecord::Journald(Box::new(journald(*value))),
+            Record::Auditd(value) => EndpointVerdictRecord::Auditd(Box::new(auditd(*value))),
+            Record::Amsi(value) => EndpointVerdictRecord::Amsi(Box::new(amsi(*value))),
+        }
+    }
+
     /// Checks that `copy` maps from giganto-client's struct `G` field for
     /// field: the giganto-client value read from `copy`'s JSON serializes to
     /// the same JSON, so the two declare the same fields in the same order
@@ -4481,6 +4986,202 @@ mod giganto_field_mapping {
             "{copy:?} field and variant order",
         );
         assert_eq!(&convert(giganto), copy);
+    }
+
+    /// Checks decoding as well as encoding, including all nested evidence bodies.
+    fn assert_verdict_maps(copy: &EndpointVerdict) {
+        assert_maps(copy, endpoint_verdict);
+        let json = serde_json::to_vec(copy).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<EndpointVerdict>(&json).unwrap(),
+            *copy
+        );
+        #[cfg(any(feature = "client", feature = "server"))]
+        {
+            let config = bincode::config::standard();
+            let bytes = bincode::serde::encode_to_vec(copy, config).unwrap();
+            let (decoded, used): (EndpointVerdict, usize) =
+                bincode::serde::decode_from_slice(&bytes, config).unwrap();
+            assert_eq!(decoded, *copy);
+            assert_eq!(used, bytes.len());
+            let (upstream, used): (
+                giganto_client::ingest::endpoint_verdict::EndpointVerdict,
+                usize,
+            ) = bincode::serde::decode_from_slice(&bytes, config).unwrap();
+            assert_eq!(endpoint_verdict(upstream), *copy);
+            assert_eq!(used, bytes.len());
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // Exercises every evidence variant and verdict form.
+    fn verdict_copies_and_nested_records() {
+        let mut count = 0;
+        for body in bodies() {
+            let record = match body {
+                RawEventBody::ProcessCreate(value) => {
+                    EndpointVerdictRecord::ProcessCreate(Box::new(value))
+                }
+                RawEventBody::FileCreateTime(value) => {
+                    EndpointVerdictRecord::FileCreateTime(Box::new(value))
+                }
+                RawEventBody::NetworkConnect(value) => {
+                    EndpointVerdictRecord::NetworkConnect(Box::new(value))
+                }
+                RawEventBody::ProcessTerminate(value) => {
+                    EndpointVerdictRecord::ProcessTerminate(Box::new(value))
+                }
+                RawEventBody::DriverLoad(value) => {
+                    EndpointVerdictRecord::DriverLoad(Box::new(value))
+                }
+                RawEventBody::ImageLoad(value) => EndpointVerdictRecord::ImageLoad(Box::new(value)),
+                RawEventBody::CreateRemoteThread(value) => {
+                    EndpointVerdictRecord::CreateRemoteThread(Box::new(value))
+                }
+                RawEventBody::RawAccessRead(value) => {
+                    EndpointVerdictRecord::RawAccessRead(Box::new(value))
+                }
+                RawEventBody::ProcessAccess(value) => {
+                    EndpointVerdictRecord::ProcessAccess(Box::new(value))
+                }
+                RawEventBody::FileCreate(value) => {
+                    EndpointVerdictRecord::FileCreate(Box::new(value))
+                }
+                RawEventBody::RegistryObjectAddDel(value) => {
+                    EndpointVerdictRecord::RegistryObjectAddDel(Box::new(value))
+                }
+                RawEventBody::RegistryValueSet(value) => {
+                    EndpointVerdictRecord::RegistryValueSet(Box::new(value))
+                }
+                RawEventBody::RegistryKeyRename(value) => {
+                    EndpointVerdictRecord::RegistryKeyRename(Box::new(value))
+                }
+                RawEventBody::FileCreateStreamHash(value) => {
+                    EndpointVerdictRecord::FileCreateStreamHash(Box::new(value))
+                }
+                RawEventBody::PipeEvent(value) => EndpointVerdictRecord::PipeEvent(Box::new(value)),
+                RawEventBody::DnsQuery(value) => EndpointVerdictRecord::DnsQuery(Box::new(value)),
+                RawEventBody::FileDelete(value) => {
+                    EndpointVerdictRecord::FileDelete(Box::new(value))
+                }
+                RawEventBody::ProcessTamper(value) => {
+                    EndpointVerdictRecord::ProcessTamper(Box::new(value))
+                }
+                RawEventBody::FileDeleteDetected(value) => {
+                    EndpointVerdictRecord::FileDeleteDetected(Box::new(value))
+                }
+                RawEventBody::SysmonServiceStateChange(value) => {
+                    EndpointVerdictRecord::SysmonServiceStateChange(Box::new(value))
+                }
+                RawEventBody::SysmonConfigChange(value) => {
+                    EndpointVerdictRecord::SysmonConfigChange(Box::new(value))
+                }
+                RawEventBody::SysmonError(value) => {
+                    EndpointVerdictRecord::SysmonError(Box::new(value))
+                }
+                RawEventBody::WindowsEventLog(value) => {
+                    EndpointVerdictRecord::WindowsEventLog(Box::new(value))
+                }
+                RawEventBody::Journald(value) => EndpointVerdictRecord::Journald(Box::new(value)),
+                RawEventBody::Auditd(value) => EndpointVerdictRecord::Auditd(Box::new(value)),
+                RawEventBody::Amsi(value) => EndpointVerdictRecord::Amsi(Box::new(value)),
+                _ => continue,
+            };
+            count += 1;
+            let kind = record.raw_event_kind();
+            let json = serde_json::to_string(&record).unwrap();
+            assert!(json.starts_with(&format!("{{\"{kind:?}\":")));
+            assert_maps(&record, verdict_record);
+            let mut full = super::tests::verdict();
+            full.record = Some(record);
+            full.record_truncated = Some(true);
+            assert_verdict_maps(&full);
+        }
+        assert_eq!(count, 26);
+        let mut excluded = super::tests::verdict();
+        excluded.reason = EndpointVerdictReason::FieldsExcluded;
+        assert_verdict_maps(&excluded);
+        let mut summary = super::tests::verdict();
+        summary.reason = EndpointVerdictReason::Summary;
+        summary.rule = None;
+        summary.matched_kind = None;
+        summary.matched_fields.clear();
+        summary.value_truncated = None;
+        summary.dedup_key = None;
+        summary.process_guid = None;
+        summary.parent_process_guid = None;
+        summary.image = None;
+        summary.target_filename = None;
+        summary.sha256 = None;
+        summary.event_record_id = None;
+        summary.action = None;
+        summary.minute = Some(1_700_000_000_000_000_000);
+        summary.dropped = vec![
+            DroppedVerdicts {
+                source: "sigma_hq".to_string(),
+                source_rule_id: "one".to_string(),
+                count: 5,
+            },
+            DroppedVerdicts {
+                source: "sigma_hq_emerging".to_string(),
+                source_rule_id: "two".to_string(),
+                count: 6,
+            },
+        ];
+        assert_verdict_maps(&summary);
+        for reason in [
+            "not_sent",
+            "fields_excluded",
+            "fields_changed",
+            "summary",
+            "future_reason",
+        ] {
+            let reason = EndpointVerdictReason::from(reason);
+            assert_maps(&reason, verdict_reason);
+        }
+        for action in ["none", "future_action"] {
+            assert_maps(&EndpointVerdictAction::from(action), verdict_action);
+        }
+        excluded.reason = EndpointVerdictReason::from("future_reason");
+        excluded.action = Some(EndpointVerdictAction::from("future_action"));
+        let rule = excluded.rule.as_mut().unwrap();
+        rule.source = "future_source".to_string();
+        rule.severity = "future_severity".to_string();
+        assert_verdict_maps(&excluded);
+    }
+
+    #[test]
+    fn nested_verdict_debug_preserves_redaction() {
+        let mut count = 0;
+        for body in bodies() {
+            let record = match body {
+                RawEventBody::ProcessCreate(value) => {
+                    EndpointVerdictRecord::ProcessCreate(Box::new(value))
+                }
+                RawEventBody::RegistryValueSet(value) => {
+                    EndpointVerdictRecord::RegistryValueSet(Box::new(value))
+                }
+                RawEventBody::Amsi(value) => EndpointVerdictRecord::Amsi(Box::new(value)),
+                _ => continue,
+            };
+            let mut full = super::tests::verdict();
+            full.record = Some(record);
+            for debug in [format!("{full:?}"), format!("{full:#?}")] {
+                assert!(debug.contains(REDACTED));
+                for secret in [
+                    "--password command-line-secret",
+                    "--token parent-command-line-secret",
+                    "amsi-content-name-secret",
+                    "amsi-content-text-secret",
+                    "amsi-content-bytes-secret",
+                    "registry-default-password-secret",
+                ] {
+                    assert!(!debug.contains(secret));
+                }
+            }
+            count += 1;
+        }
+        assert_eq!(count, 3);
     }
 
     #[test]
@@ -4613,6 +5314,7 @@ mod giganto_field_mapping {
                 RawEventBody::SysmonError(copy) => assert_maps(copy, sysmon_error),
                 RawEventBody::Amsi(copy) => assert_maps(copy, amsi),
                 RawEventBody::Etw(copy) => assert_maps(copy, etw),
+                RawEventBody::EndpointVerdict(copy) => assert_maps(copy, endpoint_verdict),
 
                 RawEventBody::Conn(_)
                 | RawEventBody::Dns(_)
@@ -4641,8 +5343,9 @@ mod giganto_field_mapping {
             mapped += 1;
         }
         // 22 Sysmon bodies with and without headers, 3 logs, and 2 E1d
-        // log bodies with all optional fields present and absent.
-        assert_eq!(mapped, 22 * 2 + 3 + 2 * 2);
+        // log bodies with all optional fields present and absent, plus the
+        // endpoint verdict body.
+        assert_eq!(mapped, 22 * 2 + 3 + 2 * 2 + 1);
     }
 
     #[test]
@@ -4758,7 +5461,7 @@ mod bincode_tests {
         assert_eq!(encode(&RawEventKind::HostState), [83]);
         assert_eq!(decode::<RawEventKind>(&[83]), RawEventKind::HostState);
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 51);
+        assert_eq!(kinds.len(), 52);
         for (kind, number) in NEW_KINDS {
             let bytes = encode(&number);
             assert_eq!(encode(&kind), bytes, "{kind:?}");
@@ -4838,6 +5541,7 @@ mod bincode_tests {
             RawEventBody::SysmonError(_) => RawEventKind::SysmonError,
             RawEventBody::Amsi(_) => RawEventKind::Amsi,
             RawEventBody::Etw(_) => RawEventKind::Etw,
+            RawEventBody::EndpointVerdict(_) => RawEventKind::EndpointVerdict,
         }
     }
 

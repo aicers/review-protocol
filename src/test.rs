@@ -437,7 +437,9 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// model added with protocol `0.62.0` follows, in model order and each built
 /// per its model's producer contract: `RepeatedOutlier` on a raw event,
 /// `SourceConcentratedOutlier` on a host, and `ClusterNovelty` and
-/// `ClusterInflowSurge` on clusters.
+/// `ClusterInflowSurge` on clusters. Protocol `0.63.0` appends endpoint
+/// verdict and customer first-seen binary events, each with a raw-event target
+/// and its endpoint id as the sensor, per its producer contract.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1106,7 +1108,153 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     );
     events.extend(host_detection_events());
     events.extend(clustering_detection_events());
+    events.extend(endpoint_detection_events());
     events
+}
+
+/// Returns endpoint verdict and first-seen binary events with matching evidence.
+#[allow(clippy::too_many_lines)] // Two synthetic events and their raw evidence.
+fn endpoint_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use uuid::Uuid;
+
+    use crate::types::{
+        CustomerFirstSeenBinaryDetail, Detail, DetectionEvent, EndpointVerdictDetail,
+        EndpointVerdictRuleDetail, EventCategory, RawEventBody, RawEventKind, SignatureSource,
+        Target,
+        raw_event::{
+            CollectionMode, DriverLoad, EndpointHeader, EndpointVerdict, EndpointVerdictAction,
+            EndpointVerdictReason, EndpointVerdictRecord, EndpointVerdictRule, NetStateSource,
+            OsFamily,
+        },
+    };
+
+    const ENDPOINT_ID: Uuid = Uuid::from_u128(0x3c9e_5b2a_7d41_4f86_b0a3_e5d2_c8f1_7a64);
+    const FIRST_SEEN: i64 = 1_773_590_000_000_000_000;
+
+    let header = EndpointHeader {
+        endpoint_id: ENDPOINT_ID,
+        stream: Uuid::from_u128(1),
+        seq: 43,
+        event_time: FIRST_SEEN,
+        collected_at: FIRST_SEEN,
+        clock_offset: None,
+        hostname: "ws-50".into(),
+        ips: Vec::new(),
+        default_route_ip: None,
+        net_state_source: NetStateSource::Unknown,
+        os_family: OsFamily::Windows,
+        os_version: "10.0.26100".into(),
+        collection_mode: CollectionMode::Extended,
+        process_key: None,
+        schema: 1,
+    };
+    let binary = CustomerFirstSeenBinaryDetail {
+        sha256: "a".repeat(64),
+        kind: RawEventKind::DriverLoad,
+        image: "driver.sys".into(),
+        first_seen: FIRST_SEEN,
+        endpoints_seen: vec![ENDPOINT_ID],
+        endpoints_seen_overflow: false,
+        signed: Some(true),
+        signature: Some("Synthetic publisher".into()),
+        truncated: 2,
+    };
+    let driver = DriverLoad {
+        agent_name: "senta".into(),
+        agent_id: ENDPOINT_ID.to_string(),
+        image_loaded: binary.image.clone(),
+        hashes: vec![format!("SHA256={}", binary.sha256)],
+        signed: true,
+        signature: "Synthetic publisher".into(),
+        signature_status: "Valid".into(),
+        endpoint: Some(header.clone()),
+    };
+    let detail = EndpointVerdictDetail {
+        rule: EndpointVerdictRuleDetail {
+            source: SignatureSource::SigmaHq,
+            rule_id: "synthetic-driver-rule".into(),
+            source_version: "v1".into(),
+            title: "Synthetic driver load".into(),
+            severity: "high".into(),
+            author: Some("Synthetic author".into()),
+            license: Some("DRL-1.1".into()),
+            techniques: vec!["T1547".into()],
+            tactics: vec!["TA0003".into()],
+        },
+        pack_version: 42,
+        matched_kind: 6,
+        matched_fields: vec!["image_loaded".into()],
+        reason: EndpointVerdictReason::NotSent,
+        action: EndpointVerdictAction::None,
+        process_guid: None,
+        parent_process_guid: None,
+        image: Some(binary.image.clone()),
+        target_filename: None,
+        sha256: Some(binary.sha256.clone()),
+        event_record_id: Some(456),
+    };
+    let verdict = EndpointVerdict {
+        verdict_id: Uuid::from_u128(123),
+        reason: detail.reason.clone(),
+        pack_sha256: "b".repeat(64),
+        pack_version: detail.pack_version,
+        hog_revision: 99,
+        rule: Some(EndpointVerdictRule {
+            source: "sigma_hq".into(),
+            source_rule_id: detail.rule.rule_id.clone(),
+            source_version: detail.rule.source_version.clone(),
+            title: detail.rule.title.clone(),
+            severity: detail.rule.severity.clone(),
+            author: detail.rule.author.clone(),
+            license: detail.rule.license.clone(),
+            techniques: detail.rule.techniques.clone(),
+            tactics: detail.rule.tactics.clone(),
+        }),
+        matched_kind: Some(detail.matched_kind),
+        matched_fields: detail.matched_fields.clone(),
+        value_truncated: Some(false),
+        dedup_key: Some(vec![0, 255]),
+        process_guid: None,
+        parent_process_guid: None,
+        image: detail.image.clone(),
+        target_filename: None,
+        sha256: detail.sha256.clone(),
+        event_record_id: detail.event_record_id,
+        record: Some(EndpointVerdictRecord::DriverLoad(Box::new(driver.clone()))),
+        record_truncated: Some(false),
+        action: Some(detail.action.clone()),
+        minute: None,
+        dropped: Vec::new(),
+        endpoint: header,
+    };
+    let event = |kind, body, score, detail: Detail| {
+        let time = jiff::Timestamp::from_nanosecond(i128::from(FIRST_SEEN))
+            .expect("the fixture timestamp is in range");
+        DetectionEvent {
+            time,
+            sensor: Some(ENDPOINT_ID.to_string()),
+            detection_model: detail.detection_model(),
+            raw_event_kind: kind,
+            category: Some(EventCategory::Persistence),
+            target: Target::RawEvent { time, body },
+            score,
+            detail,
+        }
+    };
+    vec![
+        event(
+            RawEventKind::EndpointVerdict,
+            RawEventBody::EndpointVerdict(verdict),
+            0.75,
+            Detail::EndpointVerdict(detail),
+        ),
+        event(
+            RawEventKind::DriverLoad,
+            RawEventBody::DriverLoad(driver),
+            0.3,
+            Detail::CustomerFirstSeenBinary(binary),
+        ),
+    ]
 }
 
 /// Returns one detection event per raw-event clustering detection model, in
@@ -1794,6 +1942,11 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                 (RawEventKind::Journald, 2),
             ],
             home_net_fallback: true,
+            applied_revision: Some(123),
+            first_seen_binary: Some(crate::types::FirstSeenBinaryStatus {
+                records_without_sha256: 7,
+                hashes_evicted: 9,
+            }),
         },
         SignatureStatusReport {
             loaded: Vec::new(),
@@ -1802,6 +1955,8 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
             indicator_lists: Vec::new(),
             os_gated_skipped: Vec::new(),
             home_net_fallback: false,
+            applied_revision: None,
+            first_seen_binary: None,
         },
     ]
 }

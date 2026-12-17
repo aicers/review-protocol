@@ -373,8 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.62.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.62.0` adds the raw-event clustering detection models 35–38,
+//! The protocol is `0.63.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.63.0` adds raw event kind `EndpointVerdict` and its body,
+//! the `EndpointVerdict` and `CustomerFirstSeenBinary` models and details,
+//! `IndicatorKind::Sha256`, and trailing `SignatureStatusReport` fields
+//! `applied_revision` and `first_seen_binary`. The status report bytes differ
+//! from `0.62.0`, with no old-engine fallback.
+//! `0.62.0` adds the raw-event clustering detection models 35–38,
 //! `RepeatedOutlier`, `SourceConcentratedOutlier`, `ClusterNovelty` and
 //! `ClusterInflowSurge`, with their details, appended after every existing
 //! `Detail` variant; the `RepresentativeEvent` and `ClusterShape` types they
