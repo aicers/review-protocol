@@ -33,8 +33,9 @@ pub use self::dai::{
 };
 pub use self::detection::{
     ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,
-    ClusterShape, CryptocurrencyMiningPoolDetail, DefenderAlertDetail, Detail, DetectionEvent,
-    DetectionEventError, DetectionModel, EndpointRole, EndpointTelemetryGapDetail,
+    ClusterShape, CryptocurrencyMiningPoolDetail, CustomerFirstSeenBinaryDetail,
+    DefenderAlertDetail, Detail, DetectionEvent, DetectionEventError, DetectionModel, EndpointRole,
+    EndpointTelemetryGapDetail, EndpointVerdictDetail, EndpointVerdictRuleDetail,
     ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, HostLogonBruteForceDetail,
     HostStateChange, HostStateChangeDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail,
     KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_RELATED_IPS,
@@ -619,6 +620,21 @@ pub struct SignatureStatusReport {
     pub home_net_fallback: bool,
     /// The indicator lists the engine has loaded.
     pub indicator_lists: Vec<LoadedIndicatorList>,
+    /// The `SignatureRules` revision whose snapshot is published and in use.
+    /// `None` before the engine publishes its first snapshot.
+    pub applied_revision: Option<u64>,
+    /// Cumulative counts while the customer first-seen binary model is enabled;
+    /// `None` while disabled. `REview` never acknowledges or resets these counts.
+    pub first_seen_binary: Option<FirstSeenBinaryStatus>,
+}
+
+/// Customer first-seen binary counts since the engine started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FirstSeenBinaryStatus {
+    /// `ProcessCreate` and `DriverLoad` records omitted for lack of a SHA-256.
+    pub records_without_sha256: u64,
+    /// Hashes removed by the per-customer hash cap, excluding expiry.
+    pub hashes_evicted: u64,
 }
 
 /// One signature rule set a Semi-supervised Engine has loaded, in a
@@ -1130,6 +1146,8 @@ pub enum RawEventKind {
     /// is never a [`Target::RawEvent`], only the `raw_event_kind` of a
     /// [`DetectionModel::HostStateChange`] detection.
     HostState = 83,
+    /// An endpoint rule verdict or per-minute summary.
+    EndpointVerdict = 86,
 }
 
 impl RawEventKind {
@@ -1163,6 +1181,7 @@ impl RawEventKind {
                 | Self::SysmonServiceStateChange
                 | Self::SysmonConfigChange
                 | Self::SysmonError
+                | Self::EndpointVerdict
                 | Self::Amsi
                 | Self::Etw
                 | Self::HostState
@@ -1231,6 +1250,7 @@ pub enum RawEventBody {
     SysmonError(raw_event::SysmonError),
     Amsi(raw_event::Amsi),
     Etw(raw_event::Etw),
+    EndpointVerdict(raw_event::EndpointVerdict),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, Eq, PartialEq, Serialize_repr)]
@@ -6412,6 +6432,48 @@ mod tests {
         );
     }
 
+    /// The six existing empty fields keep their bytes, followed only by the
+    /// revision and first-seen binary status, in that order.
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn signature_status_trailing_fields_are_pinned() {
+        let mut report = crate::test::signature_status_reports().pop().unwrap();
+        for (revision, status, suffix) in [
+            (None, None, vec![0, 0]),
+            (Some(17), None, vec![1, 17, 0]),
+            (
+                None,
+                Some(super::FirstSeenBinaryStatus {
+                    records_without_sha256: 7,
+                    hashes_evicted: 9,
+                }),
+                vec![0, 1, 7, 9],
+            ),
+            (
+                Some(17),
+                Some(super::FirstSeenBinaryStatus {
+                    records_without_sha256: 7,
+                    hashes_evicted: 9,
+                }),
+                vec![1, 17, 1, 7, 9],
+            ),
+        ] {
+            report.applied_revision = revision;
+            report.first_seen_binary = status;
+            let mut expected = vec![0; 6];
+            expected.extend(suffix);
+            let config = bincode::config::standard();
+            assert_eq!(
+                bincode::serde::encode_to_vec(&report, config).unwrap(),
+                expected
+            );
+            let (decoded, used): (super::SignatureStatusReport, usize) =
+                bincode::serde::decode_from_slice(&expected, config).unwrap();
+            assert_eq!(decoded, report);
+            assert_eq!(used, expected.len());
+        }
+    }
+
     /// Engine and quiet endpoint lists round-trip through JSON and bincode,
     /// with their fields in declaration order.
     #[cfg(any(feature = "client", feature = "server"))]
@@ -6501,7 +6563,9 @@ mod tests {
                     report.truncated_overflow,
                     &report.os_gated_skipped,
                     report.home_net_fallback,
-                    &report.indicator_lists
+                    &report.indicator_lists,
+                    report.applied_revision,
+                    &report.first_seen_binary
                 ))
             );
             let (decoded, used): (super::SignatureStatusReport, usize) =
@@ -6867,15 +6931,15 @@ mod host_kind_tests {
 
     #[test]
     fn host_predicate_covers_every_kind() {
-        const HOST_NUMBERS: [u32; 28] = [
+        const HOST_NUMBERS: [u32; 29] = [
             31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 52, 53, 55, 56, 80,
-            81, 82, 83, 84, 85, 285,
+            81, 82, 83, 84, 85, 86, 285,
         ];
         let kinds = (0..=u32::from(u16::MAX))
             .filter_map(|n| RawEventKind::try_from(n).ok())
             .collect::<Vec<_>>();
-        assert_eq!(kinds.len(), 51);
-        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 28);
+        assert_eq!(kinds.len(), 52);
+        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 29);
         assert!(RawEventKind::HostState.is_host_kind());
         for kind in kinds {
             assert_eq!(

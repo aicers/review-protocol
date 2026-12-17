@@ -217,7 +217,7 @@ use crate::types::{AuditHealth, ManifestFormatRange, ProvisioningFingerprint, St
 /// The value is maintained by hand, and nothing in this crate can check it
 /// against the deployed fleet.
 #[cfg(any(feature = "client", feature = "server", test))]
-const PROTOCOL_VERSION: &str = "0.62.0";
+const PROTOCOL_VERSION: &str = "0.63.0";
 
 /// The protocol version requirement a manager that intends to route the
 /// `node.package` (code 109) and `node.enroll` (code 110) request families
@@ -454,7 +454,7 @@ struct AgentInfoBase {
 mod tests {
     #[test]
     fn protocol_version_constants() {
-        assert_eq!(crate::PROTOCOL_VERSION, "0.62.0");
+        assert_eq!(crate::PROTOCOL_VERSION, "0.63.0");
         assert_eq!(crate::MIN_PROTOCOL_VERSION_REQ, ">=0.49.0");
     }
 }

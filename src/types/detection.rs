@@ -193,6 +193,8 @@ pub enum DetectionModel {
     /// The score comes from the list unless the indicator has its own score.
     /// Domain and URL indicators use [`EventCategory::InitialAccess`]; IP,
     /// JA3 and User-Agent indicators use [`EventCategory::CommandAndControl`].
+    /// SHA-256 indicators use [`EventCategory::Execution`] and the host record
+    /// target described by [`IndicatorMatchDetail`].
     ThreatFeedMatch = 24,
     /// Agentic attack detection rules matched against raw events.
     ///
@@ -207,6 +209,8 @@ pub enum DetectionModel {
     /// The score comes from the list unless the indicator has its own score.
     /// Domain and URL indicators use [`EventCategory::InitialAccess`]; IP,
     /// JA3 and User-Agent indicators use [`EventCategory::CommandAndControl`].
+    /// SHA-256 indicators use [`EventCategory::Execution`] and the host record
+    /// target described by [`IndicatorMatchDetail`].
     AgenticAttackIndicator = 26,
     /// Failed logons to one account on one endpoint, read from its host
     /// records.
@@ -395,6 +399,38 @@ pub enum DetectionModel {
     /// - `category` is `None`, and `raw_event_kind` is the raw event kind of
     ///   the clustering type the model ran on.
     ClusterInflowSurge = 38,
+    /// A rule verdict evaluated on an endpoint.
+    ///
+    /// Producers emit one detection per verdict whose reason is not `summary`,
+    /// with [`Detail::EndpointVerdict`], [`Target::RawEvent`] containing
+    /// [`RawEventBody::EndpointVerdict`], kind [`RawEventKind::EndpointVerdict`],
+    /// and `sensor` equal to the endpoint id (rule 12).
+    /// `category` is the rule's first MITRE tactic mapped by
+    /// [`EventCategory::from_mitre_tactic_id`], or `None`; `score` is the
+    /// severity on a 0 to 1 scale, as for [`Self::SigmaSignature`].
+    ///
+    /// Summary records never produce detections. Their per-rule drop counts
+    /// go to [`super::SignatureStatusReport::truncated`] as
+    /// [`super::TruncatedCount`] with this model, [`super::TruncationKey::Rule`]
+    /// using the source and rule id, [`super::TruncationOrigin::Endpoint`]
+    /// using the endpoint id, `window_start` equal to the summary minute,
+    /// and the dropped count.
+    /// `sigma_hq` maps to [`SignatureSource::SigmaHq`], and
+    /// `sigma_hq_emerging` to [`SignatureSource::SigmaHqEmerging`]. Other
+    /// sources produce neither detections nor counts.
+    EndpointVerdict = 39,
+    /// A binary SHA-256 absent from the customer's baseline.
+    ///
+    /// Producers emit one detection per SHA-256, the first time a
+    /// `ProcessCreate` or `DriverLoad` record carries an unseen hash on an endpoint
+    /// that has finished learning. The same hash is never reported again.
+    /// The detail is [`Detail::CustomerFirstSeenBinary`]; the target is
+    /// [`Target::RawEvent`] with that record's body and `raw_event_kind`, and
+    /// `sensor` is the endpoint id (rule 12).
+    /// `category` is [`EventCategory::Execution`] for `ProcessCreate` and
+    /// [`EventCategory::Persistence`] for `DriverLoad`. `score` is a fixed
+    /// producer constant (initially 0.3); receivers do not depend on its value.
+    CustomerFirstSeenBinary = 40,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -605,6 +641,8 @@ pub enum Detail {
     SourceConcentratedOutlier(SourceConcentratedOutlierDetail),
     ClusterNovelty(ClusterNoveltyDetail),
     ClusterInflowSurge(ClusterInflowSurgeDetail),
+    EndpointVerdict(EndpointVerdictDetail),
+    CustomerFirstSeenBinary(CustomerFirstSeenBinaryDetail),
 }
 
 impl Detail {
@@ -651,6 +689,8 @@ impl Detail {
             Self::SourceConcentratedOutlier(_) => DetectionModel::SourceConcentratedOutlier,
             Self::ClusterNovelty(_) => DetectionModel::ClusterNovelty,
             Self::ClusterInflowSurge(_) => DetectionModel::ClusterInflowSurge,
+            Self::EndpointVerdict(_) => DetectionModel::EndpointVerdict,
+            Self::CustomerFirstSeenBinary(_) => DetectionModel::CustomerFirstSeenBinary,
         }
     }
 
@@ -701,9 +741,89 @@ impl Detail {
             | Self::RepeatedOutlier(_)
             | Self::SourceConcentratedOutlier(_)
             | Self::ClusterNovelty(_)
-            | Self::ClusterInflowSurge(_) => None,
+            | Self::ClusterInflowSurge(_)
+            | Self::EndpointVerdict(_)
+            | Self::CustomerFirstSeenBinary(_) => None,
         }
     }
+}
+
+/// The rule metadata of an endpoint verdict detection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointVerdictRuleDetail {
+    /// The recognized Sigma source.
+    pub source: SignatureSource,
+    /// The Sigma `id`.
+    pub rule_id: String,
+    /// The source rule version.
+    pub source_version: String,
+    /// The rule title.
+    pub title: String,
+    /// The verbatim severity.
+    pub severity: String,
+    /// The rule author.
+    pub author: Option<String>,
+    /// The rule license.
+    pub license: Option<String>,
+    /// The MITRE technique ids.
+    pub techniques: Vec<String>,
+    /// The MITRE tactic ids, in rule order.
+    pub tactics: Vec<String>,
+}
+
+/// The detail of an endpoint verdict detection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointVerdictDetail {
+    /// The matching rule.
+    pub rule: EndpointVerdictRuleDetail,
+    /// The version of the signed document delivering the pack.
+    pub pack_version: u64,
+    /// The evidence record's senta kind number.
+    pub matched_kind: u16,
+    /// Matched field names, never values.
+    pub matched_fields: Vec<String>,
+    /// `not_sent`, `fields_excluded` or `fields_changed`.
+    pub reason: super::raw_event::EndpointVerdictReason,
+    /// The endpoint action, `none` in this version.
+    pub action: super::raw_event::EndpointVerdictAction,
+    /// The evidence process GUID.
+    pub process_guid: Option<String>,
+    /// The evidence parent process GUID.
+    pub parent_process_guid: Option<String>,
+    /// The evidence image.
+    pub image: Option<String>,
+    /// The evidence target filename.
+    pub target_filename: Option<String>,
+    /// The evidence SHA-256.
+    pub sha256: Option<String>,
+    /// The evidence event log record id.
+    pub event_record_id: Option<u64>,
+}
+
+/// The detail of a customer first-seen binary detection.
+///
+/// Collection limits are producer obligations, not validation rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomerFirstSeenBinaryDetail {
+    /// Lowercase hexadecimal SHA-256, 64 characters.
+    pub sha256: String,
+    /// `ProcessCreate` or `DriverLoad`.
+    pub kind: RawEventKind,
+    /// `ProcessCreate` `image`, or `DriverLoad` `image_loaded`.
+    pub image: String,
+    /// First observation in UTC nanoseconds since the Unix epoch, optionally
+    /// rounded down to the start of the UTC day.
+    pub first_seen: i64,
+    /// Endpoints that sent the hash, at most eight.
+    pub endpoints_seen: Vec<Uuid>,
+    /// Whether more endpoints sent the hash than are listed.
+    pub endpoints_seen_overflow: bool,
+    /// `DriverLoad` signing status; `None` for `ProcessCreate`.
+    pub signed: Option<bool>,
+    /// `DriverLoad` signature; `None` for `ProcessCreate`.
+    pub signature: Option<String>,
+    /// Detections of this model cut by the output cap since the previous detection.
+    pub truncated: u64,
 }
 
 /// The detail of a [`DetectionModel::ArpDhcpMismatch`] detection.
@@ -1111,6 +1231,8 @@ pub enum IndicatorKind {
     Ja3,
     /// A User-Agent value.
     UserAgent,
+    /// A file SHA-256: 64 hexadecimal characters normalized to lowercase.
+    Sha256,
 }
 
 /// Optional metadata from an agent-indicator source.
@@ -1132,6 +1254,12 @@ pub struct IndicatorContext {
 }
 
 /// The normalized list indicator that matched a raw event.
+///
+/// SHA-256 indicators target `ProcessCreate`, `DriverLoad`, `ImageLoad`, `FileDelete`
+/// and `FileDeleteDetected` through `hashes`, or `FileCreateStreamHash` through
+/// `hash`. `matched_field` is, for example, `process_create.hashes` or
+/// `file_create_stream_hash.hash`; `matched_side` is `None`, and `indicator`
+/// is lowercase hexadecimal. The category is [`EventCategory::Execution`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndicatorMatchDetail {
     /// The list identifier.
@@ -1625,7 +1753,7 @@ impl DetectionEvent {
     /// 12. For [`Target::RawEvent`] whose body has a host header (a Sysmon
     ///     body whose `endpoint` is `Some`, or a [`WindowsEventLog`],
     ///     [`Journald`], [`Auditd`], [`super::raw_event::Amsi`] or
-    ///     [`super::raw_event::Etw`] body): `sensor` equals the header's
+    ///     [`super::raw_event::Etw`] or [`super::raw_event::EndpointVerdict`] body): `sensor` equals the header's
     ///     `endpoint_id` as a lowercase hyphenated UUID string. A Sysmon body
     ///     whose `endpoint` is `None` is not checked by this rule, and a
     ///     Sysmon body's `agent_id` is never compared.
@@ -1906,11 +2034,12 @@ fn raw_event_body_kind(body: &RawEventBody) -> RawEventKind {
         RawEventBody::SysmonError(_) => RawEventKind::SysmonError,
         RawEventBody::Amsi(_) => RawEventKind::Amsi,
         RawEventBody::Etw(_) => RawEventKind::Etw,
+        RawEventBody::EndpointVerdict(_) => RawEventKind::EndpointVerdict,
     }
 }
 
 /// Returns the host header of a raw event body: the `endpoint` of a Sysmon
-/// body when it is `Some`, and that of a log, AMSI or ETW body always.
+/// body when it is `Some`, and that of a log, AMSI, ETW or verdict body always.
 /// The match has no wildcard, so a variant added to `RawEventBody` must be handled here.
 fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
     match body {
@@ -1937,6 +2066,7 @@ fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
         | RawEventBody::Netflow5(_)
         | RawEventBody::Netflow9(_)
         | RawEventBody::Arp(_) => None,
+        RawEventBody::EndpointVerdict(body) => Some(&body.endpoint),
         RawEventBody::ProcessCreate(body) => body.endpoint.as_ref(),
         RawEventBody::FileCreateTime(body) => body.endpoint.as_ref(),
         RawEventBody::NetworkConnect(body) => body.endpoint.as_ref(),
@@ -3327,11 +3457,13 @@ mod tests {
             (DetectionModel::SourceConcentratedOutlier, 36),
             (DetectionModel::ClusterNovelty, 37),
             (DetectionModel::ClusterInflowSurge, 38),
+            (DetectionModel::EndpointVerdict, 39),
+            (DetectionModel::CustomerFirstSeenBinary, 40),
         ] {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(39_u32).is_err());
+        assert!(DetectionModel::try_from(41_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -3402,7 +3534,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("39").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("41").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -3809,6 +3941,154 @@ mod tests {
         assert_eq!(event.validate().unwrap_err().rule(), 1);
     }
 
+    fn endpoint_details() -> [Detail; 2] {
+        [
+            Detail::EndpointVerdict(EndpointVerdictDetail {
+                rule: EndpointVerdictRuleDetail {
+                    source: SignatureSource::SigmaHq,
+                    rule_id: "id".into(),
+                    source_version: "v1".into(),
+                    title: "title".into(),
+                    severity: "high".into(),
+                    author: Some("author".into()),
+                    license: Some("license".into()),
+                    techniques: vec!["T1059".into()],
+                    tactics: vec!["TA0002".into()],
+                },
+                pack_version: 123,
+                matched_kind: 1,
+                matched_fields: vec!["command_line".into()],
+                reason: raw_event::EndpointVerdictReason::NotSent,
+                action: raw_event::EndpointVerdictAction::None,
+                process_guid: Some("process".into()),
+                parent_process_guid: Some("parent".into()),
+                image: Some("image".into()),
+                target_filename: Some("target".into()),
+                sha256: Some("a".repeat(64)),
+                event_record_id: Some(456),
+            }),
+            Detail::CustomerFirstSeenBinary(CustomerFirstSeenBinaryDetail {
+                sha256: "b".repeat(64),
+                kind: RawEventKind::DriverLoad,
+                image: "driver.sys".into(),
+                first_seen: 1_700_000_000_000_000_000,
+                endpoints_seen: vec![Uuid::from_u128(1)],
+                endpoints_seen_overflow: true,
+                signed: Some(true),
+                signature: Some("publisher".into()),
+                truncated: 17,
+            }),
+        ]
+    }
+
+    #[test]
+    fn new_endpoint_models_validate_and_round_trip() {
+        for (detail, model, number) in endpoint_details()
+            .into_iter()
+            .zip([
+                DetectionModel::EndpointVerdict,
+                DetectionModel::CustomerFirstSeenBinary,
+            ])
+            .zip([39_u32, 40])
+            .map(|((d, m), n)| (d, m, n))
+        {
+            assert_eq!(u32::from(model), number);
+            assert_eq!(detail.detection_model(), model);
+            assert_eq!(detail.time_series_id(), None);
+            let mut event = raw_event_target();
+            event.detection_model = model;
+            event.detail = detail;
+            let body = if model == DetectionModel::EndpointVerdict {
+                RawEventBody::EndpointVerdict(raw_event::tests::verdict())
+            } else {
+                raw_event::tests::bodies()
+                    .into_iter()
+                    .find(|body| matches!(body, RawEventBody::DriverLoad(_)))
+                    .unwrap()
+            };
+            event.sensor = Some(
+                raw_event_body_endpoint(&body)
+                    .unwrap()
+                    .endpoint_id
+                    .to_string(),
+            );
+            event.raw_event_kind = raw_event_body_kind(&body);
+            event.target = Target::RawEvent {
+                time: event.time,
+                body,
+            };
+            assert_eq!(event.validate(), Ok(()));
+            let json = serde_json::to_vec(&event).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<DetectionEvent>(&json).unwrap(),
+                event
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let bytes =
+                    bincode::serde::encode_to_vec(&event, bincode::config::standard()).unwrap();
+                let (decoded, used): (DetectionEvent, usize) =
+                    bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+                assert_eq!(used, bytes.len());
+                assert_eq!(decoded, event);
+                assert_eq!(
+                    bincode::serde::encode_to_vec(model, bincode::config::standard()).unwrap(),
+                    vec![u8::try_from(number).unwrap()]
+                );
+                let detail_bytes =
+                    bincode::serde::encode_to_vec(&event.detail, bincode::config::standard())
+                        .unwrap();
+                assert_eq!(detail_bytes.first(), Some(&u8::try_from(number).unwrap()));
+            }
+            event.sensor = Some(Uuid::nil().to_string());
+            assert_eq!(event.validate().unwrap_err().rule(), 12);
+            for other in [
+                DetectionModel::NonBrowser,
+                DetectionModel::EndpointVerdict,
+                DetectionModel::CustomerFirstSeenBinary,
+            ] {
+                if other == model {
+                    continue;
+                }
+                event.detection_model = other;
+                assert_eq!(event.validate().unwrap_err().rule(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn sha256_indicator_round_trips() {
+        let mut detail = indicator_match();
+        detail.indicator_kind = IndicatorKind::Sha256;
+        detail.indicator = "a".repeat(64);
+        detail.matched_field = "process_create.hashes".into();
+        detail.matched_side = None;
+        let key = super::super::TruncationKey::Indicator {
+            list_id: "feed".into(),
+            indicator_kind: IndicatorKind::Sha256,
+            indicator: detail.indicator.clone(),
+        };
+        let json = serde_json::to_vec(&detail).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<IndicatorMatchDetail>(&json).unwrap(),
+            detail
+        );
+        let json = serde_json::to_vec(&key).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<super::super::TruncationKey>(&json).unwrap(),
+            key
+        );
+        #[cfg(any(feature = "client", feature = "server"))]
+        {
+            let value = (detail, key);
+            let bytes = bincode::serde::encode_to_vec(&value, bincode::config::standard()).unwrap();
+            let (decoded, used): ((IndicatorMatchDetail, super::super::TruncationKey), usize) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
+            assert_eq!(decoded, value);
+            assert_eq!(used, bytes.len());
+        }
+    }
+
     #[test]
     fn detail_names_its_model() {
         let details = details();
@@ -4059,7 +4339,7 @@ mod tests {
         assert_eq!(covered.len(), total, "one body per kind");
         // Every kind except `HostState`, which has no body.
         assert!(!covered.contains(&u32::from(RawEventKind::HostState)));
-        assert_eq!(covered.len(), 50, "every raw event kind except HostState");
+        assert_eq!(covered.len(), 51, "every raw event kind except HostState");
     }
 
     #[test]
@@ -4144,7 +4424,7 @@ mod tests {
         }
         // 22 Sysmon bodies with headers, 3 logs, and AMSI/ETW with
         // optional fields present and absent.
-        assert_eq!(checked, 22 + 3 + 2 * 2);
+        assert_eq!(checked, 22 + 3 + 2 * 2 + 1);
     }
 
     #[test]
@@ -5361,7 +5641,8 @@ mod bincode_tests {
             | RawEventBody::SysmonConfigChange(_)
             | RawEventBody::SysmonError(_)
             | RawEventBody::Amsi(_)
-            | RawEventBody::Etw(_) => false,
+            | RawEventBody::Etw(_)
+            | RawEventBody::EndpointVerdict(_) => false,
         }
     }
 
@@ -5536,7 +5817,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&39_u32),
+                &encode(&41_u32),
                 bincode::config::standard(),
             )
             .is_err()

@@ -1794,6 +1794,11 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                 (RawEventKind::Journald, 2),
             ],
             home_net_fallback: true,
+            applied_revision: Some(123),
+            first_seen_binary: Some(crate::types::FirstSeenBinaryStatus {
+                records_without_sha256: 7,
+                hashes_evicted: 9,
+            }),
         },
         SignatureStatusReport {
             loaded: Vec::new(),
@@ -1802,6 +1807,8 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
             indicator_lists: Vec::new(),
             os_gated_skipped: Vec::new(),
             home_net_fallback: false,
+            applied_revision: None,
+            first_seen_binary: None,
         },
     ]
 }
