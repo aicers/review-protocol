@@ -2059,7 +2059,7 @@ pub fn dai_sensors() -> Vec<String> {
 pub fn dai_extractor_config() -> crate::types::DaiExtractorConfig {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use crate::types::{DaiExtractorConfig, DaiSensorConfig, HostNetworkGroup};
+    use crate::types::{DaiExtractorConfig, DaiObservationKind, DaiSensorConfig, HostNetworkGroup};
 
     DaiExtractorConfig {
         revision: 0x0123_4567_89ab_cdef,
@@ -2084,6 +2084,17 @@ pub fn dai_extractor_config() -> crate::types::DaiExtractorConfig {
                     networks: vec!["10.0.0.0/8".parse().unwrap(), "fd00::/8".parse().unwrap()],
                     ip_ranges: Vec::new(),
                 },
+                kinds: vec![
+                    DaiObservationKind::DhcpFingerprint,
+                    DaiObservationKind::AccountString,
+                    DaiObservationKind::MdnsAdvert,
+                    DaiObservationKind::ArpPair,
+                    DaiObservationKind::SynFingerprint,
+                    DaiObservationKind::RadiusSession,
+                    DaiObservationKind::NbnsLlmnrName,
+                    DaiObservationKind::SsdpAdvert,
+                    DaiObservationKind::Dhcpv6Lease,
+                ],
             },
             DaiSensorConfig {
                 sensor: "sensor-b".to_string(),
@@ -2094,6 +2105,7 @@ pub fn dai_extractor_config() -> crate::types::DaiExtractorConfig {
                 enabled: false,
                 internal: HostNetworkGroup::default(),
                 registered: HostNetworkGroup::default(),
+                kinds: Vec::new(),
             },
         ],
     }
@@ -2158,7 +2170,9 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use crate::types::{
-        DaiDhcpMsg, DaiObservation, DaiObservationBody, DaiSide, DaiSoftwareSource,
+        DaiAccountSource, DaiAcctStatus, DaiDhcpClientMsg, DaiDhcpMsg, DaiDhcpv6Msg,
+        DaiDnsNameSource, DaiLocalNameSource, DaiObservation, DaiObservationBody, DaiSide,
+        DaiSoftwareSource,
     };
 
     const T: i64 = 1_773_586_804_120_000_000;
@@ -2192,7 +2206,7 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
         body,
     };
 
-    vec![
+    let mut observations = vec![
         one(DaiObservationBody::DhcpLease {
             time: T,
             msg: DaiDhcpMsg::Ack,
@@ -2228,6 +2242,7 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
             accepted: true,
             preauth: 2,
             error_code: None,
+            server_ip: v4(1),
         }),
         merged(DaiObservationBody::Kerberos {
             client_ip: v6,
@@ -2238,6 +2253,7 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
             accepted: false,
             preauth: 0,
             error_code: Some(24),
+            server_ip: v4(1),
         }),
         merged(DaiObservationBody::Ntlm {
             ip: v4(20),
@@ -2245,6 +2261,7 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
             user: "alice".to_string(),
             domain: "EXAMPLE".to_string(),
             success: true,
+            server_ip: v4(1),
         }),
         merged(DaiObservationBody::Service {
             server_ip: v4(5),
@@ -2279,6 +2296,7 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
         merged(DaiObservationBody::DnsName {
             name: "host.example.test".to_string(),
             ip: v4(5),
+            source: DaiDnsNameSource::Query,
         }),
         merged(DaiObservationBody::IpActivity {
             ip: v4(20),
@@ -2288,7 +2306,135 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
             ip: v6,
             side: DaiSide::Server,
         }),
-    ]
+    ];
+    for source in [DaiDnsNameSource::Canonical, DaiDnsNameSource::Ptr] {
+        observations.push(merged(DaiObservationBody::DnsName {
+            name: "alias.example.test".to_string(),
+            ip: v6,
+            source,
+        }));
+    }
+    let mac = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+    for msg in [DaiDhcpClientMsg::Discover, DaiDhcpClientMsg::Request] {
+        let request = msg == DaiDhcpClientMsg::Request;
+        observations.push(merged(DaiObservationBody::DhcpFingerprint {
+            mac,
+            msg,
+            param_req_list: vec![1, 3, 6, 15],
+            class_id: b"client".to_vec(),
+            client_id_type: request.then_some(1),
+            client_arch: vec![0, 7],
+            lease_secs: request.then_some(3600),
+            htype: 1,
+            hops: 0,
+            flags: 0x8000,
+            sname: String::new(),
+            file: String::new(),
+            ip_ttl: request.then_some(64),
+            renewing: request,
+        }));
+    }
+    for source in [
+        DaiAccountSource::Rdp,
+        DaiAccountSource::Ldap,
+        DaiAccountSource::Http,
+        DaiAccountSource::Ftp,
+    ] {
+        observations.push(merged(DaiObservationBody::AccountString {
+            client_ip: v4(20),
+            server_ip: v4(1),
+            source,
+            account: "alice".to_string(),
+            success: (source == DaiAccountSource::Ldap).then_some(true),
+        }));
+    }
+    observations.push(merged(DaiObservationBody::MdnsAdvert {
+        ip: v6,
+        host: "laptop.local".to_string(),
+        services: vec!["_http._tcp.local".to_string()],
+        txt: vec!["path=/".to_string()],
+    }));
+    observations.push(merged(DaiObservationBody::SsdpAdvert {
+        ip: v4(20),
+        kind: "upnp:rootdevice".to_string(),
+        usn: "uuid:device".to_string(),
+        server: "Example/1.0 UPnP/1.1".to_string(),
+    }));
+    for present in [false, true] {
+        observations.push(merged(DaiObservationBody::ArpPair {
+            mac,
+            ip: v4(20),
+            vlan: present.then_some(42),
+            gratuitous: present,
+        }));
+        observations.push(merged(DaiObservationBody::SynFingerprint {
+            ip: v4(20),
+            mac: present.then_some(mac),
+            ip_ttl: 64,
+            df: true,
+            tcp_flags: 2,
+            window: 65535,
+            window_scale: present.then_some(7),
+            mss: present.then_some(1460),
+            options: vec![2, 4, 1, 3],
+        }));
+    }
+    for status in [
+        DaiAcctStatus::Start,
+        DaiAcctStatus::Stop,
+        DaiAcctStatus::Interim,
+    ] {
+        let present = status == DaiAcctStatus::Start;
+        observations.push(one(DaiObservationBody::RadiusSession {
+            time: T,
+            status,
+            session_id: "session-17".to_string(),
+            user: "alice".to_string(),
+            calling_station_id: "00:11:22:33:44:55".to_string(),
+            calling_mac: present.then_some(mac),
+            called_station_id: "access-point".to_string(),
+            framed_ip: present.then_some(v4(20)),
+            nas_ip: v4(2),
+            nas_id: "nas".to_string(),
+            nas_port: 1,
+            nas_port_id: "port-1".to_string(),
+            nas_port_type: 19,
+            server_ip: v4(1),
+        }));
+    }
+    for source in [DaiLocalNameSource::Nbns, DaiLocalNameSource::Llmnr] {
+        let nbns = source == DaiLocalNameSource::Nbns;
+        observations.push(merged(DaiObservationBody::NbnsLlmnrName {
+            ip: v4(20),
+            name: "LAPTOP-17".to_string(),
+            source,
+            suffix: nbns.then_some(0x20),
+            unit_id: nbns.then_some(mac),
+        }));
+    }
+    for msg in [
+        DaiDhcpv6Msg::Reply,
+        DaiDhcpv6Msg::Release,
+        DaiDhcpv6Msg::Decline,
+    ] {
+        let prefix = msg == DaiDhcpv6Msg::Reply;
+        observations.push(one(DaiObservationBody::Dhcpv6Lease {
+            time: T,
+            msg,
+            duid: vec![0, 3, 0, 1, 0, 17, 34, 51, 68, 85],
+            duid_type: 3,
+            duid_mac: prefix.then_some(mac),
+            iaid: 1,
+            ip: v6,
+            prefix_len: prefix.then_some(64),
+            valid_lifetime: 7200,
+            preferred_lifetime: 3600,
+            server_duid: vec![0, 3, 0, 1, 0, 17, 34, 51, 68, 86],
+            server_ip: v6,
+            link_addr: prefix.then_some(v6),
+        }));
+    }
+    observations
 }
 
 /// Returns two parts of an observation send: the first carries every

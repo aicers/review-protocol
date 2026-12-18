@@ -25,11 +25,12 @@ mod detection;
 pub mod raw_event;
 
 pub use self::dai::{
-    DaiCursorEntry, DaiCursors, DaiDhcpMsg, DaiExtractorConfig, DaiLateDay, DaiLateSlot,
-    DaiLateSubnet, DaiObservation, DaiObservationBatch, DaiObservationBody, DaiObservationKind,
-    DaiRangeBlock, DaiRangeDay, DaiRangeDayState, DaiRangeEvidence, DaiRangeGrant, DaiRangeLate,
-    DaiRangeMark, DaiRangeUnit, DaiReextractMark, DaiSensorConfig, DaiSide, DaiSoftwareSource,
-    DaiStoreAck,
+    DaiAccountSource, DaiAcctStatus, DaiCursorEntry, DaiCursors, DaiDhcpClientMsg, DaiDhcpMsg,
+    DaiDhcpv6Msg, DaiDnsNameSource, DaiExtractorConfig, DaiLateDay, DaiLateSlot, DaiLateSubnet,
+    DaiLocalNameSource, DaiObservation, DaiObservationBatch, DaiObservationBody,
+    DaiObservationKind, DaiRangeBlock, DaiRangeDay, DaiRangeDayState, DaiRangeEvidence,
+    DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit, DaiReextractMark, DaiSensorConfig,
+    DaiSide, DaiSoftwareSource, DaiStoreAck,
 };
 pub use self::detection::{
     ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,
