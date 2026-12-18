@@ -75,8 +75,8 @@ pub struct DaiSensorConfig {
     /// The sensor name.
     pub sensor: String,
     /// The sensor's configuration epoch. It rises by one whenever the
-    /// sensor's customer, site, enabled flag or networks change, and never
-    /// falls.
+    /// sensor's customer, site, enabled flag, networks or enabled kinds
+    /// change, and never falls.
     pub config_epoch: u64,
     /// The network digest of the sensor's customer: the first 8 bytes of
     /// SHA-256, read as a little-endian `u64`, over the bincode 2
@@ -95,6 +95,10 @@ pub struct DaiSensorConfig {
     pub internal: HostNetworkGroup,
     /// All of the customer's registered networks, of any kind.
     pub registered: HostNetworkGroup,
+    /// The new observation kinds enabled for the sensor's customer, in
+    /// ascending number order: 2, 6, 19, 20, 21, 27, 28, 29 and 31.
+    /// The eight existing kinds are always on and never listed here.
+    pub kinds: Vec<DaiObservationKind>,
 }
 
 /// The read cursors the manager answers to `get_dai_cursors`.
@@ -103,7 +107,9 @@ pub struct DaiCursors {
     /// The manager's restore generation. Every send carries the value the
     /// agent held; a different one is answered with a resync.
     pub restore_generation: u64,
-    /// One entry per (sensor, kind).
+    /// One entry per (sensor, kind), excluding kinds disabled for the
+    /// sensor's customer. An agent sends no slot for a (sensor, kind)
+    /// without a cursor entry.
     pub entries: Vec<DaiCursorEntry>,
     /// The range days the agent still has to collect or recollect.
     ///
@@ -171,11 +177,14 @@ pub struct DaiRangeDayState {
 /// # Receiver filtering
 ///
 /// The receiver drops, one observation at a time, an observation whose body
-/// variant disagrees with `kind`, whose times fall outside the slot, or that
-/// has a string field longer than 512 bytes, and keeps the rest of the
-/// batch. The sender trims [`DaiObservationBody::SoftwareString`]'s `text`
-/// and cuts it at 512 bytes; any other string field over 512 bytes is not
-/// cut, and its observation is dropped by this rule.
+/// variant disagrees with `kind`, whose times fall outside the slot (including
+/// `time` in `DhcpLease`, `RadiusSession` and `Dhcpv6Lease`), or that has a
+/// string field, byte field (`Vec<u8>`), or element of a string list longer
+/// than 512 bytes, and keeps the rest of the batch. The sender trims
+/// [`DaiObservationBody::SoftwareString`]'s `text` and cuts it at 512 bytes;
+/// it also cuts [`DaiObservationBody::AccountString`]'s `account` and each
+/// string of [`DaiObservationBody::MdnsAdvert`]'s `txt` at 512 bytes.
+/// Other oversized fields are not cut; their observation is dropped.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaiObservationBatch {
     /// The restore generation the agent held when it counted the slot.
@@ -235,8 +244,11 @@ pub struct DaiLateSlot {
 /// sent once, with their values merged: `first_seen` is the minimum,
 /// `last_seen` the maximum, `count` the sum, and
 /// [`DaiObservationBody::Service`]'s `external_client` the logical OR. A
-/// [`DaiObservationBody::DhcpLease`] is not merged: it is one observation
-/// per record, with `first_seen` = `last_seen` = its `time` and `count` 1.
+/// `DhcpLease`, `RadiusSession` and `Dhcpv6Lease` each carry their record
+/// time in `time`, with `first_seen` = `last_seen` = `time` and `count` 1.
+/// They merge only when both observations have the same identifier,
+/// including `time`. A `Dhcpv6Lease` is one observation per address or prefix
+/// of a record; the other two are one observation per record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaiObservation {
     /// The time of the earliest record merged into this observation.
@@ -255,8 +267,7 @@ pub struct DaiObservation {
 ///
 /// A kind is serialized as its number in every format, never as its name or
 /// declaration index, and an unknown number fails to deserialize. The
-/// numbers are fixed and only appended to; number 36 is reserved for a later
-/// stage.
+/// numbers are fixed; number 36 is reserved for a later stage.
 #[derive(
     Clone, Copy, Debug, Deserialize_repr, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize_repr,
 )]
@@ -264,18 +275,36 @@ pub struct DaiObservation {
 pub enum DaiObservationKind {
     /// [`DaiObservationBody::DhcpLease`].
     DhcpLease = 1,
+    /// [`DaiObservationBody::DhcpFingerprint`].
+    DhcpFingerprint = 2,
     /// [`DaiObservationBody::DhcpServer`].
     DhcpServer = 3,
     /// [`DaiObservationBody::Kerberos`].
     Kerberos = 4,
     /// [`DaiObservationBody::Ntlm`].
     Ntlm = 5,
+    /// [`DaiObservationBody::AccountString`].
+    AccountString = 6,
     /// [`DaiObservationBody::Service`].
     Service = 7,
     /// [`DaiObservationBody::SoftwareString`].
     SoftwareString = 8,
+    /// [`DaiObservationBody::MdnsAdvert`].
+    MdnsAdvert = 19,
+    /// [`DaiObservationBody::ArpPair`].
+    ArpPair = 20,
+    /// [`DaiObservationBody::SynFingerprint`].
+    SynFingerprint = 21,
     /// [`DaiObservationBody::DnsName`].
     DnsName = 22,
+    /// [`DaiObservationBody::RadiusSession`].
+    RadiusSession = 27,
+    /// [`DaiObservationBody::NbnsLlmnrName`].
+    NbnsLlmnrName = 28,
+    /// [`DaiObservationBody::SsdpAdvert`].
+    SsdpAdvert = 29,
+    /// [`DaiObservationBody::Dhcpv6Lease`].
+    Dhcpv6Lease = 31,
     /// [`DaiObservationBody::IpActivity`].
     IpActivity = 34,
 }
@@ -290,7 +319,12 @@ pub enum DaiObservationKind {
 ///
 /// The identifier hash is the first 16 bytes of SHA-256 over the bincode 2
 /// standard-config serde encoding of the tuple of the identifier fields, in
-/// declaration order; the kind is not part of it.
+/// declaration order; the kind is not part of it. `DhcpLease`,
+/// `RadiusSession` and `Dhcpv6Lease` carry `time` in that identifier and merge
+/// only with an identical identifier, including `time` (see [`DaiObservation`]).
+/// A `Dhcpv6Lease` represents one address or prefix of a record.
+/// No field of any variant carries a password or other credential, including
+/// an LDAP simple-bind password or a RADIUS `User-Password`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DaiObservationBody {
     /// A DHCP message about a lease, one observation per record.
@@ -347,6 +381,8 @@ pub enum DaiObservationBody {
         preauth: u8,
         /// The Kerberos error code, if the exchange failed.
         error_code: Option<u32>,
+        /// The KDC that answered.
+        server_ip: IpAddr,
     },
     /// An NTLM authentication.
     Ntlm {
@@ -360,6 +396,8 @@ pub enum DaiObservationBody {
         domain: String,
         /// Whether the authentication succeeded.
         success: bool,
+        /// The server of the authentication.
+        server_ip: IpAddr,
     },
     /// A service a host answered on.
     Service {
@@ -390,6 +428,9 @@ pub enum DaiObservationBody {
         name: String,
         /// The address.
         ip: IpAddr,
+        /// Whether this is a query name, a canonical name reached through a
+        /// CNAME chain, or a PTR name.
+        source: DaiDnsNameSource,
     },
     /// Activity of an address.
     IpActivity {
@@ -398,6 +439,241 @@ pub enum DaiObservationBody {
         /// Which side of the connection the address was.
         side: DaiSide,
     },
+    /// A DHCPDISCOVER or DHCPREQUEST sent by the client.
+    DhcpFingerprint {
+        /// The client MAC address.
+        mac: [u8; 6],
+        /// The client message.
+        msg: DaiDhcpClientMsg,
+        /// Option 55, in the order sent.
+        param_req_list: Vec<u8>,
+        /// Option 60, the vendor class identifier.
+        class_id: Vec<u8>,
+        /// The type byte of option 61; `None` when the option is absent.
+        client_id_type: Option<u8>,
+        /// Option 93's architecture list.
+        client_arch: Vec<u16>,
+        /// The requested lease time in seconds.
+        lease_secs: Option<u32>,
+        /// The hardware address type.
+        htype: u8,
+        /// The relay hop count.
+        hops: u8,
+        /// The DHCP flags.
+        flags: u16,
+        /// The server host name field.
+        sname: String,
+        /// The boot file name field.
+        file: String,
+        /// The IP TTL of the packet, when available.
+        ip_ttl: Option<u8>,
+        /// True for a REQUEST with a non-zero `ciaddr`.
+        renewing: bool,
+    },
+    /// An account name seen in cleartext.
+    AccountString {
+        /// The client's address.
+        client_ip: IpAddr,
+        /// The server's address.
+        server_ip: IpAddr,
+        /// The protocol that carried the name.
+        source: DaiAccountSource,
+        /// The name only, never a password or credential; cut at 512 bytes by the sender.
+        account: String,
+        /// The LDAP bind result; `None` when unknown or not applicable.
+        success: Option<bool>,
+    },
+    /// A host name advertised for an address by mDNS.
+    MdnsAdvert {
+        /// The host's address.
+        ip: IpAddr,
+        /// The advertised host name.
+        host: String,
+        /// The service types the host advertised.
+        services: Vec<String>,
+        /// Selected `key=value` TXT strings, each cut at 512 bytes by the sender.
+        txt: Vec<String>,
+    },
+    /// The sender MAC and IP of an ARP packet.
+    ArpPair {
+        /// The sender's MAC address.
+        mac: [u8; 6],
+        /// The sender's IP address.
+        ip: IpAddr,
+        /// The VLAN identifier, if present.
+        vlan: Option<u16>,
+        /// Whether this is a gratuitous ARP.
+        gratuitous: bool,
+    },
+    /// The source of a TCP SYN and its header fingerprint fields.
+    SynFingerprint {
+        /// The source IP address.
+        ip: IpAddr,
+        /// The frame's Ethernet source MAC, if available.
+        mac: Option<[u8; 6]>,
+        /// The IP TTL.
+        ip_ttl: u8,
+        /// The IP don't-fragment flag.
+        df: bool,
+        /// The TCP flags.
+        tcp_flags: u8,
+        /// The TCP window size.
+        window: u16,
+        /// The TCP window scale option.
+        window_scale: Option<u8>,
+        /// The TCP maximum segment size option.
+        mss: Option<u16>,
+        /// The TCP options fingerprint.
+        options: Vec<u8>,
+    },
+    /// One RADIUS accounting request (Start, Stop or Interim-Update).
+    RadiusSession {
+        /// The record time. Nanoseconds since the UNIX epoch.
+        time: i64,
+        /// The accounting status.
+        status: DaiAcctStatus,
+        /// The accounting session identifier.
+        session_id: String,
+        /// The user name only, never a credential.
+        user: String,
+        /// The calling station identifier.
+        calling_station_id: String,
+        /// `calling_station_id` parsed as a MAC when it has that form.
+        calling_mac: Option<[u8; 6]>,
+        /// The called station identifier.
+        called_station_id: String,
+        /// The framed IP address, if present.
+        framed_ip: Option<IpAddr>,
+        /// The network access server address.
+        nas_ip: IpAddr,
+        /// The network access server identifier.
+        nas_id: String,
+        /// The network access server port number.
+        nas_port: u32,
+        /// The network access server port identifier.
+        nas_port_id: String,
+        /// The network access server port type.
+        nas_port_type: u32,
+        /// The accounting server that answered.
+        server_ip: IpAddr,
+    },
+    /// A unique name for an address from NBNS or LLMNR.
+    NbnsLlmnrName {
+        /// The address the name identifies.
+        ip: IpAddr,
+        /// The unique name.
+        name: String,
+        /// The protocol that supplied the name.
+        source: DaiLocalNameSource,
+        /// The `NetBIOS` suffix byte (NBNS only).
+        suffix: Option<u8>,
+        /// The unit ID of a node-status response, if present.
+        unit_id: Option<[u8; 6]>,
+    },
+    /// An SSDP advertisement.
+    SsdpAdvert {
+        /// The advertising host's address.
+        ip: IpAddr,
+        /// The `NT` of a NOTIFY or the `ST` of a search response.
+        kind: String,
+        /// The `USN` header.
+        usn: String,
+        /// The `SERVER` header.
+        server: String,
+    },
+    /// One address (`IA_NA`) or delegated prefix (`IA_PD`) of a Reply, Release or Decline.
+    Dhcpv6Lease {
+        /// The record time. Nanoseconds since the UNIX epoch.
+        time: i64,
+        /// The `DHCPv6` message.
+        msg: DaiDhcpv6Msg,
+        /// The client DUID.
+        duid: Vec<u8>,
+        /// The first two bytes of `duid`.
+        duid_type: u16,
+        /// The link-layer address inside a DUID-LLT or DUID-LL with Ethernet hardware type.
+        duid_mac: Option<[u8; 6]>,
+        /// The identity association identifier.
+        iaid: u32,
+        /// The address or delegated prefix.
+        ip: IpAddr,
+        /// The prefix length, set for a delegated prefix (`IA_PD`).
+        prefix_len: Option<u8>,
+        /// The valid lifetime in seconds.
+        valid_lifetime: u32,
+        /// The preferred lifetime in seconds.
+        preferred_lifetime: u32,
+        /// The server DUID.
+        server_duid: Vec<u8>,
+        /// The `DHCPv6` server's address.
+        server_ip: IpAddr,
+        /// The innermost relay's link address, if present.
+        link_addr: Option<IpAddr>,
+    },
+}
+
+/// The DHCP client message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DaiDhcpClientMsg {
+    /// DHCPDISCOVER.
+    Discover,
+    /// DHCPREQUEST.
+    Request,
+}
+
+/// The protocol carrying an account name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DaiAccountSource {
+    /// Remote Desktop Protocol.
+    Rdp,
+    /// Lightweight Directory Access Protocol.
+    Ldap,
+    /// Hypertext Transfer Protocol.
+    Http,
+    /// File Transfer Protocol.
+    Ftp,
+}
+
+/// The RADIUS accounting status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DaiAcctStatus {
+    /// The start of a session.
+    Start,
+    /// The end of a session.
+    Stop,
+    /// An Interim-Update for a session.
+    Interim,
+}
+
+/// The protocol supplying a local name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DaiLocalNameSource {
+    /// `NetBIOS` Name Service.
+    Nbns,
+    /// Link-Local Multicast Name Resolution.
+    Llmnr,
+}
+
+/// The `DHCPv6` message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DaiDhcpv6Msg {
+    /// A Reply message.
+    Reply,
+    /// A Release message.
+    Release,
+    /// A Decline message.
+    Decline,
+}
+
+/// The origin of a DNS name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DaiDnsNameSource {
+    /// The query name.
+    Query,
+    /// A canonical name reached through a CNAME chain.
+    Canonical,
+    /// A PTR name.
+    Ptr,
 }
 
 /// The DHCP message a [`DaiObservationBody::DhcpLease`] records.
@@ -642,14 +918,23 @@ mod bincode_tests {
     };
 
     /// Every kind with its fixed number.
-    const KINDS: [(DaiObservationKind, u8); 8] = [
+    const KINDS: [(DaiObservationKind, u8); 17] = [
         (DaiObservationKind::DhcpLease, 1),
+        (DaiObservationKind::DhcpFingerprint, 2),
         (DaiObservationKind::DhcpServer, 3),
         (DaiObservationKind::Kerberos, 4),
         (DaiObservationKind::Ntlm, 5),
+        (DaiObservationKind::AccountString, 6),
         (DaiObservationKind::Service, 7),
         (DaiObservationKind::SoftwareString, 8),
+        (DaiObservationKind::MdnsAdvert, 19),
+        (DaiObservationKind::ArpPair, 20),
+        (DaiObservationKind::SynFingerprint, 21),
         (DaiObservationKind::DnsName, 22),
+        (DaiObservationKind::RadiusSession, 27),
+        (DaiObservationKind::NbnsLlmnrName, 28),
+        (DaiObservationKind::SsdpAdvert, 29),
+        (DaiObservationKind::Dhcpv6Lease, 31),
         (DaiObservationKind::IpActivity, 34),
     ];
 
@@ -675,7 +960,7 @@ mod bincode_tests {
             assert_eq!(encode(&kind), [number], "{kind:?}");
             round_trip(&kind);
         }
-        for number in [0_u8, 2, 18, 36, u8::MAX] {
+        for number in [0_u8, 9, 18, 30, 36, u8::MAX] {
             assert!(
                 bincode::serde::decode_from_slice::<DaiObservationKind, _>(
                     &[number],
@@ -692,7 +977,15 @@ mod bincode_tests {
         for (kind, number) in KINDS {
             assert_eq!(serde_json::to_string(&kind).unwrap(), number.to_string());
         }
-        assert!(serde_json::from_str::<DaiObservationKind>("36").is_err());
+        for (kind, number) in KINDS {
+            assert_eq!(
+                serde_json::from_str::<DaiObservationKind>(&number.to_string()).unwrap(),
+                kind
+            );
+        }
+        for number in [0_u8, 9, 18, 30, 36, u8::MAX] {
+            assert!(serde_json::from_str::<DaiObservationKind>(&number.to_string()).is_err());
+        }
     }
 
     /// The samples carry every `DaiObservationBody` variant, so a missing
@@ -710,11 +1003,101 @@ mod bincode_tests {
                 DaiObservationBody::SoftwareString { .. } => DaiObservationKind::SoftwareString,
                 DaiObservationBody::DnsName { .. } => DaiObservationKind::DnsName,
                 DaiObservationBody::IpActivity { .. } => DaiObservationKind::IpActivity,
+                DaiObservationBody::DhcpFingerprint { .. } => DaiObservationKind::DhcpFingerprint,
+                DaiObservationBody::AccountString { .. } => DaiObservationKind::AccountString,
+                DaiObservationBody::MdnsAdvert { .. } => DaiObservationKind::MdnsAdvert,
+                DaiObservationBody::ArpPair { .. } => DaiObservationKind::ArpPair,
+                DaiObservationBody::SynFingerprint { .. } => DaiObservationKind::SynFingerprint,
+                DaiObservationBody::RadiusSession { .. } => DaiObservationKind::RadiusSession,
+                DaiObservationBody::NbnsLlmnrName { .. } => DaiObservationKind::NbnsLlmnrName,
+                DaiObservationBody::SsdpAdvert { .. } => DaiObservationKind::SsdpAdvert,
+                DaiObservationBody::Dhcpv6Lease { .. } => DaiObservationKind::Dhcpv6Lease,
             })
             .collect();
         kinds.sort_unstable();
         kinds.dedup();
         assert_eq!(kinds, KINDS.map(|(kind, _)| kind));
+    }
+
+    #[test]
+    fn body_variant_indices_are_pinned() {
+        let mut seen = [false; 17];
+        for observation in dai_observations() {
+            let index: u8 = match observation.body {
+                DaiObservationBody::DhcpLease { .. } => 0,
+                DaiObservationBody::DhcpServer { .. } => 1,
+                DaiObservationBody::Kerberos { .. } => 2,
+                DaiObservationBody::Ntlm { .. } => 3,
+                DaiObservationBody::Service { .. } => 4,
+                DaiObservationBody::SoftwareString { .. } => 5,
+                DaiObservationBody::DnsName { .. } => 6,
+                DaiObservationBody::IpActivity { .. } => 7,
+                DaiObservationBody::DhcpFingerprint { .. } => 8,
+                DaiObservationBody::AccountString { .. } => 9,
+                DaiObservationBody::MdnsAdvert { .. } => 10,
+                DaiObservationBody::ArpPair { .. } => 11,
+                DaiObservationBody::SynFingerprint { .. } => 12,
+                DaiObservationBody::RadiusSession { .. } => 13,
+                DaiObservationBody::NbnsLlmnrName { .. } => 14,
+                DaiObservationBody::SsdpAdvert { .. } => 15,
+                DaiObservationBody::Dhcpv6Lease { .. } => 16,
+            };
+            assert_eq!(encode(&observation.body).first(), Some(&index));
+            seen[usize::from(index)] = true;
+        }
+        assert!(seen.into_iter().all(|covered| covered));
+    }
+
+    #[test]
+    fn enabled_kinds_change_config_encoding() {
+        let config = dai_extractor_config();
+        assert_eq!(config.sensors.first().unwrap().kinds.len(), 9);
+        assert_eq!(
+            config.sensors.get(1).unwrap().kinds,
+            Vec::<DaiObservationKind>::new()
+        );
+        let mut changed = config.clone();
+        changed.sensors.first_mut().unwrap().kinds.clear();
+        assert_ne!(encode(&config.sensors), encode(&changed.sensors));
+        round_trip(&config);
+    }
+
+    #[test]
+    fn auxiliary_enum_indices_are_pinned() {
+        assert_eq!(encode(&DaiDhcpClientMsg::Discover), [0]);
+        round_trip(&DaiDhcpClientMsg::Discover);
+        assert_eq!(encode(&DaiDhcpClientMsg::Request), [1]);
+        round_trip(&DaiDhcpClientMsg::Request);
+        assert_eq!(encode(&DaiAccountSource::Rdp), [0]);
+        round_trip(&DaiAccountSource::Rdp);
+        assert_eq!(encode(&DaiAccountSource::Ldap), [1]);
+        round_trip(&DaiAccountSource::Ldap);
+        assert_eq!(encode(&DaiAccountSource::Http), [2]);
+        round_trip(&DaiAccountSource::Http);
+        assert_eq!(encode(&DaiAccountSource::Ftp), [3]);
+        round_trip(&DaiAccountSource::Ftp);
+        assert_eq!(encode(&DaiAcctStatus::Start), [0]);
+        round_trip(&DaiAcctStatus::Start);
+        assert_eq!(encode(&DaiAcctStatus::Stop), [1]);
+        round_trip(&DaiAcctStatus::Stop);
+        assert_eq!(encode(&DaiAcctStatus::Interim), [2]);
+        round_trip(&DaiAcctStatus::Interim);
+        assert_eq!(encode(&DaiLocalNameSource::Nbns), [0]);
+        round_trip(&DaiLocalNameSource::Nbns);
+        assert_eq!(encode(&DaiLocalNameSource::Llmnr), [1]);
+        round_trip(&DaiLocalNameSource::Llmnr);
+        assert_eq!(encode(&DaiDhcpv6Msg::Reply), [0]);
+        round_trip(&DaiDhcpv6Msg::Reply);
+        assert_eq!(encode(&DaiDhcpv6Msg::Release), [1]);
+        round_trip(&DaiDhcpv6Msg::Release);
+        assert_eq!(encode(&DaiDhcpv6Msg::Decline), [2]);
+        round_trip(&DaiDhcpv6Msg::Decline);
+        assert_eq!(encode(&DaiDnsNameSource::Query), [0]);
+        round_trip(&DaiDnsNameSource::Query);
+        assert_eq!(encode(&DaiDnsNameSource::Canonical), [1]);
+        round_trip(&DaiDnsNameSource::Canonical);
+        assert_eq!(encode(&DaiDnsNameSource::Ptr), [2]);
+        round_trip(&DaiDnsNameSource::Ptr);
     }
 
     #[test]

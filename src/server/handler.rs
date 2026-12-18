@@ -198,7 +198,9 @@ pub trait Handler {
     ///
     /// The sensor list is read as for
     /// [`get_dai_extractor_config`](Self::get_dai_extractor_config). See
-    /// [`DaiCursors`] for what the answer holds.
+    /// [`DaiCursors`] for what the answer holds. No cursor entry is returned
+    /// for a kind disabled for the sensor's customer. An agent sends no slot
+    /// for a (sensor, kind) without a cursor entry.
     ///
     /// # Errors
     ///

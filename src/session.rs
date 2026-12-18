@@ -373,8 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.63.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.63.0` adds raw event kind `EndpointVerdict` and its body,
+//! The protocol is `0.64.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.64.0` adds nine DAI kinds and their bodies, the six enums
+//! `DaiDhcpClientMsg`, `DaiAccountSource`, `DaiAcctStatus`, `DaiLocalNameSource`,
+//! `DaiDhcpv6Msg` and `DaiDnsNameSource`, `DnsName.source`, `Ntlm.server_ip`,
+//! `Kerberos.server_ip` and `DaiSensorConfig.kinds`. The bytes of those three
+//! body variants and of `DaiSensorConfig` differ from `0.63.0`, with no fallback.
+//! `0.63.0` adds raw event kind `EndpointVerdict` and its body,
 //! the `EndpointVerdict` and `CustomerFirstSeenBinary` models and details,
 //! `IndicatorKind::Sha256`, and trailing `SignatureStatusReport` fields
 //! `applied_revision` and `first_seen_binary`. The status report bytes differ
