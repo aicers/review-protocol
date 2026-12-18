@@ -346,11 +346,11 @@ async fn session(impairment: Impairment) {
         }))
         .await;
     let elapsed = start.elapsed();
+    let sessions = result.expect("session handshake exceeded 5 s");
     if matches!(impairment, Impairment::Reorder(_)) {
         assert!(path.held_delivered);
         assert!(path.delivered_before_held > 0);
     }
-    let sessions = result.expect("session handshake exceeded 5 s");
     if let Err(error) = &sessions {
         assert!(
             !crypto_buffer_exceeded(error),
