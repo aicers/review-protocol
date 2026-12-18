@@ -58,6 +58,8 @@ tokio = { version = "1", features = ["sync"], optional = true }
 uuid = { version = "1", features = ["serde"] }
 
 [dev-dependencies]
+# Direct endpoints pin Quinn defaults independently of oinq for loss regression tests.
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 # Exercise interoperability with the previous public session API.
 review-protocol-previous = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", tag = "0.46.0", features = ["server"] }
 # Checks `types::RawEventKind`, and the fields of the host header, Sysmon, log,
