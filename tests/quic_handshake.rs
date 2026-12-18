@@ -8,7 +8,7 @@ use std::{
     error::Error,
     future::Future,
     net::{SocketAddr, UdpSocket},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -27,7 +27,7 @@ use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tokio::{net::UdpSocket as AsyncUdpSocket, time::Instant};
 
 const RTT: Duration = Duration::from_millis(100);
-const ONE_WAY: Duration = Duration::from_millis(50);
+const ONE_WAY: Duration = RTT.checked_div(2).unwrap();
 // Release after the anti-amplification-limited burst goes quiet; waiting for
 // a fixed packet count can deadlock before the peer has address validation.
 const BURST_IDLE: Duration = Duration::from_millis(20);
@@ -35,10 +35,11 @@ const DEADLINE: Duration = Duration::from_secs(5);
 const CRYPTO_BUFFER_EXCEEDED: u64 = 0x0d;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+// Server datagram indices are one-based.
 enum Impairment {
     None,
-    DropFirst,
-    ReorderFirst,
+    Drop(usize),
+    Reorder(usize),
 }
 
 struct Datagram {
@@ -46,6 +47,8 @@ struct Datagram {
     bytes: Vec<u8>,
     to_client: bool,
     held: bool,
+    response_to: Option<usize>,
+    server_index: usize,
 }
 
 /// Two sockets preserve peer addresses in both directions. A single pump queues
@@ -60,6 +63,11 @@ struct Path {
     dropped: usize,
     delivered_before_held: usize,
     held_delivered: bool,
+    client_flights: usize,
+    // Attribute each server reply to the latest client burst seen by the path.
+    // Count a round trip only once its reply has been delivered to the client.
+    completed_round_trips: BTreeSet<usize>,
+    last_client_datagram: Option<Instant>,
 }
 
 fn socket() -> UdpSocket {
@@ -80,6 +88,9 @@ impl Path {
             dropped: 0,
             delivered_before_held: 0,
             held_delivered: false,
+            client_flights: 0,
+            completed_round_trips: BTreeSet::new(),
+            last_client_datagram: None,
         }
     }
 
@@ -106,18 +117,23 @@ impl Path {
                 packet = self.downstream.recv_from(&mut client_buf) => {
                     let (n, source) = packet.unwrap();
                     assert_eq!(source, self.client);
+                    let now = Instant::now();
+                    if self.last_client_datagram.is_none_or(|last| now - last >= BURST_IDLE) {
+                        self.client_flights += 1;
+                    }
+                    self.last_client_datagram = Some(now);
                     queue.push_back(Datagram { due: Instant::now() + ONE_WAY,
-                        bytes: client_buf[..n].to_vec(), to_client: false, held: false });
+                        bytes: client_buf[..n].to_vec(), to_client: false, held: false, response_to: None, server_index: 0 });
                 }
                 packet = self.upstream.recv_from(&mut server_buf) => {
                     let (n, source) = packet.unwrap();
                     assert_eq!(source, self.server);
                     self.server_datagrams += 1;
                     let packet = Datagram { due: Instant::now() + ONE_WAY,
-                        bytes: server_buf[..n].to_vec(), to_client: true, held: false };
-                    if self.server_datagrams == 1 && self.impairment == Impairment::DropFirst {
+                        bytes: server_buf[..n].to_vec(), to_client: true, held: false, response_to: Some(self.client_flights), server_index: self.server_datagrams };
+                    if self.impairment == Impairment::Drop(self.server_datagrams) {
                         self.dropped += 1;
-                    } else if self.server_datagrams == 1 && self.impairment == Impairment::ReorderFirst {
+                    } else if self.impairment == Impairment::Reorder(self.server_datagrams) {
                         held = Some(packet);
                     } else {
                         queue.push_back(packet);
@@ -134,10 +150,13 @@ impl Path {
                     let packet = queue.pop_front().unwrap();
                     if packet.to_client {
                         self.downstream.send_to(&packet.bytes, self.client).await.unwrap();
+                        if let Some(flight) = packet.response_to {
+                            self.completed_round_trips.insert(flight);
+                        }
                         if packet.held {
-                            assert!(self.delivered_before_held > 0, "reordering must overtake the first datagram");
                             self.held_delivered = true;
-                        } else if !self.held_delivered {
+                        } else if !self.held_delivered && matches!(self.impairment,
+                            Impairment::Reorder(index) if packet.server_index > index) {
                             self.delivered_before_held += 1;
                         }
                     } else {
@@ -146,6 +165,34 @@ impl Path {
                 }
             }
         }
+    }
+}
+
+/// Rustls stores TLS 1.3 tickets after verifying the client's Finished, before
+/// enabling application traffic (`server/tls13.rs`, `ExpectFinished`). Observe the
+/// first store without changing the default cache or retaining ticket material.
+#[derive(Debug)]
+struct HandshakeClock {
+    cache: Arc<dyn rustls::server::StoresServerSessions>,
+    completed: OnceLock<Instant>,
+}
+
+impl rustls::server::StoresServerSessions for HandshakeClock {
+    fn put(&self, key: Vec<u8>, value: Vec<u8>) -> bool {
+        self.completed.get_or_init(Instant::now);
+        self.cache.put(key, value)
+    }
+
+    fn get(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.cache.get(key)
+    }
+
+    fn take(&self, key: &[u8]) -> Option<Vec<u8>> {
+        self.cache.take(key)
+    }
+
+    fn can_cache(&self) -> bool {
+        self.cache.can_cache()
     }
 }
 
@@ -195,7 +242,11 @@ fn chain(algorithm: &'static SignatureAlgorithm, name: &str) -> Chain {
 
 fn tls(
     algorithm: &'static SignatureAlgorithm,
-) -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
+) -> (
+    Arc<rustls::ServerConfig>,
+    Arc<rustls::ClientConfig>,
+    Arc<HandshakeClock>,
+) {
     let server = chain(algorithm, "server");
     let client = chain(algorithm, "client");
     let mut roots = rustls::RootCertStore::empty();
@@ -207,32 +258,27 @@ fn tls(
     )
     .build()
     .unwrap();
-    let server_tls = rustls::ServerConfig::builder_with_provider(provider)
+    let mut server_tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(
-            vec![
-                server.leaf.der().clone(),
-                server.intermediate.der().clone(),
-                server.root.der().clone(),
-            ],
+            vec![server.leaf.der().clone(), server.intermediate.der().clone()],
             PrivatePkcs8KeyDer::from(server.key.serialize_der()).into(),
         )
         .unwrap();
     let client_tls = client_config_from_pem(
-        format!(
-            "{}{}{}",
-            client.leaf.pem(),
-            client.intermediate.pem(),
-            client.root.pem()
-        )
-        .as_bytes(),
+        format!("{}{}", client.leaf.pem(), client.intermediate.pem()).as_bytes(),
         client.key.serialize_pem().as_bytes(),
         &[server.root.pem().as_bytes()],
     )
     .unwrap();
-    (Arc::new(server_tls), client_tls)
+    let clock = Arc::new(HandshakeClock {
+        cache: server_tls.session_storage.clone(),
+        completed: OnceLock::new(),
+    });
+    server_tls.session_storage = clock.clone();
+    (Arc::new(server_tls), client_tls, clock)
 }
 
 fn crypto_buffer_exceeded(mut error: &(dyn Error + 'static)) -> bool {
@@ -252,7 +298,7 @@ fn crypto_buffer_exceeded(mut error: &(dyn Error + 'static)) -> bool {
 }
 
 async fn session(impairment: Impairment) {
-    let (server_tls, client_tls) = tls(&rcgen::PKCS_ML_DSA_87);
+    let (server_tls, client_tls, clock) = tls(&rcgen::PKCS_ML_DSA_87);
     let server_socket = socket();
     let client_socket = socket();
     let mut path = Path::new(
@@ -300,7 +346,7 @@ async fn session(impairment: Impairment) {
         }))
         .await;
     let elapsed = start.elapsed();
-    if impairment == Impairment::ReorderFirst {
+    if matches!(impairment, Impairment::Reorder(_)) {
         assert!(path.held_delivered);
         assert!(path.delivered_before_held > 0);
     }
@@ -312,12 +358,19 @@ async fn session(impairment: Impairment) {
         );
     }
     let (server, (agent, _incoming)) = sessions.unwrap();
-    assert_eq!(server.peer_certificates().unwrap().chain().len(), 3);
-    assert_eq!(agent.peer_certificates().unwrap().chain().len(), 3);
-    eprintln!(
-        "first ML-DSA-87 session: {elapsed:?}, {:.2} round trips (elapsed / 100 ms RTT)",
-        elapsed.as_secs_f64() / RTT.as_secs_f64()
-    );
+    assert_eq!(server.peer_certificates().unwrap().chain().len(), 2);
+    assert_eq!(agent.peer_certificates().unwrap().chain().len(), 2);
+    if impairment == Impairment::None {
+        let tls_completed = *clock.completed.get().unwrap() - start;
+        eprintln!(
+            "lossless first ML-DSA-87 session: {elapsed:?}; {} observed round trips in {} client flights \
+             (20 ms idle gap); server verified client Finished: {tls_completed:?}; \
+             remaining session establishment: {:?}",
+            path.completed_round_trips.len(),
+            path.client_flights,
+            elapsed.checked_sub(tls_completed).unwrap(),
+        );
+    }
 }
 
 /// Independent of oinq and this crate's transport options, even after upgrades.
@@ -333,7 +386,7 @@ fn quinn_defaults() -> Arc<quinn::TransportConfig> {
 }
 
 async fn direct_loss(algorithm: &'static SignatureAlgorithm) {
-    let (server_tls, client_tls) = tls(algorithm);
+    let (server_tls, client_tls, _clock) = tls(algorithm);
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(
         quinn::crypto::rustls::QuicServerConfig::try_from((*server_tls).clone()).unwrap(),
     ));
@@ -348,7 +401,7 @@ async fn direct_loss(algorithm: &'static SignatureAlgorithm) {
     let mut path = Path::new(
         client.local_addr().unwrap(),
         server.local_addr().unwrap(),
-        Impairment::DropFirst,
+        Impairment::Drop(1),
     );
     let address = path.address();
     let result = path
@@ -369,7 +422,7 @@ async fn direct_loss(algorithm: &'static SignatureAlgorithm) {
             .unwrap()
             .downcast::<Vec<CertificateDer<'static>>>()
             .unwrap();
-        assert_eq!(identity.len(), 3);
+        assert_eq!(identity.len(), 2);
     }
     server.close(0_u32.into(), b"test complete");
     client.close(0_u32.into(), b"test complete");
@@ -382,7 +435,7 @@ async fn ml_dsa_lossless_session() {
 
 #[tokio::test]
 async fn ml_dsa_reordered_session() {
-    session(Impairment::ReorderFirst).await;
+    session(Impairment::Reorder(1)).await;
 }
 
 /// Reproduces `https://github.com/quinn-rs/quinn/issues/3091`; fixed by quinn PR 3092.
