@@ -439,7 +439,11 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// `SourceConcentratedOutlier` on a host, and `ClusterNovelty` and
 /// `ClusterInflowSurge` on clusters. Protocol `0.63.0` appends endpoint
 /// verdict and customer first-seen binary events, each with a raw-event target
-/// and its endpoint id as the sensor, per its producer contract.
+/// and its endpoint id as the sensor, per its producer contract. Protocol
+/// `0.65.0` appends one event per time-series detection model, in model order
+/// and each built per its model's producer contract: `WindowClusterNovelty`
+/// on a cluster, and `WindowClusterShift`, `TimeOfWeekDeviation` and
+/// `TimeSeriesFirstSeen` on hosts.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1109,7 +1113,244 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     events.extend(host_detection_events());
     events.extend(clustering_detection_events());
     events.extend(endpoint_detection_events());
+    events.extend(time_series_detection_events());
     events
+}
+
+/// Returns one detection event per time-series detection model, in model
+/// order, each built per its model's producer contract.
+#[allow(clippy::too_many_lines)] // One synthetic event per time-series detection model.
+fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use std::net::Ipv4Addr;
+
+    use crate::types::{
+        DayTotal, Detail, DetectionEvent, DeviatingSlot, DeviationBasis, DeviationHistory,
+        EndpointRole, PrimarySubject, RawEventKind, RelatedIp, SlotDeviation, Target, ThreatRole,
+        TimeOfWeekDeviationDetail, TimeSeriesFirstSeenDetail, TimeWindow,
+        WindowClusterNoveltyDetail, WindowClusterShiftDetail,
+    };
+
+    /// The start of the window the detections are about, a UTC midnight.
+    const WINDOW_START: i64 = 1_773_619_200_000_000_000;
+    /// The size of a window: one day of 288 slots.
+    const WINDOW: i64 = 86_400_000_000_000;
+    /// The size of a slot: five minutes.
+    const SLOT: i64 = 300_000_000_000;
+
+    let at = |nanos: i64| {
+        jiff::Timestamp::from_nanosecond(i128::from(nanos))
+            .expect("the test timestamps are in range")
+    };
+    let slot_start = |index: i64| at(WINDOW_START + index * SLOT);
+    let slot_end = |index: i64| at(WINDOW_START + (index + 1) * SLOT - 1);
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(192, 0, 2, last));
+    let series = |last: u8| format!("12/{}", host(last));
+    let subject =
+        |kind, sensor: Option<&str>, primary, related_ips, window, time, score, detail: Detail| {
+            DetectionEvent {
+                time,
+                sensor: sensor.map(str::to_string),
+                detection_model: detail.detection_model(),
+                raw_event_kind: kind,
+                category: None,
+                target: Target::Subject {
+                    primary,
+                    related_ips,
+                    window,
+                },
+                score,
+                detail,
+            }
+        };
+
+    // Three member windows of two hosts: 192.0.2.80 yesterday and today,
+    // 192.0.2.81 today. The representative is 192.0.2.80's window of today.
+    let novelty = WindowClusterNoveltyDetail {
+        time_series_id: series(80),
+        window_start: at(WINDOW_START),
+        nearest_cluster_id: 4,
+        distance: 3.0,
+        eps: 1.5,
+        windows: 3,
+        hosts: 2,
+        top_slots: vec![
+            SlotDeviation {
+                slot_start: slot_start(96),
+                value: 120.0,
+                centroid_value: 10.0,
+            },
+            SlotDeviation {
+                slot_start: slot_start(97),
+                value: 110.0,
+                centroid_value: 12.0,
+            },
+            SlotDeviation {
+                slot_start: slot_start(150),
+                value: 0.0,
+                centroid_value: 40.0,
+            },
+        ],
+        truncated_related_ips: 0,
+        truncated: 1,
+        pcap_truncated: Some(0),
+    };
+    let novelty_score = novelty.distance / novelty.eps;
+
+    let shift = WindowClusterShiftDetail {
+        time_series_id: series(82),
+        window_start: at(WINDOW_START),
+        usual_cluster_id: 4,
+        usual_windows: 12,
+        history_windows: 14,
+        current_cluster_id: None,
+        distance: 2.75,
+        top_slots: vec![
+            SlotDeviation {
+                slot_start: slot_start(12),
+                value: 30.0,
+                centroid_value: 2.0,
+            },
+            SlotDeviation {
+                slot_start: slot_start(10),
+                value: 25.0,
+                centroid_value: 1.0,
+            },
+        ],
+        truncated: 0,
+        pcap_truncated: None,
+    };
+    let shift_score = shift.distance;
+
+    // Two consecutive deviating slots, 100 and 101; the day total of this
+    // `sum_orig_bytes` series did not qualify.
+    let deviation = TimeOfWeekDeviationDetail {
+        time_series_id: series(83),
+        window_start: at(WINDOW_START),
+        basis: DeviationBasis::Slot,
+        history: DeviationHistory::SameWeekday,
+        history_windows: 3,
+        value: 9_000.0,
+        usual_max: 1_200.0,
+        usual_mean: 800.0,
+        usual_std_dev: 150.0,
+        slots: vec![
+            DeviatingSlot {
+                slot_start: slot_start(100),
+                value: 9_000.0,
+                usual_max: 1_200.0,
+                score: 45.0,
+            },
+            DeviatingSlot {
+                slot_start: slot_start(101),
+                value: 7_000.0,
+                usual_max: 1_100.0,
+                score: 30.0,
+            },
+        ],
+        slot_count: 2,
+        day_total: Some(DayTotal {
+            value: 50_000.0,
+            usual_max: 40_000.0,
+            usual_mean: 30_000.0,
+            score: None,
+        }),
+        co_deviating_hosts: 1,
+        truncated: 0,
+        pcap_truncated: Some(3),
+    };
+    let deviation_score = 45.0;
+
+    // Last seen in the window 20 days earlier, so idle for 19 days; active
+    // from slot 30 through slot 40.
+    let first_seen = TimeSeriesFirstSeenDetail {
+        time_series_id: series(84),
+        window_start: at(WINDOW_START),
+        last_seen: Some(at(WINDOW_START - 20 * WINDOW)),
+        idle_days: 19,
+        first_slot: slot_start(30),
+        active_slots: 4,
+        value: 12.0,
+        new_hosts: 2,
+        truncated: 0,
+        pcap_truncated: None,
+    };
+    let first_seen_score = f64::from(first_seen.idle_days);
+
+    vec![
+        subject(
+            RawEventKind::Tls,
+            Some("sensor-1"),
+            PrimarySubject::Cluster {
+                clustering_model: 9,
+                cluster_id: 31,
+            },
+            vec![
+                RelatedIp {
+                    ip: host(80),
+                    role: EndpointRole::Source,
+                },
+                RelatedIp {
+                    ip: host(81),
+                    role: EndpointRole::Source,
+                },
+            ],
+            TimeWindow {
+                start: at(WINDOW_START - WINDOW),
+                end: at(WINDOW_START + WINDOW - 1),
+            },
+            at(WINDOW_START),
+            novelty_score,
+            Detail::WindowClusterNovelty(novelty),
+        ),
+        subject(
+            RawEventKind::Tls,
+            Some("sensor-1"),
+            PrimarySubject::Host {
+                ip: host(82),
+                role: ThreatRole::Actor,
+            },
+            Vec::new(),
+            TimeWindow {
+                start: slot_start(10),
+                end: slot_end(12),
+            },
+            at(WINDOW_START),
+            shift_score,
+            Detail::WindowClusterShift(shift),
+        ),
+        subject(
+            RawEventKind::Conn,
+            None,
+            PrimarySubject::Host {
+                ip: host(83),
+                role: ThreatRole::Actor,
+            },
+            Vec::new(),
+            TimeWindow {
+                start: slot_start(100),
+                end: slot_end(101),
+            },
+            slot_start(100),
+            deviation_score,
+            Detail::TimeOfWeekDeviation(deviation),
+        ),
+        subject(
+            RawEventKind::Conn,
+            None,
+            PrimarySubject::Host {
+                ip: host(84),
+                role: ThreatRole::Target,
+            },
+            Vec::new(),
+            TimeWindow {
+                start: slot_start(30),
+                end: slot_end(40),
+            },
+            slot_start(30),
+            first_seen_score,
+            Detail::TimeSeriesFirstSeen(first_seen),
+        ),
+    ]
 }
 
 /// Returns endpoint verdict and first-seen binary events with matching evidence.
