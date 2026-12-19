@@ -671,7 +671,7 @@ async fn connector_advertises_library_protocol() {
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.64.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.65.0")
     );
 }
 
@@ -831,7 +831,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.64.0".into())
+            Ok("0.65.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -3789,7 +3789,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         previous::ServerListenerOptions {
             transport: previous::ServerTransportOptions::default(),
             session: previous::SessionOptions::legacy_compatible(),
-            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.64.0").unwrap(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.65.0").unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -3806,7 +3806,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         async { listener.accept().await.unwrap().unwrap().handshake().await },
         connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
-    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.64.0");
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.65.0");
     assert!(client.is_ok());
 }
 

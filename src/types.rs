@@ -34,18 +34,20 @@ pub use self::dai::{
 };
 pub use self::detection::{
     ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,
-    ClusterShape, CryptocurrencyMiningPoolDetail, CustomerFirstSeenBinaryDetail,
-    DefenderAlertDetail, Detail, DetectionEvent, DetectionEventError, DetectionModel, EndpointRole,
-    EndpointTelemetryGapDetail, EndpointVerdictDetail, EndpointVerdictRuleDetail,
-    ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, HostLogonBruteForceDetail,
-    HostStateChange, HostStateChangeDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail,
-    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_RELATED_IPS,
-    MAX_REPRESENTATIVES, MultiHostPortScanDetail, PasswordSprayDetail, PasswordSpraySuccess,
-    PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail,
-    RepeatedOutlierDetail, RepresentativeEvent, RogueDhcpServerDetail, SignatureMatchDetail,
-    SignatureSource, SlotDeviation, SourceConcentratedOutlierDetail, Target, ThreatRole,
-    TimeWindow, UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail,
-    WindowOutlierViolation,
+    ClusterShape, CryptocurrencyMiningPoolDetail, CustomerFirstSeenBinaryDetail, DayTotal,
+    DefenderAlertDetail, Detail, DetectionEvent, DetectionEventError, DetectionModel,
+    DeviatingSlot, DeviationBasis, DeviationHistory, EndpointRole, EndpointTelemetryGapDetail,
+    EndpointVerdictDetail, EndpointVerdictRuleDetail, ExternalDdosDetail, FarOutlierDetail,
+    FtpBruteForceDetail, HostLogonBruteForceDetail, HostStateChange, HostStateChangeDetail,
+    IndicatorContext, IndicatorKind, IndicatorMatchDetail, KerberoastingDetail, LabelDbMatchDetail,
+    LdapBruteForceDetail, MAX_RELATED_IPS, MAX_REPRESENTATIVES, MultiHostPortScanDetail,
+    PasswordSprayDetail, PasswordSpraySuccess, PortScanDetail, PrimarySubject, RdpBruteForceDetail,
+    RelatedIp, RepeatedHttpSessionsDetail, RepeatedOutlierDetail, RepresentativeEvent,
+    RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource, SlotDeviation,
+    SourceConcentratedOutlierDetail, Target, ThreatRole, TimeOfWeekDeviationDetail,
+    TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
+    UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowClusterNoveltyDetail,
+    WindowClusterShiftDetail, WindowOutlierDetail, WindowOutlierViolation,
 };
 
 /// A request to delete data belonging to a customer from a service.

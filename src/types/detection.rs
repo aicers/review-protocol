@@ -22,8 +22,13 @@ pub const MAX_RELATED_IPS: usize = 64;
 /// 14).
 pub const MAX_REPRESENTATIVES: usize = 20;
 
-/// The maximum number of slots in [`WindowOutlierDetail::top_slots`].
+/// The maximum number of slots in [`WindowOutlierDetail::top_slots`],
+/// [`WindowClusterNoveltyDetail::top_slots`] and
+/// [`WindowClusterShiftDetail::top_slots`].
 const MAX_TOP_SLOTS: usize = 3;
+
+/// The maximum number of slots in [`TimeOfWeekDeviationDetail::slots`].
+const MAX_DEVIATING_SLOTS: usize = 12;
 
 /// What `Debug` prints in place of a captured credential.
 const REDACTED: &str = "<redacted>";
@@ -429,6 +434,122 @@ pub enum DetectionModel {
     /// [`EventCategory::Persistence`] for `DriverLoad`. `score` is a fixed
     /// producer constant (initially 0.3); receivers do not depend on its value.
     CustomerFirstSeenBinary = 40,
+    /// A cluster of a time-series clustering model created in a round.
+    ///
+    /// A time series is one internal IP's series of a time-series generation
+    /// policy, identified as `<policy id>/<IP>`, as for
+    /// [`WindowOutlier`](Self::WindowOutlier). A slot's end is its start +
+    /// slot size − 1 ns, and a window's end is its start + window size − 1
+    /// ns. Every producer follows this contract:
+    ///
+    /// - One detection event per cluster created in the round, in that round
+    ///   only, carrying a [`Detail::WindowClusterNovelty`]. The detections a
+    ///   round's output cap cuts are counted in
+    ///   [`truncated`](WindowClusterNoveltyDetail::truncated).
+    /// - The cluster's member windows are every window of the round in the
+    ///   cluster, carried outliers it absorbed included. The representative
+    ///   window is the member closest to the new centroid, ties going to the
+    ///   later window, then in time-series id order; its series and start are
+    ///   [`time_series_id`](WindowClusterNoveltyDetail::time_series_id) and
+    ///   [`window_start`](WindowClusterNoveltyDetail::window_start).
+    /// - `time` is the start of the latest member window, `category` is
+    ///   `None`, and `raw_event_kind` is the kind the time series counts.
+    /// - `sensor` is filled by `REview` on receipt from the representative
+    ///   window's policy: its single sensor, otherwise `None`. Engines send
+    ///   the same value.
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Cluster`], the new cluster. `related_ips` are the
+    ///   member hosts, most member windows first, ties in IP order, at most
+    ///   [`MAX_RELATED_IPS`], each with the side the series is split by as
+    ///   its role ([`EndpointRole::Source`] or
+    ///   [`EndpointRole::Destination`]); the number cut is in
+    ///   [`truncated_related_ips`](WindowClusterNoveltyDetail::truncated_related_ips).
+    /// - `window` runs from the earliest member window's start to the latest
+    ///   member window's end.
+    /// - `score` is [`distance`](WindowClusterNoveltyDetail::distance) ÷
+    ///   [`eps`](WindowClusterNoveltyDetail::eps).
+    WindowClusterNovelty = 41,
+    /// A window of a per-IP time series whose cluster membership left the
+    /// host's usual cluster.
+    ///
+    /// The time series, slots and windows are those of
+    /// [`WindowOutlier`](Self::WindowOutlier). Every producer follows this
+    /// contract:
+    ///
+    /// - One detection event per window whose membership left the host's
+    ///   usual cluster, carrying a [`Detail::WindowClusterShift`]. The
+    ///   detections a per-round, per-policy output cap cuts are counted in
+    ///   [`truncated`](WindowClusterShiftDetail::truncated).
+    /// - `time` is the window's start, `category` is `None`, and
+    ///   `raw_event_kind` is the kind the time series counts.
+    /// - `sensor` is filled by `REview` on receipt from the series' policy:
+    ///   its single sensor, otherwise `None`. Engines send the same value.
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Host`] `{ ip, role }` and no `related_ips`. `ip`
+    ///   is the IP part of `time_series_id`, and `role` is the threat role of
+    ///   the series' time-series type.
+    /// - `window` is as for `WindowOutlier`: it runs from the start of the
+    ///   earliest slot in [`top_slots`](WindowClusterShiftDetail::top_slots)
+    ///   to the end of the latest one, and is the whole window when
+    ///   `top_slots` is empty.
+    /// - `score` is [`distance`](WindowClusterShiftDetail::distance).
+    WindowClusterShift = 42,
+    /// A host whose per-IP time series deviates from its usual values for
+    /// the time of the week.
+    ///
+    /// The time series, slots and windows are those of
+    /// [`WindowOutlier`](Self::WindowOutlier). Every producer follows this
+    /// contract:
+    ///
+    /// - At most one detection event per policy, host and window, carrying a
+    ///   [`Detail::TimeOfWeekDeviation`]. The detections a per-window,
+    ///   per-policy output cap cuts are counted in
+    ///   [`truncated`](TimeOfWeekDeviationDetail::truncated).
+    /// - `category` is `None`, and `raw_event_kind` is the kind the time
+    ///   series counts.
+    /// - `sensor` is filled by `REview` on receipt from the series' policy:
+    ///   its single sensor, otherwise `None`. Engines send the same value.
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Host`] `{ ip, role }` and no `related_ips`. `ip`
+    ///   is the IP part of `time_series_id`, and `role` is the threat role of
+    ///   the series' time-series type.
+    /// - A slot's score, and the day total's, is −log10 of a
+    ///   negative-binomial tail probability, capped at 300. `score` is the
+    ///   larger of the top slot's score and
+    ///   [`day_total`](TimeOfWeekDeviationDetail::day_total)'s score, the
+    ///   slot on a tie; [`basis`](TimeOfWeekDeviationDetail::basis) says
+    ///   which.
+    /// - For [`DeviationBasis::Slot`], `time` is the start of the
+    ///   highest-scoring slot, ties going to the larger value, then the
+    ///   earlier slot, and `window` is the run of consecutive deviating slots
+    ///   containing that slot. For [`DeviationBasis::DayTotal`], `time` is
+    ///   the window start and `window` is the whole window.
+    TimeOfWeekDeviation = 43,
+    /// A host active in a window of its per-IP time series after 14 idle
+    /// completed windows.
+    ///
+    /// The time series, slots and windows are those of
+    /// [`WindowOutlier`](Self::WindowOutlier). Every producer follows this
+    /// contract:
+    ///
+    /// - One detection event per host first active in a window after 14
+    ///   idle completed windows, carrying a [`Detail::TimeSeriesFirstSeen`].
+    ///   The detections a per-window, per-policy output cap cuts are counted
+    ///   in [`truncated`](TimeSeriesFirstSeenDetail::truncated).
+    /// - `category` is `None`, and `raw_event_kind` is the kind the time
+    ///   series counts.
+    /// - `sensor` is filled by `REview` on receipt from the series' policy:
+    ///   its single sensor, otherwise `None`. Engines send the same value.
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Host`] `{ ip, role }` and no `related_ips`. `ip`
+    ///   is the IP part of `time_series_id`, and `role` is the threat role of
+    ///   the series' time-series type.
+    /// - `time` is the start of the first slot with a value > 0, and
+    ///   `window` runs from that slot's start to the end of the last slot
+    ///   with a value > 0.
+    /// - `score` is [`idle_days`](TimeSeriesFirstSeenDetail::idle_days): 14
+    ///   to 34, or 14 when the host has no window in the last 35 days.
+    TimeSeriesFirstSeen = 44,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -641,6 +762,10 @@ pub enum Detail {
     ClusterInflowSurge(ClusterInflowSurgeDetail),
     EndpointVerdict(EndpointVerdictDetail),
     CustomerFirstSeenBinary(CustomerFirstSeenBinaryDetail),
+    WindowClusterNovelty(WindowClusterNoveltyDetail),
+    WindowClusterShift(WindowClusterShiftDetail),
+    TimeOfWeekDeviation(TimeOfWeekDeviationDetail),
+    TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail),
 }
 
 impl Detail {
@@ -689,6 +814,10 @@ impl Detail {
             Self::ClusterInflowSurge(_) => DetectionModel::ClusterInflowSurge,
             Self::EndpointVerdict(_) => DetectionModel::EndpointVerdict,
             Self::CustomerFirstSeenBinary(_) => DetectionModel::CustomerFirstSeenBinary,
+            Self::WindowClusterNovelty(_) => DetectionModel::WindowClusterNovelty,
+            Self::WindowClusterShift(_) => DetectionModel::WindowClusterShift,
+            Self::TimeOfWeekDeviation(_) => DetectionModel::TimeOfWeekDeviation,
+            Self::TimeSeriesFirstSeen(_) => DetectionModel::TimeSeriesFirstSeen,
         }
     }
 
@@ -697,11 +826,18 @@ impl Detail {
     ///
     /// Receivers use it to find the time-series generation policy behind a
     /// time-series detection: the id is `<policy id>/<IP>`. It is `Some` for
-    /// [`Detail::WindowOutlier`] and `None` for every other variant.
+    /// [`Detail::WindowOutlier`], [`Detail::WindowClusterNovelty`] (the
+    /// representative window's series), [`Detail::WindowClusterShift`],
+    /// [`Detail::TimeOfWeekDeviation`] and [`Detail::TimeSeriesFirstSeen`],
+    /// and `None` for every other variant.
     #[must_use]
     pub fn time_series_id(&self) -> Option<&str> {
         match self {
             Self::WindowOutlier(detail) => Some(&detail.time_series_id),
+            Self::WindowClusterNovelty(detail) => Some(&detail.time_series_id),
+            Self::WindowClusterShift(detail) => Some(&detail.time_series_id),
+            Self::TimeOfWeekDeviation(detail) => Some(&detail.time_series_id),
+            Self::TimeSeriesFirstSeen(detail) => Some(&detail.time_series_id),
             Self::WatchlistMatch(_)
             | Self::CryptocurrencyMiningPool(_)
             | Self::LockyRansomware
@@ -1708,18 +1844,244 @@ pub struct ClusterInflowSurgeDetail {
     pub representatives: Vec<RepresentativeEvent>,
 }
 
-/// One slot of a [`WindowOutlierDetail`]'s window and how far it lies from
-/// the nearest centroid.
+/// One slot of a window and how far it lies from a centroid.
+///
+/// What the two values are depends on the detail carrying it:
+///
+/// - [`WindowOutlierDetail::top_slots`]: `value` is the window's and
+///   `centroid_value` the nearest centroid's.
+/// - [`WindowClusterNoveltyDetail::top_slots`]: `value` is the new cluster's
+///   centroid's and `centroid_value` the nearest pre-existing cluster's
+///   centroid's.
+/// - [`WindowClusterShiftDetail::top_slots`]: `value` is the window's and
+///   `centroid_value` the usual cluster's centroid's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SlotDeviation {
     /// The slot's start.
     #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
     pub slot_start: jiff::Timestamp,
-    /// The slot's value, before the time-series type's input transform.
+    /// The slot's value: a window's before the time-series type's input
+    /// transform, a centroid's with the input transform reversed.
     pub value: f64,
-    /// The nearest centroid's value for this slot, with the input transform
+    /// The compared centroid's value for this slot, with the input transform
     /// reversed.
     pub centroid_value: f64,
+}
+
+/// The detail of a [`DetectionModel::WindowClusterNovelty`] detection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowClusterNoveltyDetail {
+    /// The representative window's time series, `<policy id>/<IP>`, with the
+    /// IP in the form Rust's [`IpAddr`] `Display` prints.
+    pub time_series_id: String,
+    /// The representative window's start.
+    #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
+    pub window_start: jiff::Timestamp,
+    /// The pre-existing cluster whose centroid is nearest to the new
+    /// cluster's.
+    pub nearest_cluster_id: u32,
+    /// The distance between the new cluster's centroid and the centroid of
+    /// [`nearest_cluster_id`](Self::nearest_cluster_id).
+    pub distance: f64,
+    /// The clustering's `eps`.
+    pub eps: f64,
+    /// The number of member windows, absorbed carried outliers included.
+    pub windows: u64,
+    /// The number of distinct member hosts.
+    pub hosts: u64,
+    /// At most 3 slots where the new cluster's centroid differs most from
+    /// the nearest pre-existing cluster's.
+    pub top_slots: Vec<SlotDeviation>,
+    /// The number of related IPs dropped to stay within [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+    /// The number of [`DetectionModel::WindowClusterNovelty`] detections of
+    /// this round that the per-round output cap cut.
+    pub truncated: u64,
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; `None` when the
+    /// session lookup failed.
+    pub pcap_truncated: Option<u64>,
+}
+
+/// The detail of a [`DetectionModel::WindowClusterShift`] detection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowClusterShiftDetail {
+    /// The time series the window belongs to, `<policy id>/<IP>`, with the IP
+    /// in the form Rust's [`IpAddr`] `Display` prints.
+    pub time_series_id: String,
+    /// The start of the window that left the usual cluster.
+    #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
+    pub window_start: jiff::Timestamp,
+    /// The host's usual cluster.
+    pub usual_cluster_id: u32,
+    /// The number of history windows in the usual cluster.
+    pub usual_windows: u32,
+    /// The number of history windows in total.
+    pub history_windows: u32,
+    /// The cluster the window is in; `None` when the window is an outlier.
+    pub current_cluster_id: Option<u32>,
+    /// The distance from the window, after the time-series type's input
+    /// transform, to the usual cluster's centroid.
+    pub distance: f64,
+    /// At most 3 slots of the window that differ most from the usual
+    /// cluster's centroid.
+    pub top_slots: Vec<SlotDeviation>,
+    /// The number of [`DetectionModel::WindowClusterShift`] detections of
+    /// this round and this policy that the per-round, per-policy output cap
+    /// cut.
+    pub truncated: u64,
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; `None` when the
+    /// session lookup failed.
+    pub pcap_truncated: Option<u64>,
+}
+
+/// The detail of a [`DetectionModel::TimeOfWeekDeviation`] detection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimeOfWeekDeviationDetail {
+    /// The time series the window belongs to, `<policy id>/<IP>`, with the IP
+    /// in the form Rust's [`IpAddr`] `Display` prints.
+    pub time_series_id: String,
+    /// The start of the window that deviates.
+    #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
+    pub window_start: jiff::Timestamp,
+    /// Which judgement decided the score; [`value`](Self::value) and the
+    /// `usual_*` fields are that judgement's.
+    pub basis: DeviationBasis,
+    /// Which earlier windows the usual values come from.
+    pub history: DeviationHistory,
+    /// The number of windows the usual values were computed from.
+    pub history_windows: u32,
+    /// The value of [`basis`](Self::basis): the top slot's value or the day
+    /// total.
+    pub value: f64,
+    /// The usual maximum of [`basis`](Self::basis).
+    pub usual_max: f64,
+    /// The usual mean of [`basis`](Self::basis).
+    pub usual_mean: f64,
+    /// The usual standard deviation of [`basis`](Self::basis).
+    pub usual_std_dev: f64,
+    /// At most 12 deviating slots of the window, highest score first.
+    pub slots: Vec<DeviatingSlot>,
+    /// The number of all deviating slots of the window.
+    pub slot_count: u32,
+    /// The window's day total; `Some` only for `sum_orig_bytes` and
+    /// `sum_resp_bytes` series.
+    pub day_total: Option<DayTotal>,
+    /// The number of other hosts that qualified in the same slot
+    /// ([`DeviationBasis::Slot`]) or on the same day total
+    /// ([`DeviationBasis::DayTotal`]), counted before the output cap.
+    pub co_deviating_hosts: u64,
+    /// The number of [`DetectionModel::TimeOfWeekDeviation`] detections of
+    /// this window and this policy that the per-window, per-policy output cap
+    /// cut.
+    pub truncated: u64,
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; `None` when the
+    /// session lookup failed.
+    pub pcap_truncated: Option<u64>,
+}
+
+/// The judgement that decided a [`TimeOfWeekDeviationDetail`]'s score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeviationBasis {
+    /// The highest-scoring slot.
+    Slot,
+    /// The window's day total.
+    DayTotal,
+}
+
+/// The earlier windows a [`TimeOfWeekDeviationDetail`]'s usual values come
+/// from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeviationHistory {
+    /// Windows on the same day of the week.
+    SameWeekday,
+    /// Weekday windows for a weekday, weekend windows for a weekend day.
+    WeekdayOrWeekend,
+}
+
+/// A slot of a [`TimeOfWeekDeviationDetail`]'s window that deviates from its
+/// usual values.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviatingSlot {
+    /// The slot's start.
+    #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
+    pub slot_start: jiff::Timestamp,
+    /// The slot's value.
+    pub value: f64,
+    /// The slot's usual maximum.
+    pub usual_max: f64,
+    /// The slot's score.
+    pub score: f64,
+}
+
+/// The day total of a [`TimeOfWeekDeviationDetail`]'s window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DayTotal {
+    /// The window's total.
+    pub value: f64,
+    /// The usual maximum of the total.
+    pub usual_max: f64,
+    /// The usual mean of the total.
+    pub usual_mean: f64,
+    /// The total's score; `None` when the day total did not qualify.
+    pub score: Option<f64>,
+}
+
+/// The detail of a [`DetectionModel::TimeSeriesFirstSeen`] detection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TimeSeriesFirstSeenDetail {
+    /// The time series the window belongs to, `<policy id>/<IP>`, with the IP
+    /// in the form Rust's [`IpAddr`] `Display` prints.
+    pub time_series_id: String,
+    /// The start of the window the host is active in.
+    #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
+    pub window_start: jiff::Timestamp,
+    /// The start of the last earlier window with a row for the host; `None`
+    /// when there is none in the last 35 days.
+    #[serde(
+        serialize_with = "jiff::fmt::serde::timestamp::nanosecond::optional::serialize",
+        deserialize_with = "deserialize_optional_nanosecond"
+    )]
+    pub last_seen: Option<jiff::Timestamp>,
+    /// The number of days the host was idle: 14 to 34, or 14 when
+    /// [`last_seen`](Self::last_seen) is `None`.
+    pub idle_days: u32,
+    /// The start of the first slot with a value > 0.
+    #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
+    pub first_slot: jiff::Timestamp,
+    /// The number of slots with a value > 0.
+    pub active_slots: u32,
+    /// The window's total.
+    pub value: f64,
+    /// The number of qualifying hosts of this policy in the window, this one
+    /// included, counted before the output cap.
+    pub new_hosts: u64,
+    /// The number of [`DetectionModel::TimeSeriesFirstSeen`] detections of
+    /// this window and this policy that the per-window, per-policy output cap
+    /// cut.
+    pub truncated: u64,
+    /// The number of sessions in the detection's time window that were not
+    /// requested as PCAP because of the PCAP request cap; `None` when the
+    /// session lookup failed.
+    pub pcap_truncated: Option<u64>,
+}
+
+/// Deserializes an optional integer number of nanoseconds from the Unix
+/// epoch, as `jiff::fmt::serde::timestamp::nanosecond::optional` serializes
+/// it: an `i128` inside `Some`.
+///
+/// Jiff's own deserializer reads that integer as an `i64`, so it rejects
+/// every timestamp beyond the `i64` range that its serializer writes and that
+/// `jiff::fmt::serde::timestamp::nanosecond::required` reads back. This one
+/// reads it as the `i128` it was written as.
+fn deserialize_optional_nanosecond<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<jiff::Timestamp>, D::Error> {
+    Option::<i128>::deserialize(deserializer)?
+        .map(|nanos| jiff::Timestamp::from_nanosecond(nanos).map_err(serde::de::Error::custom))
+        .transpose()
 }
 
 impl DetectionEvent {
@@ -1785,6 +2147,21 @@ impl DetectionEvent {
     ///     [`Target::Subject`] with a [`PrimarySubject::Host`] or
     ///     [`PrimarySubject::Endpoint`] primary subject.
     ///
+    /// Rule 16 is checked after rule 15:
+    ///
+    /// 16. For [`Detail::WindowClusterNovelty`],
+    ///     [`Detail::WindowClusterShift`], [`Detail::TimeOfWeekDeviation`] or
+    ///     [`Detail::TimeSeriesFirstSeen`]: the target is [`Target::Subject`]
+    ///     with a [`PrimarySubject::Cluster`] primary subject for
+    ///     `WindowClusterNovelty` and a [`PrimarySubject::Host`] one for the
+    ///     other three; `top_slots` has at most 3 entries and `slots` at most
+    ///     12; a `TimeOfWeekDeviation` has a nonempty `slots` or a
+    ///     `day_total` whose `score` is `Some`; and `time_series_id` contains
+    ///     `/`, the part after the first `/` parses as an [`IpAddr`], and,
+    ///     when the primary subject is a host, that address equals the host's
+    ///     `ip`. The part before `/` is not checked. Rule 15 does not cover
+    ///     these four details, so this rule reports their target checks too.
+    ///
     /// It accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
     /// subjects: whether to take those depends on the connection and request,
     /// which the receiver checks. A [`PrimarySubject::Endpoint`] subject falls
@@ -1797,8 +2174,8 @@ impl DetectionEvent {
     ///
     /// # Errors
     ///
-    /// Returns the first rule, in the order 1 to 7, 10, 11, 12, 14, 15, that
-    /// the event breaks.
+    /// Returns the first rule, in the order 1 to 7, 10, 11, 12, 14, 15, 16,
+    /// that the event breaks.
     pub fn validate(&self) -> Result<(), DetectionEventError> {
         let detail = self.detail.detection_model();
         if detail != self.detection_model {
@@ -1891,7 +2268,8 @@ impl DetectionEvent {
                 detection_model: self.detail.detection_model(),
             });
         }
-        Ok(())
+        validate_time_series_detail(&self.target, &self.detail)
+            .map_err(DetectionEventError::InvalidTimeSeriesDetail)
     }
 }
 
@@ -1975,6 +2353,63 @@ fn validate_window_outlier(
                 host: *host,
             },
         ));
+    }
+    Ok(())
+}
+
+/// Checks rule 16 of [`DetectionEvent::validate`] for a
+/// [`Detail::WindowClusterNovelty`], [`Detail::WindowClusterShift`],
+/// [`Detail::TimeOfWeekDeviation`] or [`Detail::TimeSeriesFirstSeen`] event;
+/// every other detail passes.
+fn validate_time_series_detail(
+    target: &Target,
+    detail: &Detail,
+) -> Result<(), TimeSeriesDetailViolation> {
+    let (time_series_id, top_slots, slots) = match detail {
+        Detail::WindowClusterNovelty(detail) => (&detail.time_series_id, detail.top_slots.len(), 0),
+        Detail::WindowClusterShift(detail) => (&detail.time_series_id, detail.top_slots.len(), 0),
+        Detail::TimeOfWeekDeviation(detail) => (&detail.time_series_id, 0, detail.slots.len()),
+        Detail::TimeSeriesFirstSeen(detail) => (&detail.time_series_id, 0, 0),
+        _ => return Ok(()),
+    };
+    let detection_model = detail.detection_model();
+    let Target::Subject { primary, .. } = target else {
+        return Err(TimeSeriesDetailViolation::NotSubjectTarget { detection_model });
+    };
+    let cluster_subject = detection_model == DetectionModel::WindowClusterNovelty;
+    let host = match primary {
+        PrimarySubject::Cluster { .. } if cluster_subject => None,
+        PrimarySubject::Host { ip, .. } if !cluster_subject => Some(*ip),
+        _ => return Err(TimeSeriesDetailViolation::WrongPrimarySubject { detection_model }),
+    };
+    if top_slots > MAX_TOP_SLOTS {
+        return Err(TimeSeriesDetailViolation::TooManyTopSlots { count: top_slots });
+    }
+    if slots > MAX_DEVIATING_SLOTS {
+        return Err(TimeSeriesDetailViolation::TooManySlots { count: slots });
+    }
+    if let Detail::TimeOfWeekDeviation(detail) = detail
+        && detail.slots.is_empty()
+        && detail
+            .day_total
+            .as_ref()
+            .is_none_or(|total| total.score.is_none())
+    {
+        return Err(TimeSeriesDetailViolation::NoDeviation);
+    }
+    let Some((_, ip)) = time_series_id.split_once('/') else {
+        return Err(TimeSeriesDetailViolation::TimeSeriesIdWithoutSlash);
+    };
+    let Ok(ip) = ip.parse::<IpAddr>() else {
+        return Err(TimeSeriesDetailViolation::TimeSeriesIdWithoutIp);
+    };
+    if let Some(host) = host
+        && ip != host
+    {
+        return Err(TimeSeriesDetailViolation::TimeSeriesIpMismatch {
+            time_series_ip: ip,
+            host,
+        });
     }
     Ok(())
 }
@@ -2179,6 +2614,11 @@ pub enum DetectionEventError {
         /// The model the event's `detail` belongs to.
         detection_model: DetectionModel,
     },
+    /// Rule 16: a [`Detail::WindowClusterNovelty`],
+    /// [`Detail::WindowClusterShift`], [`Detail::TimeOfWeekDeviation`] or
+    /// [`Detail::TimeSeriesFirstSeen`] event breaks a requirement of that
+    /// detail.
+    InvalidTimeSeriesDetail(TimeSeriesDetailViolation),
 }
 
 /// The requirement of rule 10 of [`DetectionEvent::validate`] that a
@@ -2234,9 +2674,95 @@ impl fmt::Display for WindowOutlierViolation {
     }
 }
 
+/// The requirement of rule 16 of [`DetectionEvent::validate`] that a
+/// [`Detail::WindowClusterNovelty`], [`Detail::WindowClusterShift`],
+/// [`Detail::TimeOfWeekDeviation`] or [`Detail::TimeSeriesFirstSeen`] event
+/// breaks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TimeSeriesDetailViolation {
+    /// The target is a [`Target::RawEvent`], not a [`Target::Subject`].
+    NotSubjectTarget {
+        /// The model the event's `detail` belongs to.
+        detection_model: DetectionModel,
+    },
+    /// The primary subject is not a [`PrimarySubject::Cluster`] for a
+    /// [`Detail::WindowClusterNovelty`], or not a [`PrimarySubject::Host`]
+    /// for any of the other three details.
+    WrongPrimarySubject {
+        /// The model the event's `detail` belongs to.
+        detection_model: DetectionModel,
+    },
+    /// `top_slots` has more than 3 entries.
+    TooManyTopSlots {
+        /// The number of entries in `top_slots`.
+        count: usize,
+    },
+    /// `slots` has more than 12 entries.
+    TooManySlots {
+        /// The number of entries in `slots`.
+        count: usize,
+    },
+    /// A [`Detail::TimeOfWeekDeviation`] has no deviating slot and no day
+    /// total with a score.
+    NoDeviation,
+    /// `time_series_id` contains no `/`.
+    TimeSeriesIdWithoutSlash,
+    /// The part of `time_series_id` after the first `/` is not an IP address.
+    TimeSeriesIdWithoutIp,
+    /// The IP in `time_series_id` differs from the host's IP.
+    TimeSeriesIpMismatch {
+        /// The IP parsed from `time_series_id`.
+        time_series_ip: IpAddr,
+        /// The primary subject's host IP.
+        host: IpAddr,
+    },
+}
+
+impl fmt::Display for TimeSeriesDetailViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSubjectTarget { detection_model } => {
+                write!(f, "a {detection_model:?} detail requires a subject target")
+            }
+            Self::WrongPrimarySubject { detection_model } => {
+                let subject = if *detection_model == DetectionModel::WindowClusterNovelty {
+                    "cluster"
+                } else {
+                    "host"
+                };
+                write!(
+                    f,
+                    "a {detection_model:?} detail requires a {subject} primary subject"
+                )
+            }
+            Self::TooManyTopSlots { count } => {
+                write!(f, "{count} top slots exceed the maximum of {MAX_TOP_SLOTS}")
+            }
+            Self::TooManySlots { count } => write!(
+                f,
+                "{count} deviating slots exceed the maximum of {MAX_DEVIATING_SLOTS}"
+            ),
+            Self::NoDeviation => f.write_str(
+                "a TimeOfWeekDeviation detail requires a deviating slot or a scored day total",
+            ),
+            Self::TimeSeriesIdWithoutSlash => f.write_str("time_series_id contains no '/'"),
+            Self::TimeSeriesIdWithoutIp => {
+                f.write_str("the part of time_series_id after '/' is not an IP address")
+            }
+            Self::TimeSeriesIpMismatch {
+                time_series_ip,
+                host,
+            } => write!(
+                f,
+                "time_series_id IP {time_series_ip} differs from the host IP {host}"
+            ),
+        }
+    }
+}
+
 impl DetectionEventError {
     /// Returns the number of the rule of [`DetectionEvent::validate`] that
-    /// failed: 1 to 7, 10, 11, 12, 14 or 15.
+    /// failed: 1 to 7, 10, 11, 12, 14, 15 or 16.
     ///
     /// Numbers 8, 9 and 13 are never returned: they name the checks the
     /// receiver makes on receipt, which `validate` does not make.
@@ -2255,6 +2781,7 @@ impl DetectionEventError {
             Self::RawEventEndpointSensorMismatch { .. } => 12,
             Self::TooManyRepresentatives { .. } => 14,
             Self::TargetMismatch { .. } => 15,
+            Self::InvalidTimeSeriesDetail(_) => 16,
         }
     }
 }
@@ -2319,6 +2846,7 @@ impl fmt::Display for DetectionEventError {
                 f,
                 "the target is not one a {detection_model:?} detail allows"
             ),
+            Self::InvalidTimeSeriesDetail(violation) => violation.fmt(f),
         }
     }
 }
@@ -2333,7 +2861,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 41] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 45] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -2375,6 +2903,10 @@ mod tests {
         (DetectionModel::ClusterInflowSurge, 38),
         (DetectionModel::EndpointVerdict, 39),
         (DetectionModel::CustomerFirstSeenBinary, 40),
+        (DetectionModel::WindowClusterNovelty, 41),
+        (DetectionModel::WindowClusterShift, 42),
+        (DetectionModel::TimeOfWeekDeviation, 43),
+        (DetectionModel::TimeSeriesFirstSeen, 44),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -2708,6 +3240,7 @@ mod tests {
         ]
         .into_iter()
         .chain(endpoint_details())
+        .chain(time_series_details())
         .collect()
     }
 
@@ -3047,8 +3580,8 @@ mod tests {
 
     /// A valid event carrying `detail`, on a target its model allows: a raw
     /// event for `RepeatedOutlier` and `FarOutlier`, a cluster subject for
-    /// `ClusterNovelty` and `ClusterInflowSurge`, and a host subject for
-    /// every other model.
+    /// `ClusterNovelty`, `ClusterInflowSurge` and `WindowClusterNovelty`, and
+    /// a host subject for every other model.
     pub(super) fn event_with(detail: Detail) -> DetectionEvent {
         let mut event = match &detail {
             Detail::RepeatedOutlier(_) | Detail::FarOutlier(_) => {
@@ -3056,7 +3589,9 @@ mod tests {
                 event.category = None;
                 event
             }
-            Detail::ClusterNovelty(_) | Detail::ClusterInflowSurge(_) => {
+            Detail::ClusterNovelty(_)
+            | Detail::ClusterInflowSurge(_)
+            | Detail::WindowClusterNovelty(_) => {
                 let mut event = subject(cluster());
                 if let Target::Subject { related_ips, .. } = &mut event.target {
                     for related in related_ips {
@@ -3428,7 +3963,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 38"
+                "numbers are contiguous from 0 through 44"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -3463,11 +3998,15 @@ mod tests {
             (DetectionModel::ClusterInflowSurge, 38),
             (DetectionModel::EndpointVerdict, 39),
             (DetectionModel::CustomerFirstSeenBinary, 40),
+            (DetectionModel::WindowClusterNovelty, 41),
+            (DetectionModel::WindowClusterShift, 42),
+            (DetectionModel::TimeOfWeekDeviation, 43),
+            (DetectionModel::TimeSeriesFirstSeen, 44),
         ] {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(41_u32).is_err());
+        assert!(DetectionModel::try_from(45_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -3531,6 +4070,10 @@ mod tests {
             (DetectionModel::SourceConcentratedOutlier, "36"),
             (DetectionModel::ClusterNovelty, "37"),
             (DetectionModel::ClusterInflowSurge, "38"),
+            (DetectionModel::WindowClusterNovelty, "41"),
+            (DetectionModel::WindowClusterShift, "42"),
+            (DetectionModel::TimeOfWeekDeviation, "43"),
+            (DetectionModel::TimeSeriesFirstSeen, "44"),
         ] {
             assert_eq!(serde_json::to_string(&model).expect("serializes"), json);
             assert_eq!(
@@ -3538,7 +4081,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("41").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("45").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -3983,6 +4526,661 @@ mod tests {
                 truncated: 17,
             }),
         ]
+    }
+
+    /// A [`WindowClusterNoveltyDetail`] whose representative window is in
+    /// the series of [`host`]'s IP, with three top slots and every `Option`
+    /// `Some`.
+    pub(super) fn window_cluster_novelty() -> WindowClusterNoveltyDetail {
+        WindowClusterNoveltyDetail {
+            time_series_id: "7/192.0.2.9".to_string(),
+            window_start: at(NANOS),
+            nearest_cluster_id: 5,
+            distance: 3.0,
+            eps: 1.5,
+            windows: 6,
+            hosts: 2,
+            top_slots: vec![
+                slot(0, 1.0, 0.5),
+                slot(60_000_000_000, 40.0, 2.0),
+                slot(120_000_000_000, 0.0, 3.25),
+            ],
+            truncated_related_ips: 4,
+            truncated: 3,
+            pcap_truncated: Some(250),
+        }
+    }
+
+    /// A [`WindowClusterShiftDetail`] of the series of [`host`]'s IP, with
+    /// three top slots and every `Option` `Some`.
+    pub(super) fn window_cluster_shift() -> WindowClusterShiftDetail {
+        WindowClusterShiftDetail {
+            time_series_id: "7/192.0.2.9".to_string(),
+            window_start: at(NANOS),
+            usual_cluster_id: 5,
+            usual_windows: 12,
+            history_windows: 14,
+            current_cluster_id: Some(8),
+            distance: 2.5,
+            top_slots: vec![
+                slot(0, 1.0, 0.5),
+                slot(60_000_000_000, 40.0, 2.0),
+                slot(120_000_000_000, 0.0, 3.25),
+            ],
+            truncated: 3,
+            pcap_truncated: Some(250),
+        }
+    }
+
+    /// A deviating slot starting `offset` ns after [`NANOS`].
+    fn deviating_slot(offset: i128, value: f64, score: f64) -> DeviatingSlot {
+        DeviatingSlot {
+            slot_start: at(NANOS + offset),
+            value,
+            usual_max: 2.0,
+            score,
+        }
+    }
+
+    /// A [`TimeOfWeekDeviationDetail`] of the series of [`host`]'s IP on its
+    /// top slot, with two deviating slots, a scored day total and every
+    /// `Option` `Some`.
+    pub(super) fn time_of_week_deviation() -> TimeOfWeekDeviationDetail {
+        TimeOfWeekDeviationDetail {
+            time_series_id: "7/192.0.2.9".to_string(),
+            window_start: at(NANOS),
+            basis: DeviationBasis::Slot,
+            history: DeviationHistory::SameWeekday,
+            history_windows: 3,
+            value: 40.0,
+            usual_max: 2.0,
+            usual_mean: 1.0,
+            usual_std_dev: 0.5,
+            slots: vec![
+                deviating_slot(0, 40.0, 12.5),
+                deviating_slot(60_000_000_000, 30.0, 8.0),
+            ],
+            slot_count: 5,
+            day_total: Some(DayTotal {
+                value: 900.0,
+                usual_max: 400.0,
+                usual_mean: 300.0,
+                score: Some(6.0),
+            }),
+            co_deviating_hosts: 7,
+            truncated: 3,
+            pcap_truncated: Some(250),
+        }
+    }
+
+    /// A [`TimeSeriesFirstSeenDetail`] of the series of [`host`]'s IP, with
+    /// every `Option` `Some`.
+    pub(super) fn time_series_first_seen() -> TimeSeriesFirstSeenDetail {
+        TimeSeriesFirstSeenDetail {
+            time_series_id: "7/192.0.2.9".to_string(),
+            window_start: at(NANOS),
+            last_seen: Some(at(NANOS - 1_728_000_000_000_000)),
+            idle_days: 19,
+            first_slot: at(NANOS + 60_000_000_000),
+            active_slots: 4,
+            value: 12.0,
+            new_hosts: 2,
+            truncated: 3,
+            pcap_truncated: Some(250),
+        }
+    }
+
+    /// Returns one detail per time-series detection model, in model order,
+    /// each with every `Option` `Some`.
+    pub(super) fn time_series_details() -> [Detail; 4] {
+        [
+            Detail::WindowClusterNovelty(window_cluster_novelty()),
+            Detail::WindowClusterShift(window_cluster_shift()),
+            Detail::TimeOfWeekDeviation(time_of_week_deviation()),
+            Detail::TimeSeriesFirstSeen(time_series_first_seen()),
+        ]
+    }
+
+    /// Returns [`time_series_details`] and, for each, variants with every
+    /// `Option` `None` and with each list at its bounds, all valid under rule
+    /// 16 on [`event_with`]'s target.
+    pub(super) fn time_series_detail_variants() -> Vec<Detail> {
+        let mut variants = time_series_details().to_vec();
+        variants.push(Detail::WindowClusterNovelty(WindowClusterNoveltyDetail {
+            top_slots: Vec::new(),
+            truncated_related_ips: 0,
+            truncated: 0,
+            pcap_truncated: None,
+            ..window_cluster_novelty()
+        }));
+        variants.push(Detail::WindowClusterShift(WindowClusterShiftDetail {
+            current_cluster_id: None,
+            top_slots: Vec::new(),
+            truncated: 0,
+            pcap_truncated: None,
+            ..window_cluster_shift()
+        }));
+        // Slots and no day total.
+        variants.push(Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+            day_total: None,
+            pcap_truncated: None,
+            ..time_of_week_deviation()
+        }));
+        // Slots and a day total that did not qualify.
+        let mut unscored = time_of_week_deviation();
+        if let Some(total) = &mut unscored.day_total {
+            total.score = None;
+        }
+        variants.push(Detail::TimeOfWeekDeviation(unscored));
+        // No slot, and a scored day total that decided the score.
+        variants.push(Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+            basis: DeviationBasis::DayTotal,
+            history: DeviationHistory::WeekdayOrWeekend,
+            value: 900.0,
+            usual_max: 400.0,
+            usual_mean: 300.0,
+            slots: Vec::new(),
+            slot_count: 0,
+            ..time_of_week_deviation()
+        }));
+        // Twelve slots.
+        variants.push(Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+            slots: (0..12)
+                .map(|index| deviating_slot(index * 300_000_000_000, 40.0, 12.5))
+                .collect(),
+            slot_count: 12,
+            ..time_of_week_deviation()
+        }));
+        variants.push(Detail::TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail {
+            last_seen: None,
+            idle_days: 14,
+            pcap_truncated: None,
+            ..time_series_first_seen()
+        }));
+        variants
+    }
+
+    /// Returns a mutable reference to the `time_series_id` of a time-series
+    /// detail.
+    fn time_series_id_of(detail: &mut Detail) -> &mut String {
+        match detail {
+            Detail::WindowClusterNovelty(detail) => &mut detail.time_series_id,
+            Detail::WindowClusterShift(detail) => &mut detail.time_series_id,
+            Detail::TimeOfWeekDeviation(detail) => &mut detail.time_series_id,
+            Detail::TimeSeriesFirstSeen(detail) => &mut detail.time_series_id,
+            _ => unreachable!("the detail is a time-series detail"),
+        }
+    }
+
+    /// Replaces the primary subject of an event with a subject target.
+    fn set_primary(event: &mut DetectionEvent, subject: PrimarySubject) {
+        let Target::Subject { primary, .. } = &mut event.target else {
+            unreachable!("the event has a subject target");
+        };
+        *primary = subject;
+    }
+
+    #[test]
+    fn time_series_details_name_their_models_and_series() {
+        for (detail, number) in time_series_details().into_iter().zip(41_u32..) {
+            let model = detail.detection_model();
+            assert_eq!(u32::from(model), number);
+            assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
+            assert_eq!(
+                serde_json::to_string(&model).expect("serializes"),
+                number.to_string()
+            );
+            assert_eq!(detail.time_series_id(), Some("7/192.0.2.9"));
+        }
+        for mut detail in time_series_detail_variants() {
+            *time_series_id_of(&mut detail) = "12/2001:db8::10".to_string();
+            assert_eq!(detail.time_series_id(), Some("12/2001:db8::10"));
+        }
+    }
+
+    #[test]
+    fn time_series_details_and_events_round_trip_through_json() {
+        for detail in time_series_detail_variants() {
+            let json = serde_json::to_string(&detail).expect("serializes");
+            assert_eq!(
+                serde_json::from_str::<Detail>(&json).expect("deserializes"),
+                detail
+            );
+            let event = event_with(detail);
+            assert_eq!(event.validate(), Ok(()), "{event:?}");
+            let json = serde_json::to_string(&event).expect("serializes");
+            assert_eq!(
+                serde_json::from_str::<DetectionEvent>(&json).expect("deserializes"),
+                event
+            );
+        }
+    }
+
+    #[test]
+    fn time_series_details_encode_as_json() {
+        for (detail, json) in [
+            (
+                Detail::WindowClusterNovelty(window_cluster_novelty()),
+                r#"{"WindowClusterNovelty":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"nearest_cluster_id":5,"distance":3.0,"eps":1.5,"windows":6,"hosts":2,"top_slots":[{"slot_start":1773586804120000000,"value":1.0,"centroid_value":0.5},{"slot_start":1773586864120000000,"value":40.0,"centroid_value":2.0},{"slot_start":1773586924120000000,"value":0.0,"centroid_value":3.25}],"truncated_related_ips":4,"truncated":3,"pcap_truncated":250}}"#,
+            ),
+            (
+                Detail::WindowClusterShift(WindowClusterShiftDetail {
+                    top_slots: Vec::new(),
+                    ..window_cluster_shift()
+                }),
+                r#"{"WindowClusterShift":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"usual_cluster_id":5,"usual_windows":12,"history_windows":14,"current_cluster_id":8,"distance":2.5,"top_slots":[],"truncated":3,"pcap_truncated":250}}"#,
+            ),
+            (
+                Detail::WindowClusterShift(WindowClusterShiftDetail {
+                    current_cluster_id: None,
+                    top_slots: Vec::new(),
+                    pcap_truncated: None,
+                    ..window_cluster_shift()
+                }),
+                r#"{"WindowClusterShift":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"usual_cluster_id":5,"usual_windows":12,"history_windows":14,"current_cluster_id":null,"distance":2.5,"top_slots":[],"truncated":3,"pcap_truncated":null}}"#,
+            ),
+            (
+                Detail::TimeOfWeekDeviation(time_of_week_deviation()),
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[{"slot_start":1773586804120000000,"value":40.0,"usual_max":2.0,"score":12.5},{"slot_start":1773586864120000000,"value":30.0,"usual_max":2.0,"score":8.0}],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":6.0},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250}}"#,
+            ),
+            (
+                Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+                    basis: DeviationBasis::DayTotal,
+                    history: DeviationHistory::WeekdayOrWeekend,
+                    slots: Vec::new(),
+                    day_total: Some(DayTotal {
+                        value: 900.0,
+                        usual_max: 400.0,
+                        usual_mean: 300.0,
+                        score: None,
+                    }),
+                    pcap_truncated: None,
+                    ..time_of_week_deviation()
+                }),
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"DayTotal","history":"WeekdayOrWeekend","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":null},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":null}}"#,
+            ),
+            (
+                Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+                    slots: Vec::new(),
+                    day_total: None,
+                    ..time_of_week_deviation()
+                }),
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":null,"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250}}"#,
+            ),
+            (
+                Detail::TimeSeriesFirstSeen(time_series_first_seen()),
+                r#"{"TimeSeriesFirstSeen":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"last_seen":1771858804120000000,"idle_days":19,"first_slot":1773586864120000000,"active_slots":4,"value":12.0,"new_hosts":2,"truncated":3,"pcap_truncated":250}}"#,
+            ),
+            (
+                Detail::TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail {
+                    last_seen: None,
+                    pcap_truncated: None,
+                    ..time_series_first_seen()
+                }),
+                r#"{"TimeSeriesFirstSeen":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"last_seen":null,"idle_days":19,"first_slot":1773586864120000000,"active_slots":4,"value":12.0,"new_hosts":2,"truncated":3,"pcap_truncated":null}}"#,
+            ),
+        ] {
+            assert_eq!(serde_json::to_string(&detail).expect("serializes"), json);
+            assert_eq!(
+                serde_json::from_str::<Detail>(json).expect("deserializes"),
+                detail
+            );
+        }
+    }
+
+    #[test]
+    fn time_series_times_encode_beyond_i64_as_exact_json_integer() {
+        let wide = at(WIDE_NANOS);
+        let negative = at(-WIDE_NANOS);
+        let mut novelty = window_cluster_novelty();
+        novelty.window_start = wide;
+        novelty.top_slots.truncate(1);
+        novelty.top_slots[0].slot_start = negative;
+        let mut shift = window_cluster_shift();
+        shift.window_start = wide;
+        shift.top_slots.truncate(1);
+        shift.top_slots[0].slot_start = negative;
+        let mut deviation = time_of_week_deviation();
+        deviation.window_start = wide;
+        deviation.slots.truncate(1);
+        deviation.slots[0].slot_start = negative;
+        let mut first_seen = time_series_first_seen();
+        first_seen.window_start = wide;
+        first_seen.last_seen = Some(negative);
+        first_seen.first_slot = wide;
+        for (detail, fields) in [
+            (
+                Detail::WindowClusterNovelty(novelty),
+                &[
+                    r#""window_start":200000000000000000000,"#,
+                    r#""slot_start":-200000000000000000000,"#,
+                ][..],
+            ),
+            (
+                Detail::WindowClusterShift(shift),
+                &[
+                    r#""window_start":200000000000000000000,"#,
+                    r#""slot_start":-200000000000000000000,"#,
+                ][..],
+            ),
+            (
+                Detail::TimeOfWeekDeviation(deviation),
+                &[
+                    r#""window_start":200000000000000000000,"#,
+                    r#""slot_start":-200000000000000000000,"#,
+                ][..],
+            ),
+            (
+                Detail::TimeSeriesFirstSeen(first_seen),
+                &[
+                    r#""window_start":200000000000000000000,"#,
+                    r#""last_seen":-200000000000000000000,"#,
+                    r#""first_slot":200000000000000000000,"#,
+                ][..],
+            ),
+        ] {
+            let json = serde_json::to_string(&detail).expect("serializes");
+            for field in fields {
+                assert!(json.contains(field), "{field} in {json}");
+            }
+            assert_eq!(
+                serde_json::from_str::<Detail>(&json).expect("deserializes"),
+                detail
+            );
+        }
+    }
+
+    #[test]
+    fn validate_accepts_time_series_detection_contracts() {
+        let mut events: Vec<_> = time_series_detail_variants()
+            .into_iter()
+            .map(event_with)
+            .collect();
+        let v6 = PrimarySubject::Host {
+            ip: IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10)),
+            role: ThreatRole::Target,
+        };
+        for detail in time_series_details() {
+            // The part before `/` is not checked, and the IP may be written
+            // in any form of the host's address.
+            for (id, ipv6) in [
+                ("/192.0.2.9", false),
+                ("12/2001:db8::10", true),
+                ("12/2001:0db8:0000:0000:0000:0000:0000:0010", true),
+                ("12/2001:DB8::0:10", true),
+            ] {
+                let mut event = event_with(detail.clone());
+                *time_series_id_of(&mut event.detail) = id.to_string();
+                if ipv6 && !matches!(event.detail, Detail::WindowClusterNovelty(_)) {
+                    set_primary(&mut event, v6.clone());
+                }
+                events.push(event);
+            }
+        }
+        // A cluster subject's members are not compared with the series' IP.
+        let mut novelty = event_with(Detail::WindowClusterNovelty(window_cluster_novelty()));
+        *time_series_id_of(&mut novelty.detail) = "3/198.51.100.200".to_string();
+        events.push(novelty);
+        // Rule 15 does not cover the four details.
+        for detail in time_series_details() {
+            assert!(detail_allows_target(&detail, &raw_event_target().target));
+        }
+        for event in &events {
+            assert_eq!(event.validate(), Ok(()), "{event:?}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // One case per rule 16 violation and model.
+    fn validate_rejects_time_series_details_breaking_rule_16() {
+        use TimeSeriesDetailViolation::{
+            NoDeviation, NotSubjectTarget, TimeSeriesIdWithoutIp, TimeSeriesIdWithoutSlash,
+            TimeSeriesIpMismatch, TooManySlots, TooManyTopSlots, WrongPrimarySubject,
+        };
+        let mut cases = Vec::new();
+        for detail in time_series_details() {
+            let detection_model = detail.detection_model();
+            let is_novelty = detection_model == DetectionModel::WindowClusterNovelty;
+
+            let mut raw = raw_event_target();
+            raw.detection_model = detection_model;
+            raw.detail = detail.clone();
+            cases.push((raw, NotSubjectTarget { detection_model }));
+
+            let wrong_subjects = if is_novelty {
+                vec![host(), PrimarySubject::Sensor, endpoint()]
+            } else {
+                vec![
+                    cluster(),
+                    PrimarySubject::Sensor,
+                    PrimarySubject::Network {
+                        customer: 2,
+                        name: "office".to_string(),
+                        role: ThreatRole::Actor,
+                    },
+                ]
+            };
+            for subject in wrong_subjects {
+                let mut event = event_with(detail.clone());
+                if matches!(subject, PrimarySubject::Endpoint { .. }) {
+                    event.sensor = Some(ENDPOINT_ID.to_string());
+                } else {
+                    event.sensor = Some("sensor-1".to_string());
+                }
+                set_primary(&mut event, subject);
+                cases.push((event, WrongPrimarySubject { detection_model }));
+            }
+
+            let with_id = |id: &str| {
+                let mut event = event_with(detail.clone());
+                *time_series_id_of(&mut event.detail) = id.to_string();
+                event
+            };
+            cases.push((with_id("192.0.2.9"), TimeSeriesIdWithoutSlash));
+            cases.push((with_id(""), TimeSeriesIdWithoutSlash));
+            cases.push((with_id("7/host-a"), TimeSeriesIdWithoutIp));
+            cases.push((with_id("7/"), TimeSeriesIdWithoutIp));
+            cases.push((with_id("7/192.0.2.9/24"), TimeSeriesIdWithoutIp));
+            if !is_novelty {
+                cases.push((
+                    with_id("7/192.0.2.10"),
+                    TimeSeriesIpMismatch {
+                        time_series_ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+                        host: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)),
+                    },
+                ));
+                cases.push((
+                    with_id("7/::ffff:192.0.2.9"),
+                    TimeSeriesIpMismatch {
+                        time_series_ip: IpAddr::V6(Ipv4Addr::new(192, 0, 2, 9).to_ipv6_mapped()),
+                        host: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)),
+                    },
+                ));
+            }
+        }
+
+        let mut novelty = window_cluster_novelty();
+        novelty.top_slots.push(slot(180_000_000_000, 1.0, 1.0));
+        cases.push((
+            event_with(Detail::WindowClusterNovelty(novelty)),
+            TooManyTopSlots { count: 4 },
+        ));
+        let mut shift = window_cluster_shift();
+        shift.top_slots.push(slot(180_000_000_000, 1.0, 1.0));
+        cases.push((
+            event_with(Detail::WindowClusterShift(shift)),
+            TooManyTopSlots { count: 4 },
+        ));
+        let deviation = TimeOfWeekDeviationDetail {
+            slots: (0..13)
+                .map(|index| deviating_slot(index * 300_000_000_000, 40.0, 12.5))
+                .collect(),
+            slot_count: 13,
+            ..time_of_week_deviation()
+        };
+        cases.push((
+            event_with(Detail::TimeOfWeekDeviation(deviation)),
+            TooManySlots { count: 13 },
+        ));
+        cases.push((
+            event_with(Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+                slots: Vec::new(),
+                day_total: None,
+                ..time_of_week_deviation()
+            })),
+            NoDeviation,
+        ));
+        let mut unscored = TimeOfWeekDeviationDetail {
+            basis: DeviationBasis::DayTotal,
+            slots: Vec::new(),
+            ..time_of_week_deviation()
+        };
+        if let Some(total) = &mut unscored.day_total {
+            total.score = None;
+        }
+        cases.push((
+            event_with(Detail::TimeOfWeekDeviation(unscored)),
+            NoDeviation,
+        ));
+
+        for (event, violation) in cases {
+            let error = assert_rule(&event, 16);
+            assert_eq!(
+                error,
+                DetectionEventError::InvalidTimeSeriesDetail(violation),
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_describes_each_rule_16_violation() {
+        for (violation, message) in [
+            (
+                TimeSeriesDetailViolation::NotSubjectTarget {
+                    detection_model: DetectionModel::TimeSeriesFirstSeen,
+                },
+                "a TimeSeriesFirstSeen detail requires a subject target",
+            ),
+            (
+                TimeSeriesDetailViolation::WrongPrimarySubject {
+                    detection_model: DetectionModel::WindowClusterNovelty,
+                },
+                "a WindowClusterNovelty detail requires a cluster primary subject",
+            ),
+            (
+                TimeSeriesDetailViolation::WrongPrimarySubject {
+                    detection_model: DetectionModel::WindowClusterShift,
+                },
+                "a WindowClusterShift detail requires a host primary subject",
+            ),
+            (
+                TimeSeriesDetailViolation::TooManyTopSlots { count: 4 },
+                "4 top slots exceed the maximum of 3",
+            ),
+            (
+                TimeSeriesDetailViolation::TooManySlots { count: 13 },
+                "13 deviating slots exceed the maximum of 12",
+            ),
+            (
+                TimeSeriesDetailViolation::NoDeviation,
+                "a TimeOfWeekDeviation detail requires a deviating slot or a scored day total",
+            ),
+            (
+                TimeSeriesDetailViolation::TimeSeriesIdWithoutSlash,
+                "time_series_id contains no '/'",
+            ),
+            (
+                TimeSeriesDetailViolation::TimeSeriesIdWithoutIp,
+                "the part of time_series_id after '/' is not an IP address",
+            ),
+            (
+                TimeSeriesDetailViolation::TimeSeriesIpMismatch {
+                    time_series_ip: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+                    host: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)),
+                },
+                "time_series_id IP 192.0.2.10 differs from the host IP 192.0.2.9",
+            ),
+        ] {
+            let error = DetectionEventError::InvalidTimeSeriesDetail(violation);
+            assert_eq!(error.rule(), 16);
+            assert_eq!(
+                error.to_string(),
+                format!("detection event rule 16: {message}")
+            );
+        }
+    }
+
+    #[test]
+    fn validate_checks_rule_16_after_every_other_rule() {
+        // Each event also breaks rule 16 (its IP differs from the host's or
+        // its target is not the model's), so the other rule is reported.
+        for detail in time_series_details() {
+            let broken = || {
+                let mut event = event_with(detail.clone());
+                *time_series_id_of(&mut event.detail) = "7/".to_string();
+                event
+            };
+            assert_rule(&broken(), 16);
+
+            let mut mismatch = broken();
+            mismatch.detection_model = DetectionModel::WindowOutlier;
+            assert_rule(&mismatch, 1);
+
+            let mut raw = broken();
+            raw.raw_event_kind = RawEventKind::Tls;
+            raw.target = Target::RawEvent {
+                time: raw.time,
+                body: conn(),
+            };
+            assert_rule(&raw, 2);
+            raw.raw_event_kind = RawEventKind::Conn;
+            raw.sensor = Some("sensor-1".to_string());
+            raw.time = at(NANOS + 1);
+            assert_rule(&raw, 7);
+
+            let mut sensor = broken();
+            sensor.sensor = None;
+            set_primary(&mut sensor, PrimarySubject::Sensor);
+            assert_rule(&sensor, 3);
+
+            let mut inverted = broken();
+            window_of(&mut inverted).start = at(NANOS + 1);
+            assert_rule(&inverted, 4);
+
+            let mut related = broken();
+            let Target::Subject {
+                related_ips: too_many,
+                ..
+            } = with_related_ips(MAX_RELATED_IPS + 1).target
+            else {
+                unreachable!("with_related_ips() builds a subject target");
+            };
+            let Target::Subject { related_ips, .. } = &mut related.target else {
+                unreachable!("the event has a subject target");
+            };
+            *related_ips = too_many;
+            assert_rule(&related, 5);
+
+            let mut score = broken();
+            score.score = f64::INFINITY;
+            assert_rule(&score, 6);
+
+            let mut endpoint_subject = broken();
+            endpoint_subject.sensor = None;
+            set_primary(&mut endpoint_subject, endpoint());
+            assert_rule(&endpoint_subject, 11);
+
+            let mut header = broken();
+            let body = RawEventBody::EndpointVerdict(raw_event::tests::verdict());
+            header.raw_event_kind = RawEventKind::EndpointVerdict;
+            header.sensor = Some(Uuid::nil().to_string());
+            header.target = Target::RawEvent {
+                time: header.time,
+                body,
+            };
+            assert_rule(&header, 12);
+        }
     }
 
     #[test]
@@ -4893,19 +6091,25 @@ mod tests {
     }
 
     #[test]
-    fn time_series_id_names_the_series_of_window_outlier_only() {
+    fn time_series_id_names_the_series_of_time_series_details_only() {
         let details = details();
         for detail in &details {
             let expected = match detail {
-                Detail::WindowOutlier(_) => Some("7/192.0.2.9"),
+                Detail::WindowOutlier(_)
+                | Detail::WindowClusterNovelty(_)
+                | Detail::WindowClusterShift(_)
+                | Detail::TimeOfWeekDeviation(_)
+                | Detail::TimeSeriesFirstSeen(_) => Some("7/192.0.2.9"),
                 _ => None,
             };
             assert_eq!(detail.time_series_id(), expected, "{detail:?}");
         }
-        assert!(
+        assert_eq!(
             details
                 .iter()
-                .any(|detail| matches!(detail, Detail::WindowOutlier(_)))
+                .filter(|detail| detail.time_series_id().is_some())
+                .count(),
+            5
         );
         for detail in window_outlier_variants() {
             let id = detail.time_series_id.clone();
@@ -5821,7 +7025,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&41_u32),
+                &encode(&45_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -5836,6 +7040,15 @@ mod bincode_tests {
             decode::<DetectionModel>(&[38]),
             DetectionModel::ClusterInflowSurge
         );
+        for (model, number) in [
+            (DetectionModel::WindowClusterNovelty, 41_u8),
+            (DetectionModel::WindowClusterShift, 42),
+            (DetectionModel::TimeOfWeekDeviation, 43),
+            (DetectionModel::TimeSeriesFirstSeen, 44),
+        ] {
+            assert_eq!(encode(&model), [number]);
+            assert_eq!(decode::<DetectionModel>(&[number]), model);
+        }
     }
 
     #[test]
@@ -6752,19 +7965,274 @@ mod bincode_tests {
 
         // Every detail variant appears, by its encoded tag; the three signature
         // events, two ARP/DHCP events, three indicator/agentic events, six
-        // host events, four raw-event clustering events and two endpoint
-        // verdict/binary events follow it.
+        // host events, four raw-event clustering events, two endpoint
+        // verdict/binary events and four time-series events follow it.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
             .collect();
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
-        assert_eq!(appended, (21..41).map(Some).collect::<Vec<_>>());
+        assert_eq!(appended, (21..45).map(Some).collect::<Vec<_>>());
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..41).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..45).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
+    }
+
+    /// The time-series details are declared after every existing variant, in
+    /// model order, and each struct encodes its fields in declaration order.
+    #[test]
+    #[allow(clippy::too_many_lines)] // One expected field encoding per time-series detail.
+    fn time_series_details_append_after_every_existing_variant() {
+        use super::tests::{
+            time_of_week_deviation, time_series_first_seen, window_cluster_novelty,
+            window_cluster_shift,
+        };
+        let id = |tag: u8| {
+            let mut bytes = vec![tag, 11];
+            bytes.extend(b"7/192.0.2.9");
+            bytes.extend(NANOS_BYTES);
+            bytes
+        };
+        let top_slots = || {
+            let mut bytes = vec![3];
+            for (offset, value, centroid_value) in [
+                (0, 1.0_f64, 0.5_f64),
+                (60_000_000_000, 40.0, 2.0),
+                (120_000_000_000, 0.0, 3.25),
+            ] {
+                bytes.extend(encode(&(NANOS + offset)));
+                bytes.extend(value.to_le_bytes());
+                bytes.extend(centroid_value.to_le_bytes());
+            }
+            bytes
+        };
+        let f = |value: f64| value.to_le_bytes();
+
+        let mut novelty = id(41);
+        novelty.push(5);
+        novelty.extend(f(3.0));
+        novelty.extend(f(1.5));
+        novelty.extend([6, 2]);
+        novelty.extend(top_slots());
+        novelty.extend([4, 3, 1, 250]);
+        let mut novelty_none = id(41);
+        novelty_none.push(5);
+        novelty_none.extend(f(3.0));
+        novelty_none.extend(f(1.5));
+        novelty_none.extend([6, 2, 0, 4, 3, 0]);
+
+        let mut shift = id(42);
+        shift.extend([5, 12, 14, 1, 8]);
+        shift.extend(f(2.5));
+        shift.extend(top_slots());
+        shift.extend([3, 1, 250]);
+        let mut shift_none = id(42);
+        shift_none.extend([5, 12, 14, 0]);
+        shift_none.extend(f(2.5));
+        shift_none.extend([0, 3, 0]);
+
+        let deviation_head = |basis: u8, history: u8| {
+            let mut bytes = id(43);
+            bytes.extend([basis, history, 3]);
+            bytes.extend(f(40.0));
+            bytes.extend(f(2.0));
+            bytes.extend(f(1.0));
+            bytes.extend(f(0.5));
+            bytes
+        };
+        let mut deviation = deviation_head(0, 0);
+        deviation.push(2);
+        for (offset, value, score) in [(0, 40.0, 12.5), (60_000_000_000, 30.0, 8.0)] {
+            deviation.extend(encode(&(NANOS + offset)));
+            deviation.extend(f(value));
+            deviation.extend(f(2.0));
+            deviation.extend(f(score));
+        }
+        deviation.extend([5, 1]);
+        deviation.extend(f(900.0));
+        deviation.extend(f(400.0));
+        deviation.extend(f(300.0));
+        deviation.push(1);
+        deviation.extend(f(6.0));
+        deviation.extend([7, 3, 1, 250]);
+        let mut deviation_unscored = deviation_head(1, 1);
+        deviation_unscored.extend([0, 5, 1]);
+        deviation_unscored.extend(f(900.0));
+        deviation_unscored.extend(f(400.0));
+        deviation_unscored.extend(f(300.0));
+        deviation_unscored.extend([0, 7, 3, 0]);
+        let mut deviation_without_total = deviation_head(0, 0);
+        deviation_without_total.extend([0, 5, 0, 7, 3, 1, 250]);
+
+        let mut first_seen = id(44);
+        first_seen.push(1);
+        first_seen.extend(encode(&(NANOS - 1_728_000_000_000_000)));
+        first_seen.push(19);
+        first_seen.extend(encode(&(NANOS + 60_000_000_000)));
+        first_seen.push(4);
+        first_seen.extend(f(12.0));
+        first_seen.extend([2, 3, 1, 250]);
+        let mut first_seen_none = id(44);
+        first_seen_none.extend([0, 19]);
+        first_seen_none.extend(encode(&(NANOS + 60_000_000_000)));
+        first_seen_none.push(4);
+        first_seen_none.extend(f(12.0));
+        first_seen_none.extend([2, 3, 0]);
+
+        let mut unscored = time_of_week_deviation();
+        unscored.basis = DeviationBasis::DayTotal;
+        unscored.history = DeviationHistory::WeekdayOrWeekend;
+        unscored.slots = Vec::new();
+        unscored.pcap_truncated = None;
+        if let Some(total) = &mut unscored.day_total {
+            total.score = None;
+        }
+        for (detail, bytes) in [
+            (
+                Detail::WindowClusterNovelty(window_cluster_novelty()),
+                novelty,
+            ),
+            (
+                Detail::WindowClusterNovelty(WindowClusterNoveltyDetail {
+                    top_slots: Vec::new(),
+                    pcap_truncated: None,
+                    ..window_cluster_novelty()
+                }),
+                novelty_none,
+            ),
+            (Detail::WindowClusterShift(window_cluster_shift()), shift),
+            (
+                Detail::WindowClusterShift(WindowClusterShiftDetail {
+                    current_cluster_id: None,
+                    top_slots: Vec::new(),
+                    pcap_truncated: None,
+                    ..window_cluster_shift()
+                }),
+                shift_none,
+            ),
+            (
+                Detail::TimeOfWeekDeviation(time_of_week_deviation()),
+                deviation,
+            ),
+            (Detail::TimeOfWeekDeviation(unscored), deviation_unscored),
+            (
+                Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+                    slots: Vec::new(),
+                    day_total: None,
+                    ..time_of_week_deviation()
+                }),
+                deviation_without_total,
+            ),
+            (
+                Detail::TimeSeriesFirstSeen(time_series_first_seen()),
+                first_seen,
+            ),
+            (
+                Detail::TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail {
+                    last_seen: None,
+                    pcap_truncated: None,
+                    ..time_series_first_seen()
+                }),
+                first_seen_none,
+            ),
+        ] {
+            assert_eq!(encode(&detail), bytes, "{detail:?}");
+            assert_eq!(decode::<Detail>(&bytes), detail);
+        }
+    }
+
+    #[test]
+    fn time_series_times_encode_as_nanosecond_i128() {
+        use super::tests::{
+            time_of_week_deviation, time_series_first_seen, window_cluster_novelty,
+            window_cluster_shift,
+        };
+        let mut novelty = window_cluster_novelty();
+        novelty.window_start = at(WIDE_NANOS);
+        novelty.top_slots.truncate(1);
+        novelty.top_slots[0].slot_start = at(WIDE_NANOS);
+        let mut shift = window_cluster_shift();
+        shift.window_start = at(WIDE_NANOS);
+        shift.top_slots.truncate(1);
+        shift.top_slots[0].slot_start = at(WIDE_NANOS);
+        let mut deviation = time_of_week_deviation();
+        deviation.window_start = at(WIDE_NANOS);
+        deviation.slots.truncate(1);
+        deviation.slots[0].slot_start = at(WIDE_NANOS);
+        let mut first_seen = time_series_first_seen();
+        first_seen.window_start = at(WIDE_NANOS);
+        first_seen.last_seen = Some(at(WIDE_NANOS));
+        first_seen.first_slot = at(WIDE_NANOS);
+        for (detail, count) in [
+            (Detail::WindowClusterNovelty(novelty), 2),
+            (Detail::WindowClusterShift(shift), 2),
+            (Detail::TimeOfWeekDeviation(deviation), 2),
+            (Detail::TimeSeriesFirstSeen(first_seen), 3),
+        ] {
+            let bytes = encode(&detail);
+            let found = bytes
+                .windows(WIDE_NANOS_BYTES.len())
+                .filter(|window| *window == WIDE_NANOS_BYTES)
+                .count();
+            assert_eq!(found, count, "{detail:?}");
+            assert_eq!(decode::<Detail>(&bytes), detail);
+        }
+    }
+
+    #[test]
+    fn last_seen_encodes_as_jiff_optional_nanosecond() {
+        #[derive(Serialize)]
+        struct Jiff {
+            #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::optional")]
+            last_seen: Option<jiff::Timestamp>,
+        }
+        #[derive(Debug, PartialEq, Serialize, Deserialize)]
+        struct Ours {
+            #[serde(
+                serialize_with = "jiff::fmt::serde::timestamp::nanosecond::optional::serialize",
+                deserialize_with = "deserialize_optional_nanosecond"
+            )]
+            last_seen: Option<jiff::Timestamp>,
+        }
+        for last_seen in [
+            None,
+            Some(at(NANOS)),
+            Some(at(WIDE_NANOS)),
+            Some(at(-WIDE_NANOS)),
+        ] {
+            let ours = Ours { last_seen };
+            let jiff = Jiff { last_seen };
+            assert_eq!(encode(&ours), encode(&jiff));
+            assert_eq!(decode::<Ours>(&encode(&ours)), ours);
+            let json = serde_json::to_string(&ours).expect("serializes");
+            assert_eq!(json, serde_json::to_string(&jiff).expect("serializes"));
+            assert_eq!(
+                serde_json::from_str::<Ours>(&json).expect("deserializes"),
+                ours
+            );
+        }
+        let mut wide = vec![1];
+        wide.extend(WIDE_NANOS_BYTES);
+        assert_eq!(
+            encode(&Ours {
+                last_seen: Some(at(WIDE_NANOS))
+            }),
+            wide
+        );
+        assert_eq!(encode(&Ours { last_seen: None }), [0]);
+    }
+
+    #[test]
+    fn time_series_details_and_events_round_trip_through_bincode() {
+        use super::tests::{event_with, time_series_detail_variants};
+        for detail in time_series_detail_variants() {
+            assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            let event = event_with(detail);
+            assert_eq!(event.validate(), Ok(()));
+            assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+        }
     }
 
     #[test]

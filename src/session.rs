@@ -373,8 +373,14 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.64.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.64.0` adds nine DAI kinds and their bodies, the six enums
+//! The protocol is `0.65.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.65.0` adds the time-series detection models 41–44,
+//! `WindowClusterNovelty`, `WindowClusterShift`, `TimeOfWeekDeviation` and
+//! `TimeSeriesFirstSeen`, with their details, appended after every existing
+//! `Detail` variant; the `DeviationBasis`, `DeviationHistory`,
+//! `DeviatingSlot` and `DayTotal` types they carry; and `validate` rule 16.
+//! Every existing payload keeps its bytes; an earlier peer cannot decode the
+//! new variants. `0.64.0` adds nine DAI kinds and their bodies, the six enums
 //! `DaiDhcpClientMsg`, `DaiAccountSource`, `DaiAcctStatus`, `DaiLocalNameSource`,
 //! `DaiDhcpv6Msg` and `DaiDnsNameSource`, `DnsName.source`, `Ntlm.server_ip`,
 //! `Kerberos.server_ip` and `DaiSensorConfig.kinds`. The bytes of those three
