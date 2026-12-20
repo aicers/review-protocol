@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.50.1](https://github.com/aicers/review-protocol/compare/0.50.0...0.50.1) - 2026-12-20
+
+### Other
+
+- *(deps)* update oinq to 0.15.1 for large ML-DSA-87 handshakes ([#464](https://github.com/aicers/review-protocol/pull/464))
+
 ## [0.50.0](https://github.com/aicers/review-protocol/compare/0.49.0...0.50.0) - 2026-12-19
 
 ### Added
