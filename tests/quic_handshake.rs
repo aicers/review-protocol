@@ -346,6 +346,9 @@ async fn session(impairment: Impairment) {
         }))
         .await;
     let elapsed = start.elapsed();
+    if matches!(impairment, Impairment::Drop(_)) {
+        assert_eq!(path.dropped, 1);
+    }
     let sessions = result.expect("session handshake exceeded 5 s");
     if matches!(impairment, Impairment::Reorder(_)) {
         assert!(path.held_delivered);
@@ -436,6 +439,11 @@ async fn ml_dsa_lossless_session() {
 #[tokio::test]
 async fn ml_dsa_reordered_session() {
     session(Impairment::Reorder(1)).await;
+}
+
+#[tokio::test]
+async fn ml_dsa_first_server_datagram_loss_session() {
+    session(Impairment::Drop(1)).await;
 }
 
 /// Reproduces `https://github.com/quinn-rs/quinn/issues/3091`; fixed by quinn PR 3092.
