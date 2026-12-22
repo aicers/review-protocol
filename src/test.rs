@@ -2856,6 +2856,515 @@ pub fn dai_range_marks() -> Vec<crate::types::DaiRangeMark> {
     }]
 }
 
+/// The customer the DAI host evidence samples belong to.
+const DAI_HOST_CUSTOMER: u32 = 7;
+
+/// The endpoint the DAI host evidence samples come from.
+const DAI_HOST_ENDPOINT: uuid::Uuid =
+    uuid::Uuid::from_u128(0x6f1d_7a52_93c4_4b8e_a0f5_2c7e_9b41_d308);
+
+/// Returns a host evidence configuration for an extractor, and one for an
+/// agent without a customer.
+#[must_use]
+pub fn dai_host_configs() -> Vec<crate::types::DaiHostConfig> {
+    use crate::types::{DaiHostConfig, DaiObservationKind};
+
+    vec![
+        DaiHostConfig {
+            customer_id: Some(DAI_HOST_CUSTOMER),
+            extract: true,
+            kinds: vec![
+                DaiObservationKind::DcLog,
+                DaiObservationKind::WindowsLogon,
+                DaiObservationKind::LinuxLogon,
+                DaiObservationKind::HostState,
+            ],
+        },
+        DaiHostConfig {
+            customer_id: None,
+            extract: false,
+            kinds: Vec::new(),
+        },
+    ]
+}
+
+/// Returns host observations of every `DaiHostObservationBody` variant, with
+/// every ticket, operating system, logon way, logon phase and session form,
+/// and with every optional field both present and absent.
+#[must_use]
+#[allow(clippy::too_many_lines)] // One literal observation per covered shape.
+pub fn dai_host_observations() -> Vec<crate::types::DaiHostObservation> {
+    use crate::types::{
+        DaiHostLogonPhase, DaiHostLogonWay, DaiHostObservation, DaiHostObservationBody,
+        DaiHostOsFamily, DaiHostSession, DaiHostTicket, HostAccountName,
+    };
+
+    const TIME: i64 = 1_773_584_130_000_000_000;
+
+    let named = |name: &str| HostAccountName {
+        name: name.to_string(),
+        domain: None,
+        sid: None,
+    };
+    let domain_account = || HostAccountName {
+        name: "alice".to_string(),
+        domain: Some("CORP".to_string()),
+        sid: Some("S-1-5-21-1-2-3-1104".to_string()),
+    };
+    let sid_only = || HostAccountName {
+        name: String::new(),
+        domain: None,
+        sid: Some("S-1-5-21-1-2-3-1104".to_string()),
+    };
+    let kerberos = |account, ticket| DaiHostObservationBody::DcKerberos {
+        account,
+        client_ip: "10.0.0.21".parse().unwrap(),
+        ticket,
+    };
+    let linux_session = |pid| DaiHostSession::Linux {
+        boot_id: uuid::Uuid::from_u128(0x0f0e_0d0c_0b0a_4908_8706_0504_0302_0100),
+        pid,
+    };
+
+    [
+        kerberos(
+            domain_account(),
+            DaiHostTicket::Tgt {
+                preauth_type: Some(2),
+            },
+        ),
+        kerberos(
+            domain_account(),
+            DaiHostTicket::Tgt {
+                preauth_type: Some(0),
+            },
+        ),
+        kerberos(named("host$"), DaiHostTicket::Tgt { preauth_type: None }),
+        kerberos(domain_account(), DaiHostTicket::Service),
+        DaiHostObservationBody::DcGroupMember {
+            group_sid: "S-1-5-21-1-2-3-512".to_string(),
+            member_sid: "S-1-5-21-1-2-3-1104".to_string(),
+            added: true,
+            actor: domain_account(),
+            time: Some(TIME),
+        },
+        DaiHostObservationBody::DcGroupMember {
+            group_sid: "S-1-5-21-1-2-3-512".to_string(),
+            member_sid: "S-1-5-21-1-2-3-1104".to_string(),
+            added: false,
+            actor: sid_only(),
+            time: None,
+        },
+        DaiHostObservationBody::Logon {
+            os: DaiHostOsFamily::Windows,
+            way: DaiHostLogonWay::Remote,
+            phase: DaiHostLogonPhase::Start,
+            account: domain_account(),
+            session: Some(DaiHostSession::Windows { logon_id: u64::MAX }),
+            linked_session: Some(DaiHostSession::Windows {
+                logon_id: 0x1_0000_03e7,
+            }),
+            remote_ip: Some("2001:db8::21".parse().unwrap()),
+            time: Some(TIME),
+        },
+        DaiHostObservationBody::Logon {
+            os: DaiHostOsFamily::Windows,
+            way: DaiHostLogonWay::Console,
+            phase: DaiHostLogonPhase::End,
+            account: sid_only(),
+            session: Some(DaiHostSession::Windows { logon_id: 0x3e7 }),
+            linked_session: None,
+            remote_ip: None,
+            time: Some(TIME),
+        },
+        DaiHostObservationBody::Logon {
+            os: DaiHostOsFamily::Windows,
+            way: DaiHostLogonWay::Network,
+            phase: DaiHostLogonPhase::Start,
+            account: named("svc"),
+            session: None,
+            linked_session: None,
+            remote_ip: None,
+            time: None,
+        },
+        DaiHostObservationBody::Logon {
+            os: DaiHostOsFamily::Linux,
+            way: DaiHostLogonWay::Ssh,
+            phase: DaiHostLogonPhase::Start,
+            account: named("bob"),
+            session: Some(linux_session(4242)),
+            linked_session: Some(linux_session(4200)),
+            remote_ip: Some("10.0.0.22".parse().unwrap()),
+            time: Some(TIME),
+        },
+        DaiHostObservationBody::Sudo {
+            account: named("bob"),
+            target: "root".to_string(),
+        },
+    ]
+    .into_iter()
+    .zip(1_u32..)
+    .map(|(body, count)| DaiHostObservation {
+        endpoint: DAI_HOST_ENDPOINT,
+        first_seen: TIME,
+        last_seen: TIME + i64::from(count - 1),
+        count,
+        body,
+    })
+    .collect()
+}
+
+/// Returns one host observation batch per kind (13, 14 and 15), holding the
+/// observations of [`dai_host_observations`] of that kind, and an empty one.
+#[must_use]
+pub fn dai_host_observation_batches() -> Vec<crate::types::DaiHostObservationBatch> {
+    use crate::types::{
+        DaiHostObservationBatch, DaiHostObservationBody, DaiHostOsFamily, DaiObservationKind,
+    };
+
+    let kind_of = |body: &DaiHostObservationBody| match body {
+        DaiHostObservationBody::DcKerberos { .. }
+        | DaiHostObservationBody::DcGroupMember { .. } => DaiObservationKind::DcLog,
+        DaiHostObservationBody::Logon {
+            os: DaiHostOsFamily::Windows,
+            ..
+        } => DaiObservationKind::WindowsLogon,
+        DaiHostObservationBody::Logon {
+            os: DaiHostOsFamily::Linux,
+            ..
+        }
+        | DaiHostObservationBody::Sudo { .. } => DaiObservationKind::LinuxLogon,
+    };
+    let mut batches: Vec<_> = [
+        DaiObservationKind::DcLog,
+        DaiObservationKind::WindowsLogon,
+        DaiObservationKind::LinuxLogon,
+    ]
+    .into_iter()
+    .map(|kind| DaiHostObservationBatch {
+        customer_id: DAI_HOST_CUSTOMER,
+        kind,
+        slot_start: 1_773_584_100_000_000_000,
+        send_id: 0xfeed_face_cafe_beef,
+        part: 1,
+        part_count: 3,
+        observations: dai_host_observations()
+            .into_iter()
+            .filter(|observation| kind_of(&observation.body) == kind)
+            .collect(),
+    })
+    .collect();
+    batches.push(DaiHostObservationBatch {
+        customer_id: u32::MAX,
+        kind: DaiObservationKind::DcLog,
+        slot_start: i64::MIN,
+        send_id: 0,
+        part: 0,
+        part_count: 1,
+        observations: Vec::new(),
+    });
+    batches
+}
+
+/// Returns one `DaiHostObservationAck` of every variant.
+#[must_use]
+pub fn dai_host_observation_acks() -> Vec<crate::types::DaiHostObservationAck> {
+    use crate::types::DaiHostObservationAck;
+
+    vec![
+        DaiHostObservationAck::Stored { refused: 3 },
+        DaiHostObservationAck::Wait {
+            retry_after_ms: 1_500,
+        },
+        DaiHostObservationAck::NotExtractor,
+    ]
+}
+
+/// Returns the rows of every host state table, in table order. Each table has
+/// a row with every column present and one with every optional column absent.
+#[must_use]
+#[allow(clippy::too_many_lines)] // Two literal rows per table.
+pub fn dai_host_rows() -> Vec<crate::types::DaiHostRows> {
+    use crate::types::{
+        DaiHostGroupRow, DaiHostHardwareRow, DaiHostInterfaceRow, DaiHostListeningPortRow,
+        DaiHostMemberName, DaiHostOsRow, DaiHostRows, DaiHostSoftwareRow, DaiHostUserRow,
+    };
+
+    let text = |text: &str| Some(text.to_string());
+    vec![
+        DaiHostRows::Os(vec![
+            DaiHostOsRow {
+                name: text("Windows 11"),
+                version: text("10.0.26100"),
+                build: text("26100.4061"),
+                last_boot: Some(1_773_500_000_000_000_000),
+                kernel_release: text("10.0.26100"),
+                edition: text("Enterprise"),
+                install_time: Some(1_700_000_000_000_000_000),
+                domain: text("corp.example"),
+                domain_role: text("member_workstation"),
+            },
+            DaiHostOsRow {
+                name: None,
+                version: None,
+                build: None,
+                last_boot: None,
+                kernel_release: None,
+                edition: None,
+                install_time: None,
+                domain: None,
+                domain_role: None,
+            },
+        ]),
+        DaiHostRows::Hardware(vec![
+            DaiHostHardwareRow {
+                vendor: text("VMware, Inc."),
+                model: text("VMware20,1"),
+                r#virtual: Some(true),
+            },
+            DaiHostHardwareRow {
+                vendor: None,
+                model: None,
+                r#virtual: None,
+            },
+        ]),
+        DaiHostRows::Interface(vec![
+            DaiHostInterfaceRow {
+                name: "eth0".to_string(),
+                r#type: text("ethernet"),
+                mac: Some([0x00, 0x50, 0x56, 0x01, 0x02, 0x03]),
+                up: Some(true),
+                address: Some("2001:db8::21".parse().unwrap()),
+                prefix_len: Some(64),
+                dhcp: Some(false),
+                default_route: Some(true),
+            },
+            DaiHostInterfaceRow {
+                name: "lo".to_string(),
+                r#type: None,
+                mac: None,
+                up: None,
+                address: None,
+                prefix_len: None,
+                dhcp: None,
+                default_route: None,
+            },
+        ]),
+        DaiHostRows::ListeningPort(vec![
+            DaiHostListeningPortRow {
+                protocol: "tcp".to_string(),
+                address: "0.0.0.0".parse().unwrap(),
+                port: 22,
+                process_name: text("sshd"),
+            },
+            DaiHostListeningPortRow {
+                protocol: "udp".to_string(),
+                address: "::".parse().unwrap(),
+                port: u16::MAX,
+                process_name: None,
+            },
+        ]),
+        DaiHostRows::Software(vec![
+            DaiHostSoftwareRow {
+                name: "OpenSSH".to_string(),
+                version: text("9.9"),
+                publisher: text("OpenBSD"),
+            },
+            DaiHostSoftwareRow {
+                name: "tool".to_string(),
+                version: None,
+                publisher: None,
+            },
+        ]),
+        DaiHostRows::User(vec![
+            DaiHostUserRow {
+                name: "alice".to_string(),
+                sid: text("S-1-5-21-1-2-3-1104"),
+                uid: Some(1000),
+                enabled: Some(false),
+                privileged: Some(true),
+            },
+            DaiHostUserRow {
+                name: "bob".to_string(),
+                sid: None,
+                uid: None,
+                enabled: None,
+                privileged: None,
+            },
+        ]),
+        DaiHostRows::Group(vec![
+            DaiHostGroupRow {
+                name: text("Administrators"),
+                sid: text("S-1-5-32-544"),
+                gid: Some(0),
+                privileged: Some(true),
+                members: Some(vec!["S-1-5-21-1-2-3-1104".to_string()]),
+                member_names: Some(vec![DaiHostMemberName {
+                    sid: "S-1-5-21-1-2-3-1104".to_string(),
+                    name: "alice".to_string(),
+                }]),
+            },
+            DaiHostGroupRow {
+                name: None,
+                sid: None,
+                gid: None,
+                privileged: None,
+                members: None,
+                member_names: None,
+            },
+        ]),
+    ]
+}
+
+/// Returns one snapshot part per table of [`dai_host_rows`], then a complete
+/// snapshot of every table without a row.
+#[must_use]
+pub fn dai_host_snapshots() -> Vec<crate::types::DaiHostSnapshot> {
+    use crate::types::{DaiHostRows, DaiHostSnapshot};
+
+    let filled = dai_host_rows().into_iter().map(|rows| DaiHostSnapshot {
+        customer_id: DAI_HOST_CUSTOMER,
+        endpoint: DAI_HOST_ENDPOINT,
+        taken_at: 1_773_584_200_000_000_000,
+        host_name: "ws-21".to_string(),
+        content_hash: "9f86d081".to_string(),
+        partial: true,
+        part: 1,
+        part_count: 2,
+        rows,
+    });
+    let empty = [
+        DaiHostRows::Os(Vec::new()),
+        DaiHostRows::Hardware(Vec::new()),
+        DaiHostRows::Interface(Vec::new()),
+        DaiHostRows::ListeningPort(Vec::new()),
+        DaiHostRows::Software(Vec::new()),
+        DaiHostRows::User(Vec::new()),
+        DaiHostRows::Group(Vec::new()),
+    ]
+    .into_iter()
+    .map(|rows| DaiHostSnapshot {
+        customer_id: 0,
+        endpoint: uuid::Uuid::nil(),
+        taken_at: 0,
+        host_name: String::new(),
+        content_hash: String::new(),
+        partial: false,
+        part: 0,
+        part_count: 1,
+        rows,
+    });
+    filled.chain(empty).collect()
+}
+
+/// Returns one `DaiHostSnapshotAck` of every variant.
+#[must_use]
+pub fn dai_host_snapshot_acks() -> Vec<crate::types::DaiHostSnapshotAck> {
+    use crate::types::DaiHostSnapshotAck;
+
+    vec![
+        DaiHostSnapshotAck::Staged,
+        DaiHostSnapshotAck::Stored,
+        DaiHostSnapshotAck::Refused,
+        DaiHostSnapshotAck::Wait {
+            retry_after_ms: 1_500,
+        },
+        DaiHostSnapshotAck::NotExtractor,
+    ]
+}
+
+/// Returns a confirmation of a snapshot of every table.
+#[must_use]
+pub fn dai_host_confirmation() -> crate::types::DaiHostConfirmation {
+    use crate::types::{DaiHostConfirmation, DaiHostSnapshotDigest};
+
+    DaiHostConfirmation {
+        customer_id: DAI_HOST_CUSTOMER,
+        snapshots: dai_host_rows()
+            .iter()
+            .map(|rows| DaiHostSnapshotDigest {
+                endpoint: DAI_HOST_ENDPOINT,
+                table: rows.table(),
+                taken_at: 1_773_584_200_000_000_000,
+                content_hash: "9f86d081".to_string(),
+            })
+            .collect(),
+    }
+}
+
+/// Returns one `DaiHostConfirmationAck` of every variant; the first asks for
+/// two tables in full.
+#[must_use]
+pub fn dai_host_confirmation_acks() -> Vec<crate::types::DaiHostConfirmationAck> {
+    use crate::types::{DaiHostConfirmationAck, DaiHostTable, DaiHostTableId};
+
+    vec![
+        DaiHostConfirmationAck::Compared {
+            need_full: [DaiHostTable::Interface, DaiHostTable::Group]
+                .into_iter()
+                .map(|table| DaiHostTableId {
+                    endpoint: DAI_HOST_ENDPOINT,
+                    table,
+                })
+                .collect(),
+        },
+        DaiHostConfirmationAck::Wait {
+            retry_after_ms: 1_500,
+        },
+        DaiHostConfirmationAck::NotExtractor,
+    ]
+}
+
+/// Returns the status of an agent that extracts and dropped a range, and of
+/// one that does not extract.
+#[must_use]
+pub fn dai_host_statuses() -> Vec<crate::types::DaiHostStatus> {
+    use crate::types::{DaiHostRecordTime, DaiHostStatus, DaiHostTimeRange, DaiObservationKind};
+
+    vec![
+        DaiHostStatus {
+            customer_id: DAI_HOST_CUSTOMER,
+            extracting_since: Some(1_773_500_000_000_000_000),
+            last_record_time: vec![
+                DaiHostRecordTime {
+                    kind: DaiObservationKind::DcLog,
+                    time: 1_773_584_130_000_000_000,
+                },
+                DaiHostRecordTime {
+                    kind: DaiObservationKind::HostState,
+                    time: 1_773_584_200_000_000_000,
+                },
+            ],
+            stored_until: 1_773_584_100_000_000_000,
+            dropped: vec![DaiHostTimeRange {
+                start: 1_773_510_000_000_000_000,
+                end: 1_773_510_060_000_000_000,
+            }],
+        },
+        DaiHostStatus {
+            customer_id: DAI_HOST_CUSTOMER,
+            extracting_since: None,
+            last_record_time: Vec::new(),
+            stored_until: 0,
+            dropped: Vec::new(),
+        },
+    ]
+}
+
+/// Returns one `DaiHostStatusAck` of every variant.
+#[must_use]
+pub fn dai_host_status_acks() -> Vec<crate::types::DaiHostStatusAck> {
+    use crate::types::DaiHostStatusAck;
+
+    vec![
+        DaiHostStatusAck::Stored,
+        DaiHostStatusAck::Wait {
+            retry_after_ms: 1_500,
+        },
+        DaiHostStatusAck::NotExtractor,
+    ]
+}
+
 /// The lease end [`DaiTestHandler`] answers to a renewal.
 pub const DAI_RENEWED_LEASE_END: i64 = 1_773_587_400_000_000_000;
 
@@ -2871,6 +3380,13 @@ pub const DAI_RENEWED_LEASE_END: i64 = 1_773_587_400_000_000_000;
 /// [`dai_store_acks`] for both sends, the `Granted` grant of
 /// [`dai_range_grants`], `Some(DAI_RENEWED_LEASE_END)`, and
 /// [`dai_range_marks`].
+///
+/// The host evidence requests take the first of
+/// [`dai_host_observation_batches`], [`dai_host_snapshots`] and
+/// [`dai_host_statuses`], and [`dai_host_confirmation`], and are answered with
+/// the first of [`dai_host_configs`], [`dai_host_observation_acks`],
+/// [`dai_host_snapshot_acks`], [`dai_host_confirmation_acks`] and
+/// [`dai_host_status_acks`].
 #[cfg(feature = "server")]
 pub struct DaiTestHandler {
     /// The peer name every request must carry.
@@ -2965,6 +3481,47 @@ impl crate::server::Handler for DaiTestHandler {
     ) -> Result<Vec<crate::types::DaiRangeMark>, String> {
         self.check(peer, late, &dai_range_late())?;
         Ok(dai_range_marks())
+    }
+
+    async fn get_dai_host_config(&self, peer: &str) -> Result<crate::types::DaiHostConfig, String> {
+        self.check(peer, &(), &())?;
+        Ok(dai_host_configs().remove(0))
+    }
+
+    async fn send_dai_host_observations(
+        &self,
+        peer: &str,
+        batch: crate::types::DaiHostObservationBatch,
+    ) -> Result<crate::types::DaiHostObservationAck, String> {
+        self.check(peer, &batch, &dai_host_observation_batches().remove(0))?;
+        Ok(dai_host_observation_acks().remove(0))
+    }
+
+    async fn send_dai_host_snapshot(
+        &self,
+        peer: &str,
+        snapshot: crate::types::DaiHostSnapshot,
+    ) -> Result<crate::types::DaiHostSnapshotAck, String> {
+        self.check(peer, &snapshot, &dai_host_snapshots().remove(0))?;
+        Ok(dai_host_snapshot_acks().remove(0))
+    }
+
+    async fn confirm_dai_host_snapshots(
+        &self,
+        peer: &str,
+        confirmation: &crate::types::DaiHostConfirmation,
+    ) -> Result<crate::types::DaiHostConfirmationAck, String> {
+        self.check(peer, confirmation, &dai_host_confirmation())?;
+        Ok(dai_host_confirmation_acks().remove(0))
+    }
+
+    async fn send_dai_host_status(
+        &self,
+        peer: &str,
+        status: &crate::types::DaiHostStatus,
+    ) -> Result<crate::types::DaiHostStatusAck, String> {
+        self.check(peer, status, &dai_host_statuses().remove(0))?;
+        Ok(dai_host_status_acks().remove(0))
     }
 }
 

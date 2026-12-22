@@ -671,7 +671,7 @@ async fn connector_advertises_library_protocol() {
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.65.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.66.0")
     );
 }
 
@@ -831,7 +831,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.65.0".into())
+            Ok("0.66.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -1950,6 +1950,7 @@ async fn typed_agent_operations_preserve_legacy_request_codes_and_bodies() {
 
 #[cfg(feature = "test-support")]
 #[tokio::test]
+#[allow(clippy::too_many_lines)] // One check per DAI request.
 async fn typed_agent_dai_operations_preserve_legacy_request_codes_and_bodies() {
     use review_protocol::test;
 
@@ -1974,6 +1975,10 @@ async fn typed_agent_dai_operations_preserve_legacy_request_codes_and_bodies() {
     let unit = test::dai_range_unit();
     let day = test::dai_range_days().remove(0);
     let late = test::dai_range_late();
+    let host_batch = test::dai_host_observation_batches().remove(0);
+    let host_snapshot = test::dai_host_snapshots().remove(0);
+    let host_confirmation = test::dai_host_confirmation();
+    let host_status = test::dai_host_statuses().remove(0);
 
     check!(
         agent.get_dai_extractor_config(&sensors),
@@ -2016,6 +2021,36 @@ async fn typed_agent_dai_operations_preserve_legacy_request_codes_and_bodies() {
         51,
         late,
         Ok::<Vec<review_protocol::types::DaiRangeMark>, String>(test::dai_range_marks())
+    );
+    check!(
+        agent.get_dai_host_config(),
+        61,
+        (),
+        Ok::<_, String>(test::dai_host_configs().remove(0))
+    );
+    check!(
+        agent.send_dai_host_observations(&host_batch),
+        62,
+        host_batch,
+        Ok::<_, String>(test::dai_host_observation_acks().remove(0))
+    );
+    check!(
+        agent.send_dai_host_snapshot(&host_snapshot),
+        63,
+        host_snapshot,
+        Ok::<_, String>(test::dai_host_snapshot_acks().remove(0))
+    );
+    check!(
+        agent.confirm_dai_host_snapshots(&host_confirmation),
+        64,
+        host_confirmation,
+        Ok::<_, String>(test::dai_host_confirmation_acks().remove(0))
+    );
+    check!(
+        agent.send_dai_host_status(&host_status),
+        65,
+        host_status,
+        Ok::<_, String>(test::dai_host_status_acks().remove(0))
     );
 
     let reply = bincode::serde::encode_to_vec(
@@ -3789,7 +3824,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         previous::ServerListenerOptions {
             transport: previous::ServerTransportOptions::default(),
             session: previous::SessionOptions::legacy_compatible(),
-            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.65.0").unwrap(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.66.0").unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -3806,7 +3841,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         async { listener.accept().await.unwrap().unwrap().handshake().await },
         connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
-    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.65.0");
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.66.0");
     assert!(client.is_ok());
 }
 

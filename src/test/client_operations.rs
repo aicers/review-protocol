@@ -1080,3 +1080,116 @@ async fn report_dai_range_late_default_is_not_supported() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn get_dai_host_config_returns_handler_reply() {
+    run_test_with(dai_handler(), |client_conn| async move {
+        let answer = client_conn.get_dai_host_config().await.unwrap();
+        assert_eq!(answer, crate::test::dai_host_configs().remove(0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn get_dai_host_config_default_is_not_supported() {
+    run_test_with(DefaultHandler, |client_conn| async move {
+        assert_not_supported(client_conn.get_dai_host_config().await);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn send_dai_host_observations_returns_handler_reply() {
+    run_test_with(dai_handler(), |client_conn| async move {
+        let answer = client_conn
+            .send_dai_host_observations(&crate::test::dai_host_observation_batches().remove(0))
+            .await
+            .unwrap();
+        assert_eq!(answer, crate::test::dai_host_observation_acks().remove(0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn send_dai_host_observations_default_is_not_supported() {
+    run_test_with(DefaultHandler, |client_conn| async move {
+        assert_not_supported(
+            client_conn
+                .send_dai_host_observations(&crate::test::dai_host_observation_batches().remove(0))
+                .await,
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn send_dai_host_snapshot_returns_handler_reply() {
+    run_test_with(dai_handler(), |client_conn| async move {
+        let answer = client_conn
+            .send_dai_host_snapshot(&crate::test::dai_host_snapshots().remove(0))
+            .await
+            .unwrap();
+        assert_eq!(answer, crate::test::dai_host_snapshot_acks().remove(0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn send_dai_host_snapshot_default_is_not_supported() {
+    run_test_with(DefaultHandler, |client_conn| async move {
+        assert_not_supported(
+            client_conn
+                .send_dai_host_snapshot(&crate::test::dai_host_snapshots().remove(0))
+                .await,
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn confirm_dai_host_snapshots_returns_handler_reply() {
+    run_test_with(dai_handler(), |client_conn| async move {
+        let answer = client_conn
+            .confirm_dai_host_snapshots(&crate::test::dai_host_confirmation())
+            .await
+            .unwrap();
+        assert_eq!(answer, crate::test::dai_host_confirmation_acks().remove(0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn confirm_dai_host_snapshots_default_is_not_supported() {
+    run_test_with(DefaultHandler, |client_conn| async move {
+        assert_not_supported(
+            client_conn
+                .confirm_dai_host_snapshots(&crate::test::dai_host_confirmation())
+                .await,
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn send_dai_host_status_returns_handler_reply() {
+    run_test_with(dai_handler(), |client_conn| async move {
+        let answer = client_conn
+            .send_dai_host_status(&crate::test::dai_host_statuses().remove(0))
+            .await
+            .unwrap();
+        assert_eq!(answer, crate::test::dai_host_status_acks().remove(0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn send_dai_host_status_default_is_not_supported() {
+    run_test_with(DefaultHandler, |client_conn| async move {
+        assert_not_supported(
+            client_conn
+                .send_dai_host_status(&crate::test::dai_host_statuses().remove(0))
+                .await,
+        );
+    })
+    .await;
+}

@@ -10,6 +10,11 @@
 //! sends them with [`DaiRangeDay`], so the manager can propose unregistered
 //! internal ranges.
 //!
+//! Evidence from the records endpoints produce travels in messages of its
+//! own, such as [`DaiHostObservationBatch`](super::DaiHostObservationBatch)
+//! and [`DaiHostSnapshot`](super::DaiHostSnapshot). An endpoint is not a DAI
+//! sensor, and nothing below applies to it.
+//!
 //! # Units
 //!
 //! Every time is an `i64` count of nanoseconds since the UNIX epoch, and
@@ -97,7 +102,9 @@ pub struct DaiSensorConfig {
     pub registered: HostNetworkGroup,
     /// The new observation kinds enabled for the sensor's customer, in
     /// ascending number order: 2, 6, 19, 20, 21, 27, 28, 29 and 31.
-    /// The eight existing kinds are always on and never listed here.
+    /// The eight existing kinds are always on and never listed here, and
+    /// neither are the kinds that do not come from a sensor: 13 through 16
+    /// and 23.
     pub kinds: Vec<DaiObservationKind>,
 }
 
@@ -263,7 +270,16 @@ pub struct DaiObservation {
     pub body: DaiObservationBody,
 }
 
-/// The kind of a [`DaiObservationBody`].
+/// The kind of an observation or of another source of evidence.
+///
+/// A sensor's observations have the kind of their [`DaiObservationBody`]. The
+/// kinds 13 through 16 are evidence from endpoints and travel only in the host
+/// messages: 13, 14 and 15 in a
+/// [`DaiHostObservationBatch`](super::DaiHostObservationBatch) and 16 in a
+/// [`DaiHostSnapshot`](super::DaiHostSnapshot). The kind 23 only names a
+/// source of evidence inside the manager and is never sent in any message.
+/// None of these five appears in [`DaiSensorConfig::kinds`], [`DaiCursors`] or
+/// [`DaiObservationBatch`].
 ///
 /// A kind is serialized as its number in every format, never as its name or
 /// declaration index, and an unknown number fails to deserialize. The
@@ -289,6 +305,22 @@ pub enum DaiObservationKind {
     Service = 7,
     /// [`DaiObservationBody::SoftwareString`].
     SoftwareString = 8,
+    /// Domain controller logs:
+    /// [`DaiHostObservationBody::DcKerberos`](super::DaiHostObservationBody::DcKerberos)
+    /// and
+    /// [`DaiHostObservationBody::DcGroupMember`](super::DaiHostObservationBody::DcGroupMember).
+    DcLog = 13,
+    /// Windows logons:
+    /// [`DaiHostObservationBody::Logon`](super::DaiHostObservationBody::Logon)
+    /// with `os` Windows.
+    WindowsLogon = 14,
+    /// Linux logons:
+    /// [`DaiHostObservationBody::Logon`](super::DaiHostObservationBody::Logon)
+    /// with `os` Linux, and
+    /// [`DaiHostObservationBody::Sudo`](super::DaiHostObservationBody::Sudo).
+    LinuxLogon = 15,
+    /// Host state tables, [`DaiHostSnapshot`](super::DaiHostSnapshot).
+    HostState = 16,
     /// [`DaiObservationBody::MdnsAdvert`].
     MdnsAdvert = 19,
     /// [`DaiObservationBody::ArpPair`].
@@ -297,6 +329,9 @@ pub enum DaiObservationKind {
     SynFingerprint = 21,
     /// [`DaiObservationBody::DnsName`].
     DnsName = 22,
+    /// What an endpoint reports, as a source of evidence inside the manager.
+    /// Never sent in any message.
+    EndpointReport = 23,
     /// [`DaiObservationBody::RadiusSession`].
     RadiusSession = 27,
     /// [`DaiObservationBody::NbnsLlmnrName`].
@@ -917,7 +952,7 @@ mod bincode_tests {
         dai_sensors, dai_store_acks,
     };
 
-    /// Every kind with its fixed number.
+    /// Every kind of a sensor's observation with its fixed number.
     const KINDS: [(DaiObservationKind, u8); 17] = [
         (DaiObservationKind::DhcpLease, 1),
         (DaiObservationKind::DhcpFingerprint, 2),
@@ -936,6 +971,15 @@ mod bincode_tests {
         (DaiObservationKind::SsdpAdvert, 29),
         (DaiObservationKind::Dhcpv6Lease, 31),
         (DaiObservationKind::IpActivity, 34),
+    ];
+
+    /// The kinds that do not come from a sensor, with their fixed numbers.
+    const HOST_KINDS: [(DaiObservationKind, u8); 5] = [
+        (DaiObservationKind::DcLog, 13),
+        (DaiObservationKind::WindowsLogon, 14),
+        (DaiObservationKind::LinuxLogon, 15),
+        (DaiObservationKind::HostState, 16),
+        (DaiObservationKind::EndpointReport, 23),
     ];
 
     fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
@@ -985,6 +1029,40 @@ mod bincode_tests {
         }
         for number in [0_u8, 9, 18, 30, 36, u8::MAX] {
             assert!(serde_json::from_str::<DaiObservationKind>(&number.to_string()).is_err());
+        }
+    }
+
+    #[test]
+    fn host_kinds_serialize_as_their_numbers() {
+        for (kind, number) in HOST_KINDS {
+            assert_eq!(encode(&kind), [number], "{kind:?}");
+            round_trip(&kind);
+            let json = serde_json::to_string(&kind).unwrap();
+            assert_eq!(json, number.to_string());
+            assert_eq!(
+                serde_json::from_str::<DaiObservationKind>(&json).unwrap(),
+                kind
+            );
+        }
+    }
+
+    /// Every number, in both formats, reads back as the kind it is assigned
+    /// to or is rejected.
+    #[test]
+    fn only_assigned_kind_numbers_decode() {
+        for number in 0..=u8::MAX {
+            let expected = KINDS
+                .iter()
+                .chain(&HOST_KINDS)
+                .find(|(_, assigned)| *assigned == number)
+                .map(|(kind, _)| *kind);
+            let decoded = bincode::serde::decode_from_slice::<DaiObservationKind, _>(
+                &[number],
+                bincode::config::standard(),
+            );
+            assert_eq!(decoded.ok(), expected.map(|kind| (kind, 1)), "{number}");
+            let decoded = serde_json::from_str::<DaiObservationKind>(&number.to_string());
+            assert_eq!(decoded.ok(), expected, "{number}");
         }
     }
 

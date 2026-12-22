@@ -4,6 +4,8 @@ use std::collections::HashSet;
 
 use crate::types::{
     ColumnStatisticsUpdate, CustomerDataDeletionReport, DaiCursors, DaiExtractorConfig,
+    DaiHostConfig, DaiHostConfirmation, DaiHostConfirmationAck, DaiHostObservationAck,
+    DaiHostObservationBatch, DaiHostSnapshot, DaiHostSnapshotAck, DaiHostStatus, DaiHostStatusAck,
     DaiObservationBatch, DaiRangeDay, DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit,
     DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectorStatusReport, EndpointSources,
     EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, HostNetworkGroup,
@@ -307,6 +309,97 @@ pub trait Handler {
         _peer: &str,
         _late: &DaiRangeLate,
     ) -> Result<Vec<DaiRangeMark>, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers request 61, the DAI host evidence configuration for agent
+    /// `peer`, taking or renewing the extractor role for it.
+    ///
+    /// The role is granted for 3 minutes, and an agent calls once a minute.
+    /// Only one agent per customer holds it. See [`DaiHostConfig`] for what
+    /// the answer holds.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// manager refuses it.
+    async fn get_dai_host_config(&self, _peer: &str) -> Result<DaiHostConfig, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Accepts request 62, one part of one send of host observations from
+    /// agent `peer`.
+    ///
+    /// The batch is taken by value, so it can be handed to another task
+    /// without a copy. A part is stored on its own, and a repeat, which keeps
+    /// the `send_id`, is not counted twice. See [`DaiHostObservationBatch`]
+    /// for the rules of a batch and [`DaiHostObservationAck`] for the answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// manager refuses it.
+    async fn send_dai_host_observations(
+        &self,
+        _peer: &str,
+        _batch: DaiHostObservationBatch,
+    ) -> Result<DaiHostObservationAck, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Accepts request 63, one part of a snapshot of a host state table from
+    /// agent `peer`.
+    ///
+    /// The snapshot is taken by value, so it can be handed to another task
+    /// without a copy. The stored table is updated once all parts arrived. See
+    /// [`DaiHostSnapshot`] for the rules of a snapshot and
+    /// [`DaiHostSnapshotAck`] for the answers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// manager refuses it.
+    async fn send_dai_host_snapshot(
+        &self,
+        _peer: &str,
+        _snapshot: DaiHostSnapshot,
+    ) -> Result<DaiHostSnapshotAck, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers request 64, which of the snapshots agent `peer` confirms the
+    /// manager needs in full.
+    ///
+    /// Those are the tables whose hash differs from the stored one or that are
+    /// not stored. See [`DaiHostConfirmation`] and [`DaiHostConfirmationAck`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// manager refuses it.
+    async fn confirm_dai_host_snapshots(
+        &self,
+        _peer: &str,
+        _confirmation: &DaiHostConfirmation,
+    ) -> Result<DaiHostConfirmationAck, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Accepts request 65, how far agent `peer` got with a customer's host
+    /// evidence.
+    ///
+    /// The agent clears its list of dropped ranges once it is answered
+    /// [`DaiHostStatusAck::Stored`]. See [`DaiHostStatus`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// manager refuses it.
+    async fn send_dai_host_status(
+        &self,
+        _peer: &str,
+        _status: &DaiHostStatus,
+    ) -> Result<DaiHostStatusAck, String> {
         Err("not supported".to_string())
     }
 

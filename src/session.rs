@@ -373,8 +373,14 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.65.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.65.0` adds the time-series detection models 41–44,
+//! The protocol is `0.66.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.66.0` adds the DAI host evidence requests, server requests 61
+//! through 65 (`AgentHandle::get_dai_host_config`,
+//! `send_dai_host_observations`, `send_dai_host_snapshot`,
+//! `confirm_dai_host_snapshots` and `send_dai_host_status`), with their types,
+//! and the DAI kinds 13 through 16 and 23. Existing payloads keep their bytes;
+//! a manager that predates `0.66.0` answers these requests with the
+//! unknown-code answer. `0.65.0` adds the time-series detection models 41–44,
 //! `WindowClusterNovelty`, `WindowClusterShift`, `TimeOfWeekDeviation` and
 //! `TimeSeriesFirstSeen`, with their details, appended after every existing
 //! `Detail` variant; the `DeviationBasis`, `DeviationHistory`,

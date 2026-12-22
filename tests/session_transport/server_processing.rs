@@ -1404,6 +1404,87 @@ async fn runner_serves_every_dai_request() {
     );
 }
 
+/// The owned runner serves each DAI host evidence request (codes 61 through
+/// 65) on one stream through the handler, returns the handler's replies
+/// intact, and authorizes each with its own service ID.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn runner_serves_every_dai_host_request() {
+    use review_protocol::{
+        test::{
+            DaiTestHandler, dai_host_configs, dai_host_confirmation, dai_host_confirmation_acks,
+            dai_host_observation_acks, dai_host_observation_batches, dai_host_snapshot_acks,
+            dai_host_snapshots, dai_host_status_acks, dai_host_statuses,
+        },
+        types::{
+            DaiHostConfig, DaiHostConfirmationAck, DaiHostObservationAck, DaiHostSnapshotAck,
+            DaiHostStatusAck,
+        },
+    };
+
+    let requests = [
+        request_frame(61, &()),
+        request_frame(62, &dai_host_observation_batches()[0]),
+        request_frame(63, &dai_host_snapshots()[0]),
+        request_frame(64, &dai_host_confirmation()),
+        request_frame(65, &dai_host_statuses()[0]),
+    ]
+    .concat();
+
+    let (incoming, _, _, node) =
+        raw_sessions_at(SessionOptions::legacy_compatible(), "0.61.0").await;
+    let policy = Policy::default();
+    let trace = policy.trace.clone();
+    let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+    let handler = Arc::new(DaiTestHandler {
+        peer: "verified-peer",
+    });
+    let (mut send, mut recv) = open_requests(&node, &requests).await;
+    send.finish().unwrap();
+    assert!(matches!(
+        request_stream(&mut incoming).await.run(handler).await,
+        Ok(ServerRequestOutcome::Finished)
+    ));
+    let mut responses = Vec::new();
+    recv.read_to_end(&mut responses).await.unwrap();
+
+    let frames = response_frames(&responses);
+    let [config, observations, snapshot, confirmation, status] = frames.as_slice() else {
+        panic!("expected five responses, got {}", frames.len());
+    };
+    assert_eq!(
+        decode_response::<DaiHostConfig>(config),
+        Ok(dai_host_configs().remove(0))
+    );
+    assert_eq!(
+        decode_response::<DaiHostObservationAck>(observations),
+        Ok(dai_host_observation_acks().remove(0))
+    );
+    assert_eq!(
+        decode_response::<DaiHostSnapshotAck>(snapshot),
+        Ok(dai_host_snapshot_acks().remove(0))
+    );
+    assert_eq!(
+        decode_response::<DaiHostConfirmationAck>(confirmation),
+        Ok(dai_host_confirmation_acks().remove(0))
+    );
+    assert_eq!(
+        decode_response::<DaiHostStatusAck>(status),
+        Ok(dai_host_status_acks().remove(0))
+    );
+    assert_eq!(
+        *trace.lock().unwrap(),
+        [
+            service_id::SERVER_DAI_GET_HOST_CONFIG,
+            service_id::SERVER_DAI_SEND_HOST_OBSERVATIONS,
+            service_id::SERVER_DAI_SEND_HOST_SNAPSHOT,
+            service_id::SERVER_DAI_CONFIRM_HOST_SNAPSHOTS,
+            service_id::SERVER_DAI_SEND_HOST_STATUS,
+        ]
+        .map(Observation::Authorization)
+    );
+}
+
 /// The owned runner serves request 52 through the handler's
 /// `report_exclusion_counts`, passes each report to it intact (one with no
 /// counts among them), returns the handler's replies, and authorizes each

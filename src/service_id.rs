@@ -472,7 +472,8 @@ pub const SERVER_RECORD_FILTER_REPORT_ROUND: ServiceId =
 
 // ── server.dai ────────────────────────────────────────────────
 //
-// Device identification: observations and range days an agent sends.
+// Device identification: observations and range days an agent sends, and the
+// host evidence it extracts from endpoint records.
 
 pub const SERVER_DAI_GET_EXTRACTOR_CONFIG: ServiceId =
     ServiceId::new("server.dai", "get_extractor_config");
@@ -484,6 +485,19 @@ pub const SERVER_DAI_RENEW_RANGE_DAY: ServiceId = ServiceId::new("server.dai", "
 pub const SERVER_DAI_SEND_RANGE_DAY: ServiceId = ServiceId::new("server.dai", "send_range_day");
 pub const SERVER_DAI_REPORT_RANGE_LATE: ServiceId =
     ServiceId::new("server.dai", "report_range_late");
+/// The `server.dai.get_host_config` operation, request 61.
+pub const SERVER_DAI_GET_HOST_CONFIG: ServiceId = ServiceId::new("server.dai", "get_host_config");
+/// The `server.dai.send_host_observations` operation, request 62.
+pub const SERVER_DAI_SEND_HOST_OBSERVATIONS: ServiceId =
+    ServiceId::new("server.dai", "send_host_observations");
+/// The `server.dai.send_host_snapshot` operation, request 63.
+pub const SERVER_DAI_SEND_HOST_SNAPSHOT: ServiceId =
+    ServiceId::new("server.dai", "send_host_snapshot");
+/// The `server.dai.confirm_host_snapshots` operation, request 64.
+pub const SERVER_DAI_CONFIRM_HOST_SNAPSHOTS: ServiceId =
+    ServiceId::new("server.dai", "confirm_host_snapshots");
+/// The `server.dai.send_host_status` operation, request 65.
+pub const SERVER_DAI_SEND_HOST_STATUS: ServiceId = ServiceId::new("server.dai", "send_host_status");
 
 // ── Node request → method-level ServiceId ──────────────────────
 //
@@ -782,6 +796,11 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::RenewDaiRangeDay => Some(SERVER_DAI_RENEW_RANGE_DAY),
         ServerRequestCode::SendDaiRangeDay => Some(SERVER_DAI_SEND_RANGE_DAY),
         ServerRequestCode::ReportDaiRangeLate => Some(SERVER_DAI_REPORT_RANGE_LATE),
+        ServerRequestCode::GetDaiHostConfig => Some(SERVER_DAI_GET_HOST_CONFIG),
+        ServerRequestCode::SendDaiHostObservations => Some(SERVER_DAI_SEND_HOST_OBSERVATIONS),
+        ServerRequestCode::SendDaiHostSnapshot => Some(SERVER_DAI_SEND_HOST_SNAPSHOT),
+        ServerRequestCode::ConfirmDaiHostSnapshots => Some(SERVER_DAI_CONFIRM_HOST_SNAPSHOTS),
+        ServerRequestCode::SendDaiHostStatus => Some(SERVER_DAI_SEND_HOST_STATUS),
         ServerRequestCode::ReportExclusionCounts => Some(SERVER_EXCLUSION_LIST_REPORT_COUNTS),
         ServerRequestCode::GetSignatureRules => Some(SERVER_SIGNATURE_RULES_GET),
         ServerRequestCode::GetIndicatorLists => Some(SERVER_INDICATOR_LISTS_GET),
@@ -937,6 +956,11 @@ pub fn all() -> &'static [ServiceId] {
         SERVER_DAI_RENEW_RANGE_DAY,
         SERVER_DAI_SEND_RANGE_DAY,
         SERVER_DAI_REPORT_RANGE_LATE,
+        SERVER_DAI_GET_HOST_CONFIG,
+        SERVER_DAI_SEND_HOST_OBSERVATIONS,
+        SERVER_DAI_SEND_HOST_SNAPSHOT,
+        SERVER_DAI_CONFIRM_HOST_SNAPSHOTS,
+        SERVER_DAI_SEND_HOST_STATUS,
         // server.data_source
         SERVER_DATA_SOURCE_GET,
         SERVER_DATA_SOURCE_LIST,
@@ -1236,6 +1260,11 @@ mod tests {
             ServerRequestCode::RenewDaiRangeDay,
             ServerRequestCode::SendDaiRangeDay,
             ServerRequestCode::ReportDaiRangeLate,
+            ServerRequestCode::GetDaiHostConfig,
+            ServerRequestCode::SendDaiHostObservations,
+            ServerRequestCode::SendDaiHostSnapshot,
+            ServerRequestCode::ConfirmDaiHostSnapshots,
+            ServerRequestCode::SendDaiHostStatus,
             ServerRequestCode::ReportExclusionCounts,
             ServerRequestCode::GetEndpointSources,
             ServerRequestCode::ReportTrainingFilter,
@@ -1418,6 +1447,46 @@ mod tests {
                 ServerRequestCode::ReportDaiRangeLate,
                 SERVER_DAI_REPORT_RANGE_LATE,
                 "server.dai.report_range_late",
+            ),
+        ];
+        let ids = all();
+        for (code, id, string) in cases {
+            assert_eq!(from_server_request_code(code), Some(id));
+            assert!(ids.contains(&id));
+            assert_eq!(id.to_string(), string);
+        }
+    }
+
+    /// The DAI host evidence request codes map to their own service IDs in
+    /// the `server.dai` family, whose strings are pinned, and `all()` lists
+    /// them.
+    #[test]
+    fn dai_host_request_codes_map_to_their_ids() {
+        let cases = [
+            (
+                ServerRequestCode::GetDaiHostConfig,
+                SERVER_DAI_GET_HOST_CONFIG,
+                "server.dai.get_host_config",
+            ),
+            (
+                ServerRequestCode::SendDaiHostObservations,
+                SERVER_DAI_SEND_HOST_OBSERVATIONS,
+                "server.dai.send_host_observations",
+            ),
+            (
+                ServerRequestCode::SendDaiHostSnapshot,
+                SERVER_DAI_SEND_HOST_SNAPSHOT,
+                "server.dai.send_host_snapshot",
+            ),
+            (
+                ServerRequestCode::ConfirmDaiHostSnapshots,
+                SERVER_DAI_CONFIRM_HOST_SNAPSHOTS,
+                "server.dai.confirm_host_snapshots",
+            ),
+            (
+                ServerRequestCode::SendDaiHostStatus,
+                SERVER_DAI_SEND_HOST_STATUS,
+                "server.dai.send_host_status",
             ),
         ];
         let ids = all();
