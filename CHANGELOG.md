@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.51.0](https://github.com/aicers/review-protocol/compare/0.50.1...0.51.0) - 2026-12-23
+
+### Added
+
+- [**breaking**] add DAI host evidence kinds, messages and requests ([#468](https://github.com/aicers/review-protocol/pull/468))
+
 ## [0.50.1](https://github.com/aicers/review-protocol/compare/0.50.0...0.50.1) - 2026-12-20
 
 ### Other
