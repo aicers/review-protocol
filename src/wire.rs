@@ -150,6 +150,11 @@ mod tests {
             (crate::server::RequestCode::GetIndicatorLists, 58_u32),
             (crate::server::RequestCode::GetEngineEndpoints, 59_u32),
             (crate::server::RequestCode::GetQuietEndpoints, 60_u32),
+            (crate::server::RequestCode::GetDaiHostConfig, 61_u32),
+            (crate::server::RequestCode::SendDaiHostObservations, 62_u32),
+            (crate::server::RequestCode::SendDaiHostSnapshot, 63_u32),
+            (crate::server::RequestCode::ConfirmDaiHostSnapshots, 64_u32),
+            (crate::server::RequestCode::SendDaiHostStatus, 65_u32),
             (crate::server::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);

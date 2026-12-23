@@ -163,6 +163,21 @@ pub(crate) enum RequestCode {
     /// Pulls the complete current quiet endpoint list, without a revision.
     /// See [`crate::types::QuietEndpoints`].
     GetQuietEndpoints = 60,
+    /// Pulls the host evidence configuration and takes or renews the extractor
+    /// role. See [`crate::types::DaiHostConfig`].
+    GetDaiHostConfig = 61,
+    /// Sends one part of a host observation batch.
+    /// See [`crate::types::DaiHostObservationBatch`].
+    SendDaiHostObservations = 62,
+    /// Sends one part of a host state table snapshot.
+    /// See [`crate::types::DaiHostSnapshot`].
+    SendDaiHostSnapshot = 63,
+    /// Asks which snapshots the manager needs in full.
+    /// See [`crate::types::DaiHostConfirmation`].
+    ConfirmDaiHostSnapshots = 64,
+    /// Reports how far host evidence was extracted and stored.
+    /// See [`crate::types::DaiHostStatus`].
+    SendDaiHostStatus = 65,
 
     /// Unknown request
     #[num_enum(default)]
@@ -229,7 +244,7 @@ mod request_code_tests {
             assert_eq!(u32::from(code), num);
             assert_eq!(RequestCode::from_primitive(num), code);
         }
-        assert_eq!(RequestCode::from_primitive(61), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(66), RequestCode::Unknown);
         // Gaps below the highest code stay unknown.
         for num in [16, 17, 18, 19, 21, 22, 27, 28, 29, 30, 37, 38] {
             assert_eq!(
@@ -273,6 +288,21 @@ mod request_code_tests {
             (RequestCode::RenewDaiRangeDay, 49),
             (RequestCode::SendDaiRangeDay, 50),
             (RequestCode::ReportDaiRangeLate, 51),
+        ];
+        for (code, num) in cases {
+            assert_eq!(u32::from(code), num);
+            assert_eq!(RequestCode::from_primitive(num), code);
+        }
+    }
+
+    #[test]
+    fn dai_host_request_codes() {
+        let cases = [
+            (RequestCode::GetDaiHostConfig, 61),
+            (RequestCode::SendDaiHostObservations, 62),
+            (RequestCode::SendDaiHostSnapshot, 63),
+            (RequestCode::ConfirmDaiHostSnapshots, 64),
+            (RequestCode::SendDaiHostStatus, 65),
         ];
         for (code, num) in cases {
             assert_eq!(u32::from(code), num);

@@ -42,9 +42,12 @@ use crate::{
     server::{Handler, RequestCode as ServerCode},
     types::{
         ColumnStatisticsUpdate, CustomerDataDeletionRequest, DaiCursors, DaiExtractorConfig,
-        DaiObservationBatch, DaiRangeDay, DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit,
-        DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, HostNetworkGroup, OutlierInfo,
-        TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrafficFilterRule, UpdateClusterRequest,
+        DaiHostConfig, DaiHostConfirmation, DaiHostConfirmationAck, DaiHostObservationAck,
+        DaiHostObservationBatch, DaiHostSnapshot, DaiHostSnapshotAck, DaiHostStatus,
+        DaiHostStatusAck, DaiObservationBatch, DaiRangeDay, DaiRangeGrant, DaiRangeLate,
+        DaiRangeMark, DaiRangeUnit, DaiStoreAck, DataSource, DataSourceKey, DetectionEvent,
+        HostNetworkGroup, OutlierInfo, TimeSeriesGenerationPolicy, TimeSeriesUpdate,
+        TrafficFilterRule, UpdateClusterRequest,
     },
 };
 
@@ -1211,6 +1214,16 @@ server_operations! {
             => |h, peer, day| h.send_dai_range_day(peer, day).await,
         ReportDaiRangeLate(DaiRangeLate) -> Vec<DaiRangeMark>
             => |h, peer, late| h.report_dai_range_late(peer, &late).await,
+        GetDaiHostConfig(()) -> DaiHostConfig
+            => |h, peer, ()| h.get_dai_host_config(peer).await,
+        SendDaiHostObservations(DaiHostObservationBatch) -> DaiHostObservationAck
+            => |h, peer, batch| h.send_dai_host_observations(peer, batch).await,
+        SendDaiHostSnapshot(DaiHostSnapshot) -> DaiHostSnapshotAck
+            => |h, peer, snapshot| h.send_dai_host_snapshot(peer, snapshot).await,
+        ConfirmDaiHostSnapshots(DaiHostConfirmation) -> DaiHostConfirmationAck
+            => |h, peer, confirmation| h.confirm_dai_host_snapshots(peer, &confirmation).await,
+        SendDaiHostStatus(DaiHostStatus) -> DaiHostStatusAck
+            => |h, peer, status| h.send_dai_host_status(peer, &status).await,
     }
 }
 
@@ -2852,6 +2865,94 @@ impl super::AgentHandle {
             .unary(
                 u32::from(crate::server::RequestCode::ReportDaiRangeLate),
                 late,
+            )
+            .await
+    }
+
+    /// Fetches the DAI host evidence configuration, taking or renewing the
+    /// extractor role.
+    ///
+    /// The role lasts 3 minutes, so an agent calls this once a minute. See
+    /// [`crate::types::DaiHostConfig`].
+    ///
+    /// # Errors
+    /// Returns a classified transport, framing, limit, or remote rejection error.
+    pub async fn get_dai_host_config(&self) -> Result<crate::types::DaiHostConfig, SessionError> {
+        self.0
+            .unary(u32::from(crate::server::RequestCode::GetDaiHostConfig), ())
+            .await
+    }
+
+    /// Sends one part of a batch of DAI host observations.
+    ///
+    /// A repeated send keeps its `send_id`. See
+    /// [`crate::types::DaiHostObservationAck`] for what each answer asks for.
+    ///
+    /// # Errors
+    /// Returns a classified transport, framing, limit, or remote rejection error.
+    pub async fn send_dai_host_observations(
+        &self,
+        batch: &crate::types::DaiHostObservationBatch,
+    ) -> Result<crate::types::DaiHostObservationAck, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::SendDaiHostObservations),
+                batch,
+            )
+            .await
+    }
+
+    /// Sends one part of a snapshot of a host state table.
+    ///
+    /// See [`crate::types::DaiHostSnapshotAck`] for what each answer asks for.
+    ///
+    /// # Errors
+    /// Returns a classified transport, framing, limit, or remote rejection error.
+    pub async fn send_dai_host_snapshot(
+        &self,
+        snapshot: &crate::types::DaiHostSnapshot,
+    ) -> Result<crate::types::DaiHostSnapshotAck, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::SendDaiHostSnapshot),
+                snapshot,
+            )
+            .await
+    }
+
+    /// Asks which snapshots of host state tables the manager needs in full.
+    ///
+    /// See [`crate::types::DaiHostConfirmationAck`] for what each answer asks
+    /// for.
+    ///
+    /// # Errors
+    /// Returns a classified transport, framing, limit, or remote rejection error.
+    pub async fn confirm_dai_host_snapshots(
+        &self,
+        confirmation: &crate::types::DaiHostConfirmation,
+    ) -> Result<crate::types::DaiHostConfirmationAck, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::ConfirmDaiHostSnapshots),
+                confirmation,
+            )
+            .await
+    }
+
+    /// Reports how far the agent got with a customer's host evidence.
+    ///
+    /// See [`crate::types::DaiHostStatusAck`] for what each answer asks for.
+    ///
+    /// # Errors
+    /// Returns a classified transport, framing, limit, or remote rejection error.
+    pub async fn send_dai_host_status(
+        &self,
+        status: &crate::types::DaiHostStatus,
+    ) -> Result<crate::types::DaiHostStatusAck, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::SendDaiHostStatus),
+                status,
             )
             .await
     }

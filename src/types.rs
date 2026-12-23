@@ -21,6 +21,7 @@ mod endpoint_tests;
 mod node_hosts_tests;
 
 mod dai;
+mod dai_host;
 mod detection;
 pub mod raw_event;
 
@@ -31,6 +32,15 @@ pub use self::dai::{
     DaiObservationKind, DaiRangeBlock, DaiRangeDay, DaiRangeDayState, DaiRangeEvidence,
     DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit, DaiReextractMark, DaiSensorConfig,
     DaiSide, DaiSoftwareSource, DaiStoreAck,
+};
+pub use self::dai_host::{
+    DaiHostConfig, DaiHostConfirmation, DaiHostConfirmationAck, DaiHostGroupRow,
+    DaiHostHardwareRow, DaiHostInterfaceRow, DaiHostListeningPortRow, DaiHostLogonPhase,
+    DaiHostLogonWay, DaiHostMemberName, DaiHostObservation, DaiHostObservationAck,
+    DaiHostObservationBatch, DaiHostObservationBody, DaiHostOsFamily, DaiHostOsRow,
+    DaiHostRecordTime, DaiHostRows, DaiHostSession, DaiHostSnapshot, DaiHostSnapshotAck,
+    DaiHostSnapshotDigest, DaiHostSoftwareRow, DaiHostStatus, DaiHostStatusAck, DaiHostTable,
+    DaiHostTableId, DaiHostTicket, DaiHostTimeRange, DaiHostUserRow, HostAccountName,
 };
 pub use self::detection::{
     ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,

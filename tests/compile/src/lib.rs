@@ -139,6 +139,7 @@ pub async fn typed_agent_operations(
     handle.insert_detection_events(1, 2, &[]).await?;
     handle.get_outliers(1, 2).await?;
     handle.get_dai_cursors(&[]).await?;
+    let _: review_protocol::types::DaiHostConfig = handle.get_dai_host_config().await?;
     let mut report = handle
         .start_report_run(1, ReportedRunState::Started, None)
         .await?;
@@ -532,6 +533,70 @@ pub fn host_schema(
     );
     let _: HostStateChange = detail.change;
     review_protocol::types::Detail::HostStateChange(detail)
+}
+
+/// The DAI host evidence schemas need no transport dependencies.
+pub fn dai_host_schema(
+    snapshot: &review_protocol::types::DaiHostSnapshot,
+) -> review_protocol::types::DaiHostObservation {
+    use review_protocol::types::{
+        DaiHostConfig, DaiHostConfirmation, DaiHostConfirmationAck, DaiHostGroupRow,
+        DaiHostHardwareRow, DaiHostInterfaceRow, DaiHostListeningPortRow, DaiHostLogonPhase,
+        DaiHostLogonWay, DaiHostMemberName, DaiHostObservation, DaiHostObservationAck,
+        DaiHostObservationBatch, DaiHostObservationBody, DaiHostOsFamily, DaiHostOsRow,
+        DaiHostRecordTime, DaiHostRows, DaiHostSession, DaiHostSnapshotAck, DaiHostSnapshotDigest,
+        DaiHostSoftwareRow, DaiHostStatus, DaiHostStatusAck, DaiHostTable, DaiHostTableId,
+        DaiHostTicket, DaiHostTimeRange, DaiHostUserRow, DaiObservationKind, HostAccountName,
+    };
+    let _: fn(&DaiHostConfig) -> &[DaiObservationKind] = |config| &config.kinds;
+    let _: fn(&DaiHostObservationBatch) -> &[DaiHostObservation] = |batch| &batch.observations;
+    let _: fn(&DaiHostConfirmation) -> &[DaiHostSnapshotDigest] = |argument| &argument.snapshots;
+    let _: fn(&DaiHostStatus) -> (&[DaiHostRecordTime], &[DaiHostTimeRange]) =
+        |status| (&status.last_record_time, &status.dropped);
+    let _: fn(&DaiHostGroupRow) -> Option<&[DaiHostMemberName]> =
+        |row| row.member_names.as_deref();
+    let _: fn(Vec<DaiHostOsRow>) -> DaiHostRows = DaiHostRows::Os;
+    let _: fn(Vec<DaiHostHardwareRow>) -> DaiHostRows = DaiHostRows::Hardware;
+    let _: fn(Vec<DaiHostInterfaceRow>) -> DaiHostRows = DaiHostRows::Interface;
+    let _: fn(Vec<DaiHostListeningPortRow>) -> DaiHostRows = DaiHostRows::ListeningPort;
+    let _: fn(Vec<DaiHostSoftwareRow>) -> DaiHostRows = DaiHostRows::Software;
+    let _: fn(Vec<DaiHostUserRow>) -> DaiHostRows = DaiHostRows::User;
+    let _ = (
+        DaiHostObservationAck::NotExtractor,
+        DaiHostSnapshotAck::NotExtractor,
+        DaiHostStatusAck::NotExtractor,
+        DaiHostTicket::Service,
+        DaiHostTable::Os,
+    );
+    let _ = DaiHostConfirmationAck::Compared {
+        need_full: vec![DaiHostTableId {
+            endpoint: snapshot.endpoint,
+            table: snapshot.rows.table(),
+        }],
+    };
+    DaiHostObservation {
+        endpoint: snapshot.endpoint,
+        first_seen: snapshot.taken_at,
+        last_seen: snapshot.taken_at,
+        count: 1,
+        body: DaiHostObservationBody::Logon {
+            os: DaiHostOsFamily::Linux,
+            way: DaiHostLogonWay::Ssh,
+            phase: DaiHostLogonPhase::Start,
+            account: HostAccountName {
+                name: "root".into(),
+                domain: None,
+                sid: None,
+            },
+            session: Some(DaiHostSession::Linux {
+                boot_id: snapshot.endpoint,
+                pid: 1,
+            }),
+            linked_session: None,
+            remote_ip: None,
+            time: None,
+        },
+    }
 }
 
 /// The raw-event clustering detection schemas need no transport
