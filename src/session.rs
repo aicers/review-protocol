@@ -373,8 +373,16 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.67.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.67.0` changes the detection event payload: all 21 network raw
+//! The protocol is `0.68.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.68.0` adds the site of records and detections: the `SiteMap`
+//! type with its lookups, the site map pull, request 66
+//! (`AgentHandle::get_site_map`), and the site map push, agent request 30
+//! (`ServerHandle::send_site_map`, served by `Handler::site_map`).
+//! `DetectionEvent` gains a trailing `site`, `TimeSeriesGenerationPolicy`
+//! trailing `site_rows` and `site_map`, `DaiSensorConfig` trailing `channels`
+//! and `DaiObservation` a trailing `channel`. The bytes of those four types
+//! differ from `0.67.0`, with no fallback; every other payload keeps its bytes.
+//! `0.67.0` changes the detection event payload: all 21 network raw
 //! event bodies gain the capture point as a trailing `origin`
 //! (`CaptureOrigin`), and `Arp` loses its own `vlan`, now `origin.vlan`;
 //! `Conn`, `Tls`, `Http`, `FtpCommand`, `Smtp`, `Ldap` and `Smb` gain

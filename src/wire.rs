@@ -80,6 +80,7 @@ mod tests {
             (crate::client::RequestCode::SignatureRules, 27_u32),
             (crate::client::RequestCode::IndicatorLists, 28_u32),
             (crate::client::RequestCode::QuietEndpoints, 29_u32),
+            (crate::client::RequestCode::SiteMap, 30_u32),
             (crate::client::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);
@@ -155,6 +156,7 @@ mod tests {
             (crate::server::RequestCode::SendDaiHostSnapshot, 63_u32),
             (crate::server::RequestCode::ConfirmDaiHostSnapshots, 64_u32),
             (crate::server::RequestCode::SendDaiHostStatus, 65_u32),
+            (crate::server::RequestCode::GetSiteMap, 66_u32),
             (crate::server::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);

@@ -70,6 +70,7 @@ fn fixture_event(cluster_id: u32, score: f64) -> DetectionEvent {
         score,
         detail: Detail::LockyRansomware,
         origin: None,
+        site: None,
     }
 }
 
@@ -2199,4 +2200,58 @@ async fn runner_serves_engine_endpoint_pulls() {
             Observation::Authorization(service_id::SERVER_ENGINE_ENDPOINTS_GET),
         ]
     );
+}
+
+/// The runner authorizes request 66 under its own service id and serves it from
+/// the handler's site map, or answers not supported.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn runner_serves_site_map_pull() {
+    use review_protocol::{test::site_maps, types::SiteMap};
+    struct SiteMapHandler;
+    #[async_trait::async_trait]
+    impl Handler for SiteMapHandler {
+        async fn get_site_map(&self, peer: &str) -> Result<SiteMap, String> {
+            assert_eq!(peer, "verified-peer");
+            Ok(site_maps().remove(0))
+        }
+    }
+    struct DefaultHandler;
+    #[async_trait::async_trait]
+    impl Handler for DefaultHandler {}
+
+    for supported in [true, false] {
+        let (incoming, _, _, node) =
+            raw_sessions_at(SessionOptions::legacy_compatible(), "0.68.0").await;
+        let policy = Policy::default();
+        let trace = policy.trace.clone();
+        let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+        let (mut send, mut recv) = open_requests(&node, &request_frame(66, &())).await;
+        send.finish().unwrap();
+        let stream = request_stream(&mut incoming).await;
+        let outcome = if supported {
+            stream.run(Arc::new(SiteMapHandler)).await
+        } else {
+            stream.run(Arc::new(DefaultHandler)).await
+        };
+        assert!(matches!(outcome, Ok(ServerRequestOutcome::Finished)));
+        let mut responses = Vec::new();
+        recv.read_to_end(&mut responses).await.unwrap();
+        let frames = response_frames(&responses);
+        let [answer] = frames.as_slice() else {
+            panic!("expected one response: {frames:?}");
+        };
+        assert_eq!(
+            decode_response::<SiteMap>(answer),
+            if supported {
+                Ok(site_maps().remove(0))
+            } else {
+                Err("not supported".into())
+            }
+        );
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [Observation::Authorization(service_id::SERVER_SITE_MAP_GET)]
+        );
+    }
 }

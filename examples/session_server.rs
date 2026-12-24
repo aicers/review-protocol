@@ -784,6 +784,7 @@ mod agent {
                 proto: 6,
             }),
             origin: None,
+            site: None,
         }
     }
 }

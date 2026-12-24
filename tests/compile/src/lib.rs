@@ -91,6 +91,7 @@ pub fn original_agent_request_name(
         AgentRequest::SignatureRules { .. } => "signature",
         AgentRequest::IndicatorLists { .. } => "indicators",
         AgentRequest::QuietEndpoints { .. } => "quiet",
+        AgentRequest::SiteMap { .. } => "site map",
         AgentRequest::Service { .. } => "service",
         AgentRequest::NetworkInterface { .. } => "network",
         AgentRequest::Hostname { .. } => "hostname",
@@ -190,6 +191,7 @@ pub async fn server(
             | ServerRequest::GetIndicatorLists { .. }
             | ServerRequest::GetEngineEndpoints { .. }
             | ServerRequest::GetQuietEndpoints { .. }
+            | ServerRequest::GetSiteMap { .. }
             | ServerRequest::GetEndpointSources { .. }
             | ServerRequest::ReportTrainingFilter { .. }
             | ServerRequest::ReportRoundFilter { .. }
@@ -628,6 +630,43 @@ pub fn clustering_schema(
         DetectionModel::ClusterInflowSurge,
     );
     review_protocol::types::Detail::ClusterNovelty(detail)
+}
+
+/// The site map and its lookups need no optional feature.
+pub fn site_lookup<'a>(
+    map: &'a review_protocol::types::SiteMap,
+    policy: &'a review_protocol::types::TimeSeriesGenerationPolicy,
+) -> [Option<&'a str>; 3] {
+    use review_protocol::types::{
+        ChannelSite, DaiChannel, DaiObservation, DaiSensorConfig, DetectionEvent, PolicySiteRow,
+        PolicySites, SensorSiteRow, SensorSites,
+    };
+    let _: fn(&SensorSites) -> &[SensorSiteRow] = |sensor| &sensor.rows;
+    let _: fn(&SensorSiteRow) -> &[ChannelSite] = |row| &row.channels;
+    let _: fn(&PolicySites) -> &[PolicySiteRow] = |policy| &policy.rows;
+    let _: fn(&DaiSensorConfig) -> &[DaiChannel] = |config| &config.channels;
+    let _: fn(&DaiObservation) -> Option<&DaiChannel> = |observation| observation.channel.as_ref();
+    let _: fn(&DetectionEvent) -> Option<&str> = |event| event.site.as_deref();
+    [
+        map.site_of("sensor", "0000:3b:00.0", Some(100), 0),
+        map.policy_site_of(policy.id, 0),
+        policy.site_at(0),
+    ]
+}
+
+#[cfg(feature = "client")]
+pub async fn site_map_pull(
+    handle: &review_protocol::session::AgentHandle,
+) -> Result<review_protocol::types::SiteMap, review_protocol::session::SessionError> {
+    handle.get_site_map().await
+}
+
+#[cfg(feature = "server")]
+pub async fn site_map_push(
+    handle: &review_protocol::session::ServerHandle,
+    map: &review_protocol::types::SiteMap,
+) -> Result<(), review_protocol::session::SessionError> {
+    handle.send_site_map(map).await
 }
 
 #[cfg(feature = "client")]

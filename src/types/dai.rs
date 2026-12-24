@@ -28,6 +28,16 @@
 //! named sensors that belong to a customer; the other names are left out of
 //! the answer, not reported as errors.
 //!
+//! # Channels
+//!
+//! [`DaiSensorConfig::channels`] lists the capture channels of a sensor that
+//! the agent counts apart. An observation from a listed channel carries that
+//! channel in [`DaiObservation::channel`]. Observations from all other
+//! channels of the sensor are merged together and carry none.
+//!
+//! Only observations are split by channel. Slots, cursors, late slots,
+//! re-extraction marks and range days stay per sensor.
+//!
 //! # Hashes
 //!
 //! This crate computes none of the values below; the agent and the manager
@@ -37,8 +47,8 @@
 //!
 //! - **Identifier hash** of an observation: the first 16 bytes of SHA-256
 //!   over the encoding of the tuple of its body's identifier fields (see
-//!   [`DaiObservationBody`]), in declaration order. The kind is not part of
-//!   it.
+//!   [`DaiObservationBody`]), in declaration order. Neither the kind nor the
+//!   channel is part of it.
 //! - **Config revision** ([`DaiExtractorConfig::revision`], and
 //!   `config_revision` in every [`DaiStoreAck`]): the first 8 bytes of
 //!   SHA-256, read as a little-endian `u64`, over the encoding of the
@@ -80,8 +90,8 @@ pub struct DaiSensorConfig {
     /// The sensor name.
     pub sensor: String,
     /// The sensor's configuration epoch. It rises by one whenever the
-    /// sensor's customer, site, enabled flag, networks or enabled kinds
-    /// change, and never falls.
+    /// sensor's customer, site, channel assignment, `channels`, enabled flag,
+    /// networks or enabled kinds change, and never falls.
     pub config_epoch: u64,
     /// The network digest of the sensor's customer: the first 8 bytes of
     /// SHA-256, read as a little-endian `u64`, over the bincode 2
@@ -106,6 +116,25 @@ pub struct DaiSensorConfig {
     /// neither are the kinds that do not come from a sensor: 13 through 16
     /// and 23.
     pub kinds: Vec<DaiObservationKind>,
+    /// The sensor's channels that the agent counts apart, sorted by
+    /// (`input_port`, `channel_vlan`) ascending, the `Ord` of [`DaiChannel`],
+    /// without duplicates. It is part of `sensors`, so it enters
+    /// [`DaiExtractorConfig::revision`].
+    pub channels: Vec<DaiChannel>,
+}
+
+/// A capture channel of a sensor.
+///
+/// The sensor, `input_port` and `channel_vlan` together identify the channel.
+/// Both fields mean the same as in
+/// [`CaptureOrigin`](super::raw_event::CaptureOrigin).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DaiChannel {
+    /// The device name of the sensor's input port, e.g. `0000:3b:00.0`.
+    pub input_port: String,
+    /// The ID of the channel's VLAN tag, or `None` for the untagged channel,
+    /// which is a channel of its own.
+    pub channel_vlan: Option<u16>,
 }
 
 /// The read cursors the manager answers to `get_dai_cursors`.
@@ -247,15 +276,15 @@ pub struct DaiLateSlot {
 
 /// One observation in a slot.
 ///
-/// Observations with the same (sensor, kind, identifier) in one slot are
-/// sent once, with their values merged: `first_seen` is the minimum,
+/// Observations with the same (sensor, `channel`, kind, identifier) in one slot
+/// are sent once, with their values merged: `first_seen` is the minimum,
 /// `last_seen` the maximum, `count` the sum, and
 /// [`DaiObservationBody::Service`]'s `external_client` the logical OR. A
 /// `DhcpLease`, `RadiusSession` and `Dhcpv6Lease` each carry their record
 /// time in `time`, with `first_seen` = `last_seen` = `time` and `count` 1.
-/// They merge only when both observations have the same identifier,
-/// including `time`. A `Dhcpv6Lease` is one observation per address or prefix
-/// of a record; the other two are one observation per record.
+/// They merge only when both observations have the same `channel` and the same
+/// identifier, including `time`. A `Dhcpv6Lease` is one observation per address
+/// or prefix of a record; the other two are one observation per record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaiObservation {
     /// The time of the earliest record merged into this observation.
@@ -268,6 +297,11 @@ pub struct DaiObservation {
     pub count: u32,
     /// What was observed.
     pub body: DaiObservationBody,
+    /// The channel the observation came from, when it is one of the sensor's
+    /// [`DaiSensorConfig::channels`]. `None` for an observation from any other
+    /// channel; those are merged together. It is not part of the identifier
+    /// hash.
+    pub channel: Option<DaiChannel>,
 }
 
 /// The kind of an observation or of another source of evidence.
@@ -354,9 +388,10 @@ pub enum DaiObservationKind {
 ///
 /// The identifier hash is the first 16 bytes of SHA-256 over the bincode 2
 /// standard-config serde encoding of the tuple of the identifier fields, in
-/// declaration order; the kind is not part of it. `DhcpLease`,
-/// `RadiusSession` and `Dhcpv6Lease` carry `time` in that identifier and merge
-/// only with an identical identifier, including `time` (see [`DaiObservation`]).
+/// declaration order; neither the kind nor the observation's channel is part of
+/// it. `DhcpLease`, `RadiusSession` and `Dhcpv6Lease` carry `time` in that
+/// identifier and merge only with an observation of the same channel with an
+/// identical identifier, including `time` (see [`DaiObservation`]).
 /// A `Dhcpv6Lease` represents one address or prefix of a record.
 /// No field of any variant carries a password or other credential, including
 /// an LDAP simple-bind password or a RADIUS `User-Password`.
@@ -998,6 +1033,12 @@ mod bincode_tests {
         assert_eq!(&decoded, value);
     }
 
+    fn json_round_trip<T: Serialize + DeserializeOwned + Debug + PartialEq>(value: &T) {
+        let json = serde_json::to_string(value).expect("serialization should succeed");
+        let decoded: T = serde_json::from_str(&json).expect("deserialization should succeed");
+        assert_eq!(&decoded, value);
+    }
+
     #[test]
     fn kind_serializes_as_its_number() {
         for (kind, number) in KINDS {
@@ -1138,6 +1179,122 @@ mod bincode_tests {
         changed.sensors.first_mut().unwrap().kinds.clear();
         assert_ne!(encode(&config.sensors), encode(&changed.sensors));
         round_trip(&config);
+    }
+
+    #[test]
+    fn channels_change_config_encoding() {
+        let config = dai_extractor_config();
+        assert_eq!(config.sensors.first().unwrap().channels.len(), 2);
+        assert_eq!(config.sensors.get(1).unwrap().channels, []);
+        let mut changed = config.clone();
+        changed.sensors.first_mut().unwrap().channels.pop();
+        assert_ne!(encode(&config.sensors), encode(&changed.sensors));
+    }
+
+    /// Channels order by port and then tag, the untagged channel first.
+    #[test]
+    fn channels_order_by_port_then_tag() {
+        let sorted = [
+            ("p", None),
+            ("p", Some(0)),
+            ("p", Some(300)),
+            ("q", None),
+            ("q", Some(1)),
+        ]
+        .map(|(input_port, channel_vlan)| DaiChannel {
+            input_port: input_port.to_string(),
+            channel_vlan,
+        });
+        assert!(sorted.is_sorted_by(|a, b| a < b));
+    }
+
+    /// The channels are the last field of a sensor's configuration.
+    #[test]
+    fn sensor_config_wire_bytes_are_pinned() {
+        #[rustfmt::skip]
+        let earlier = [
+            1, b's', // sensor
+            3, 4, 5, // config epoch, network digest, customer
+            1, b'x', // site
+            1, // enabled
+            0, 0, 0, // internal
+            0, 0, 0, // registered
+            1, 2, // one kind, 2
+        ];
+        let tagged = |channel_vlan| DaiChannel {
+            input_port: "p".to_string(),
+            channel_vlan,
+        };
+        for (channels, bytes) in [
+            (Vec::new(), vec![0]),
+            (
+                vec![tagged(None), tagged(Some(300))],
+                vec![2, 1, b'p', 0, 1, b'p', 1, 0xfb, 0x2c, 0x01],
+            ),
+        ] {
+            let config = DaiSensorConfig {
+                sensor: "s".to_string(),
+                config_epoch: 3,
+                network_digest: 4,
+                customer_id: 5,
+                site: "x".to_string(),
+                enabled: true,
+                internal: HostNetworkGroup::default(),
+                registered: HostNetworkGroup::default(),
+                kinds: vec![DaiObservationKind::DhcpFingerprint],
+                channels,
+            };
+            assert_eq!(encode(&config), [&earlier[..], &bytes].concat());
+            round_trip(&config);
+            json_round_trip(&config);
+        }
+    }
+
+    /// The channel is the last field of an observation, after its body.
+    #[test]
+    fn observation_wire_bytes_are_pinned() {
+        #[rustfmt::skip]
+        let earlier = [
+            2, 4, 3, // first seen 1, last seen 2, count 3
+            7, 0, 10, 0, 0, 1, 1, // IpActivity of 10.0.0.1 on the server side
+        ];
+        for (channel, bytes) in [
+            (None, vec![0]),
+            (Some(None), vec![1, 1, b'p', 0]),
+            (Some(Some(300)), vec![1, 1, b'p', 1, 0xfb, 0x2c, 0x01]),
+        ] {
+            let observation = DaiObservation {
+                first_seen: 1,
+                last_seen: 2,
+                count: 3,
+                body: DaiObservationBody::IpActivity {
+                    ip: "10.0.0.1".parse().unwrap(),
+                    side: DaiSide::Server,
+                },
+                channel: channel.map(|channel_vlan| DaiChannel {
+                    input_port: "p".to_string(),
+                    channel_vlan,
+                }),
+            };
+            assert_eq!(encode(&observation), [&earlier[..], &bytes].concat());
+            round_trip(&observation);
+            json_round_trip(&observation);
+        }
+    }
+
+    #[test]
+    fn samples_round_trip_through_json() {
+        json_round_trip(&dai_extractor_config());
+        for observation in dai_observations() {
+            json_round_trip(&observation);
+        }
+        for some in [true, false] {
+            assert!(
+                dai_observations()
+                    .iter()
+                    .any(|observation| observation.channel.is_some() == some)
+            );
+        }
     }
 
     #[test]

@@ -55,6 +55,14 @@ fn time_series_generation_policy() -> TimeSeriesGenerationPolicy {
             networks: vec!["10.0.0.0/8".parse::<IpNet>().unwrap()],
             ip_ranges: vec![],
         },
+        site_rows: vec![crate::types::PolicySiteRow {
+            from: i64::MIN,
+            site: "seoul".to_string(),
+        }],
+        site_map: crate::types::SiteMap {
+            policies: Vec::new(),
+            ..crate::test::site_maps().remove(0)
+        },
     }
 }
 

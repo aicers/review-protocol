@@ -34,7 +34,7 @@ use crate::types::{
     CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, EndpointSources,
     EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, IndicatorLists,
     NetworkListItem, QuietEndpoints, ReportedRunState, RoundFilterReport, SignatureRules,
-    SignatureStatusReport, TrainModelRequest, TrainingFilterReport,
+    SignatureStatusReport, SiteMap, TrainModelRequest, TrainingFilterReport,
 };
 #[cfg(feature = "server")]
 use crate::{
@@ -463,6 +463,7 @@ fn agent_serves(code: u32) -> bool {
             | C::SignatureRules
             | C::IndicatorLists
             | C::QuietEndpoints
+            | C::SiteMap
     )
 }
 
@@ -1146,6 +1147,8 @@ server_operations! {
             => |h, peer, ()| h.get_engine_endpoints(peer).await,
         GetQuietEndpoints(()) -> QuietEndpoints
             => |h, peer, ()| h.get_quiet_endpoints(peer).await,
+        GetSiteMap(()) -> SiteMap
+            => |h, peer, ()| h.get_site_map(peer).await,
         ReportSignatureStatus(SignatureStatusReport) -> ()
             => |h, peer, report| h.report_signature_status(peer, &report).await,
         GetConfig(()) -> String
@@ -1464,6 +1467,9 @@ impl AgentRequestStream {
             AgentCommand::QuietEndpoints { request, reply } => {
                 Ok(Some(AgentRequest::QuietEndpoints { request, reply }))
             }
+            AgentCommand::SiteMap { request, reply } => {
+                Ok(Some(AgentRequest::SiteMap { request, reply }))
+            }
             AgentCommand::Service { request, reply } => {
                 Ok(Some(AgentRequest::Service { request, reply }))
             }
@@ -1740,6 +1746,16 @@ impl AgentRequestStream {
             code if code == u32::from(crate::client::RequestCode::QuietEndpoints) => {
                 let request: QuietEndpoints = exchange.arguments(code, frame, limit).await?;
                 AgentCommand::QuietEndpoints {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::SiteMap) => {
+                let request: SiteMap = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::SiteMap {
                     request,
                     reply: Reply {
                         exchange,
@@ -2026,6 +2042,13 @@ pub enum AgentRequest<'a> {
     QuietEndpoints {
         /// The peer-supplied complete quiet endpoint list.
         request: QuietEndpoints,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The site map push to an agent.
+    SiteMap {
+        /// The peer-supplied complete site map.
+        request: SiteMap,
         /// The response capability borrowing this request stream.
         reply: Reply<'a, ()>,
     },
@@ -2353,6 +2376,15 @@ pub enum AgentCommand<'a> {
         reply: Reply<'a, ()>,
     },
 
+    /// The `SiteMap` push: the complete current site map an agent replaces its
+    /// own with.
+    SiteMap {
+        /// The peer-supplied arguments.
+        request: SiteMap,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
     /// The node service family.
     Service {
         /// The peer-supplied arguments.
@@ -2474,6 +2506,7 @@ impl AgentCommand<'_> {
             Self::SignatureRules { .. } => crate::service_id::COMMON_SIGNATURE_RULES,
             Self::IndicatorLists { .. } => crate::service_id::COMMON_INDICATOR_LISTS,
             Self::QuietEndpoints { .. } => crate::service_id::COMMON_QUIET_ENDPOINTS,
+            Self::SiteMap { .. } => crate::service_id::COMMON_SITE_MAP,
             Self::UpdateConfig { .. } => crate::service_id::COMMON_UPDATE_CONFIG,
             Self::TrainModel { .. } => crate::service_id::ENGINE_TRAIN_MODEL,
             Self::CloneModel { .. } => crate::service_id::ENGINE_CLONE_MODEL,
@@ -3149,6 +3182,19 @@ impl super::AgentHandle {
             .await
     }
 
+    /// Sends the `get_site_map` operation, pulling the complete current site map
+    /// of the customer the agent's node belongs to.
+    ///
+    /// The map is empty for an engine that belongs to no customer.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn get_site_map(&self) -> Result<SiteMap, SessionError> {
+        self.0
+            .unary(u32::from(crate::server::RequestCode::GetSiteMap), ())
+            .await
+    }
+
     /// Sends the `report_signature_status` engine operation, the status of a
     /// Semi-supervised Engine's rule and indicator matching.
     /// # Errors
@@ -3414,6 +3460,17 @@ impl super::ServerHandle {
     ) -> Result<(), SessionError> {
         self.push(crate::client::RequestCode::QuietEndpoints, endpoints)
             .await
+    }
+
+    /// Pushes the complete current site map of the agent's customer to the
+    /// agent. It replaces the previous map and is never a difference.
+    ///
+    /// `Ok(())` means the agent accepted the map.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn send_site_map(&self, map: &SiteMap) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::SiteMap, map).await
     }
 
     /// Pushes the exclusion list to the agent.
@@ -3998,8 +4055,8 @@ mod tests {
     /// compile until it is classified here. Each code maps to exactly one of:
     ///
     /// - the `ServerHandle` method that sends it: the ten configuration and list
-    ///   pushes, the four engine commands, the signature rule, indicator list
-    ///   and quiet endpoint pushes, and the twelve `node_*` families
+    ///   pushes, the four engine commands, the signature rule, indicator list,
+    ///   quiet endpoint and site map pushes, and the twelve `node_*` families
     ///   (`NodePackage` also covers `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
@@ -4027,6 +4084,7 @@ mod tests {
             RequestCode::SignatureRules => handle!(send_signature_rules),
             RequestCode::IndicatorLists => handle!(send_indicator_lists),
             RequestCode::QuietEndpoints => handle!(send_quiet_endpoints),
+            RequestCode::SiteMap => handle!(send_site_map),
             RequestCode::NodeService => handle!(node_service),
             RequestCode::NodeNetworkInterface => handle!(node_network_interface),
             RequestCode::NodeHostname => handle!(node_hostname),
@@ -4076,7 +4134,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 29, "{methods:?}");
+        assert_eq!(methods.len(), 30, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -4341,6 +4399,9 @@ impl AgentRequestStream {
                 }
                 AgentCommand::QuietEndpoints { request, reply } => {
                     dispatch!(reply, handler.quiet_endpoints(request))
+                }
+                AgentCommand::SiteMap { request, reply } => {
+                    dispatch!(reply, handler.site_map(request))
                 }
                 AgentCommand::UpdateConfig { reply, .. } => {
                     dispatch!(reply, handler.update_config())

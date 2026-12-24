@@ -357,3 +357,28 @@ literal bincode 2 standard serde encodings into the bytes that existed before:
 The new `origin` of body number `n` of the list, counted from 1, is the input
 port `0000:3b:00.n`, the channel VLAN `100 + n` and the VLAN `2000 + n`; `Arp`
 is number 45. The other new values are the literals in the test `bodies()` list.
+
+## Site fields in protocol 0.68.0
+
+Protocol 0.68.0 appends `site` to `DetectionEvent`, after `origin`. A
+`DetectionEvent` whose `site` is `None` is its bytes of protocol 0.67.0 followed
+by one `00`. No file was regenerated from the changed types.
+
+These files were edited by hand, with a script outside the crate that splices
+literal bytes into the bytes that existed before:
+
+- `current/server-requests.bin`, request 13: event A gains a trailing `00`, so
+  its frame length moves from `00 00 00 1d` to `00 00 00 1e`.
+- `current/server-events.bin`: events A and B each gain a trailing `00`, so
+  their frame lengths move from `00 00 00 16` to `00 00 00 17`. The reserved
+  header and the undecodable frame are unchanged.
+- `current/http-detection-event.bin`: a `00` is appended for the event's `site`.
+
+The two `0.32.0/` files keep their captured bytes, without `origin` and `site`.
+The tests encode the current events and expect the captured bytes with `00 00`
+after each event.
+
+The other types 0.68.0 changes, `TimeSeriesGenerationPolicy`, `DaiSensorConfig`
+and `DaiObservation`, are in no file here, and neither are the site map requests
+it adds, agent request 30 and server request 66. Their unit and transport tests
+pin their bytes against literals. Every other file is unchanged.

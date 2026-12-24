@@ -10,7 +10,7 @@ use async_trait::async_trait;
 
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionRequest, HostNetworkGroup, IndicatorLists,
-    NetworkListItem, Process, QuietEndpoints, ResourceUsage, SignatureRules,
+    NetworkListItem, Process, QuietEndpoints, ResourceUsage, SignatureRules, SiteMap,
     TimeSeriesGenerationPolicy, TrafficFilterRule, TrainModelRequest,
     node::{
         InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
@@ -712,6 +712,18 @@ pub trait Handler: Send {
         return Err("not supported".to_string());
     }
 
+    /// Replaces the site map with the complete current map of the agent's
+    /// customer the manager pushed. The map is never a difference: nothing of
+    /// the previous one stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the agent refuses the map.
+    async fn site_map(&mut self, _map: SiteMap) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
     // ── grouped node handler methods ───────────────────────────
     //
     // One method per node feature family. Default implementations
@@ -1105,6 +1117,12 @@ mod tests {
         assert_eq!(RequestCode::from_primitive(27), RequestCode::SignatureRules);
     }
 
+    #[test]
+    fn site_map_request_code() {
+        assert_eq!(u32::from(RequestCode::SiteMap), 30);
+        assert_eq!(RequestCode::from_primitive(30), RequestCode::SiteMap);
+    }
+
     /// Verify that every node feature-family request code maps to a
     /// stable numeric value and round-trips through `FromPrimitive`.
     #[test]
@@ -1133,7 +1151,7 @@ mod tests {
     /// (non-node) codes and that unknown values still map to `Unknown`.
     #[test]
     fn node_request_codes_no_collision() {
-        // All existing non-node codes live in 0..=29; node codes
+        // All existing non-node codes live in 0..=30; node codes
         // start at 100. Verify that the gap maps to Unknown.
         assert_eq!(
             RequestCode::from_primitive(27),
@@ -1142,7 +1160,8 @@ mod tests {
         );
         assert_eq!(RequestCode::from_primitive(28), RequestCode::IndicatorLists);
         assert_eq!(RequestCode::from_primitive(29), RequestCode::QuietEndpoints);
-        assert_eq!(RequestCode::from_primitive(30), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(30), RequestCode::SiteMap);
+        assert_eq!(RequestCode::from_primitive(31), RequestCode::Unknown);
         // The gaps below the highest non-node code stay unknown.
         assert_eq!(RequestCode::from_primitive(3), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(11), RequestCode::Unknown);
@@ -1291,6 +1310,19 @@ mod tests {
         for endpoints in crate::test::quiet_endpoints() {
             assert_eq!(
                 super::Handler::quiet_endpoints(&mut NoopHandler, endpoints)
+                    .await
+                    .unwrap_err(),
+                "not supported"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "server")]
+    async fn site_map_default_not_supported() {
+        for map in crate::test::site_maps() {
+            assert_eq!(
+                super::Handler::site_map(&mut NoopHandler, map)
                     .await
                     .unwrap_err(),
                 "not supported"
