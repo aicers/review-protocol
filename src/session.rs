@@ -373,8 +373,17 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.68.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.68.0` adds the site of records and detections: the `SiteMap`
+//! The protocol is `0.69.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.69.0` adds packet storage rules, holds and packet extraction,
+//! agent requests 31 through 39 (`ServerHandle::set_packet_storage_rules`,
+//! `set_packet_holds`, `hold_packets`, `release_packet_hold`,
+//! `packet_storage_status`, `start_packet_extraction`,
+//! `packet_extraction_status`, `upload_packets` and
+//! `cancel_packet_extraction`, served by the `Handler` methods of the same
+//! names), with their types. Every existing payload keeps its bytes; an agent
+//! that predates `0.69.0` answers these requests with the unknown-code answer,
+//! so a manager that needs them sets its own requirement.
+//! `0.68.0` adds the site of records and detections: the `SiteMap`
 //! type with its lookups, the site map pull, request 66
 //! (`AgentHandle::get_site_map`), and the site map push, agent request 30
 //! (`ServerHandle::send_site_map`, served by `Handler::site_map`).

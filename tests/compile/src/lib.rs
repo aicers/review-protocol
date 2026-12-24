@@ -92,6 +92,15 @@ pub fn original_agent_request_name(
         AgentRequest::IndicatorLists { .. } => "indicators",
         AgentRequest::QuietEndpoints { .. } => "quiet",
         AgentRequest::SiteMap { .. } => "site map",
+        AgentRequest::SetPacketStorageRules { .. } => "set packet storage rules",
+        AgentRequest::SetPacketHolds { .. } => "set packet holds",
+        AgentRequest::HoldPackets { .. } => "hold packets",
+        AgentRequest::ReleasePacketHold { .. } => "release packet hold",
+        AgentRequest::PacketStorageStatus { .. } => "packet storage status",
+        AgentRequest::StartPacketExtraction { .. } => "start packet extraction",
+        AgentRequest::PacketExtractionStatus { .. } => "packet extraction status",
+        AgentRequest::UploadPackets { .. } => "upload packets",
+        AgentRequest::CancelPacketExtraction { .. } => "cancel packet extraction",
         AgentRequest::Service { .. } => "service",
         AgentRequest::NetworkInterface { .. } => "network",
         AgentRequest::Hostname { .. } => "hostname",
@@ -667,6 +676,51 @@ pub async fn site_map_push(
     map: &review_protocol::types::SiteMap,
 ) -> Result<(), review_protocol::session::SessionError> {
     handle.send_site_map(map).await
+}
+
+/// The packet storage, hold and extraction types need no optional feature.
+pub fn packet_types(
+    status: &review_protocol::types::PacketStorageStatus,
+    upload: &review_protocol::types::PacketUploadRequest,
+) -> (usize, usize) {
+    use review_protocol::types::{
+        PacketAddrRange, PacketAvailability, PacketChannel, PacketChannelCoverage,
+        PacketConditions, PacketCoverage, PacketExtractionRequest, PacketExtractionResult,
+        PacketFile, PacketFilePart, PacketHold, PacketHoldAnswer, PacketJob, PacketJobFailure,
+        PacketJobStatus, PacketLosses, PacketPartUrl, PacketPortRange, PacketQueueReason,
+        PacketRangeConditions, PacketSegment, PacketSegmentState, PacketSession,
+        PacketSessionVlans, PacketStorageRule, PacketTimeRange, PacketUploadUrl,
+        UnlistedPacketHold,
+    };
+    let _: fn(&PacketStorageRule) -> (&PacketChannel, bool) =
+        |rule| (&rule.channel, rule.store_all);
+    let _: fn(&PacketHold) -> PacketTimeRange = |hold| hold.range;
+    let _: fn(&PacketHoldAnswer) -> bool =
+        |answer| matches!(answer, PacketHoldAnswer::Refused { .. });
+    let _: fn(&UnlistedPacketHold) -> &PacketHold = |unlisted| &unlisted.hold;
+    let _: fn(&PacketAvailability) -> &[PacketSegment] = |availability| &availability.segments;
+    let _: fn(&PacketSegmentState) -> Option<(PacketCoverage, &[PacketChannelCoverage])> =
+        |state| match state {
+            PacketSegmentState::Stored {
+                other_channels,
+                channels,
+            } => Some((*other_channels, channels)),
+            PacketSegmentState::Stopped => None,
+        };
+    let _: fn(&PacketExtractionRequest) -> &PacketConditions = |request| &request.conditions;
+    let _: fn(&PacketSession) -> Option<PacketSessionVlans> = |session| session.vlans;
+    let _: fn(&PacketRangeConditions) -> (&[PacketAddrRange], &[PacketPortRange]) =
+        |conditions| (&conditions.hosts, &conditions.ports);
+    let _: fn(PacketQueueReason) -> PacketJobStatus = PacketJobStatus::Queued;
+    let _: fn(PacketJobFailure) -> PacketJobStatus = PacketJobStatus::Failed;
+    let _: fn(&PacketJob) -> &PacketJobStatus = |job| &job.status;
+    let _: fn(&PacketExtractionResult) -> (Option<&PacketFile>, PacketLosses) =
+        |result| (result.file.as_ref(), result.losses);
+    let _: fn(&PacketFile) -> &[PacketFilePart] = |file| &file.parts;
+    let _: fn(&PacketPartUrl) -> &PacketUploadUrl = |part| &part.url;
+    let _: fn(String) -> PacketUploadUrl = PacketUploadUrl::new;
+    let _: fn(&PacketUploadUrl) -> &str = PacketUploadUrl::expose;
+    (status.unlisted_holds.len(), upload.parts.len())
 }
 
 #[cfg(feature = "client")]

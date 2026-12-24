@@ -14,6 +14,10 @@ use std::{
 #[cfg(all(feature = "client", feature = "server"))]
 use tokio::sync::Mutex;
 
+pub use self::packet::{
+    PACKET_URL_SIGNATURE, packet_extraction_requests, packet_hold_answers, packet_holds,
+    packet_job_statuses, packet_storage_rules, packet_storage_statuses, packet_upload_requests,
+};
 #[cfg(all(feature = "client", feature = "server"))]
 use crate::types::{
     CounterpartScope, DataSource, DataSourceKey, DataType, EventCategory, GroupByUnit,
@@ -4131,5 +4135,6 @@ pub fn endpoint_answer(
 
 #[cfg(all(test, feature = "client", feature = "server"))]
 mod client_operations;
+mod packet;
 #[cfg(all(test, feature = "client", feature = "server"))]
 mod server_operations;

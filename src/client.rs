@@ -143,6 +143,33 @@ pub(crate) enum RequestCode {
     /// See [`crate::types::SiteMap`].
     SiteMap = 30,
 
+    // ── packet storage and extraction request codes ────────────
+    /// Replaces the sensor's packet storage rules with a complete list.
+    /// See [`crate::types::PacketStorageRule`].
+    SetPacketStorageRules = 31,
+    /// Replaces the sensor's packet holds with a complete list.
+    /// See [`crate::types::PacketHold`].
+    SetPacketHolds = 32,
+    /// Asks for one packet hold.
+    /// See [`crate::types::PacketHoldAnswer`].
+    HoldPackets = 33,
+    /// Releases one packet hold.
+    ReleasePacketHold = 34,
+    /// Queries the state of the sensor's packet store.
+    /// See [`crate::types::PacketStorageStatus`].
+    PacketStorageStatus = 35,
+    /// Starts a sensor job that extracts stored packets into a file.
+    /// See [`crate::types::PacketExtractionRequest`].
+    StartPacketExtraction = 36,
+    /// Queries the status of a sensor job.
+    /// See [`crate::types::PacketJobStatus`].
+    PacketExtractionStatus = 37,
+    /// Uploads the file of a sensor job to an object store.
+    /// See [`crate::types::PacketUploadRequest`].
+    UploadPackets = 38,
+    /// Cancels a sensor job and deletes its file.
+    CancelPacketExtraction = 39,
+
     /// Unknown request
     #[num_enum(default)]
     Unknown = u32::MAX,

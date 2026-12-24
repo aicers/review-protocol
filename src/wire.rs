@@ -81,6 +81,15 @@ mod tests {
             (crate::client::RequestCode::IndicatorLists, 28_u32),
             (crate::client::RequestCode::QuietEndpoints, 29_u32),
             (crate::client::RequestCode::SiteMap, 30_u32),
+            (crate::client::RequestCode::SetPacketStorageRules, 31_u32),
+            (crate::client::RequestCode::SetPacketHolds, 32_u32),
+            (crate::client::RequestCode::HoldPackets, 33_u32),
+            (crate::client::RequestCode::ReleasePacketHold, 34_u32),
+            (crate::client::RequestCode::PacketStorageStatus, 35_u32),
+            (crate::client::RequestCode::StartPacketExtraction, 36_u32),
+            (crate::client::RequestCode::PacketExtractionStatus, 37_u32),
+            (crate::client::RequestCode::UploadPackets, 38_u32),
+            (crate::client::RequestCode::CancelPacketExtraction, 39_u32),
             (crate::client::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);
