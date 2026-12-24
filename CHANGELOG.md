@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.52.0](https://github.com/aicers/review-protocol/compare/0.51.0...0.52.0) - 2026-12-24
+
+### Added
+
+- [**breaking**] add capture origin, new network fields and Community IDs to detection events ([#471](https://github.com/aicers/review-protocol/pull/471))
+
 ## [0.51.0](https://github.com/aicers/review-protocol/compare/0.50.1...0.51.0) - 2026-12-23
 
 ### Added
