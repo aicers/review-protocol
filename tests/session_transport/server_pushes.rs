@@ -17,8 +17,8 @@ use review_protocol::{
     },
     types::{
         CounterpartScope, CustomerDataDeletionRequest, EndpointRole, GroupByUnit, HostNetworkGroup,
-        Measure, NetworkListItem, RawEventKind, TimeSeriesGenerationPolicy, TimeSeriesTypeRef,
-        TrafficFilterRule,
+        Measure, NetworkListItem, PolicySiteRow, RawEventKind, SiteMap, TimeSeriesGenerationPolicy,
+        TimeSeriesTypeRef, TrafficFilterRule,
     },
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -182,6 +182,14 @@ fn cases() -> Vec<(Push, u32, Vec<u8>)> {
                     version: 2,
                 }),
                 internal_networks: HostNetworkGroup::default(),
+                site_rows: vec![PolicySiteRow {
+                    from: 1,
+                    site: "x".into(),
+                }],
+                site_map: SiteMap {
+                    default_site: Some("y".into()),
+                    ..SiteMap::default()
+                },
             }]),
             9,
             vec![
@@ -200,6 +208,8 @@ fn cases() -> Vec<(Push, u32, Vec<u8>)> {
                 1, 2, b's', b'1', // sensors
                 1, 1, b't', 2, // Some({ id: "t", version: 2 })
                 0, 0, 0, // empty internal networks
+                1, 2, 1, b'x', // one site row, from 1
+                1, 1, b'y', 0, 0, // site map with only a default site
             ],
         ),
         (

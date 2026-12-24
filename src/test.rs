@@ -445,7 +445,9 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// on a cluster, and `WindowClusterShift`, `TimeOfWeekDeviation` and
 /// `TimeSeriesFirstSeen` on hosts. Protocol `0.67.0` appends two host-subject
 /// events that name the capture channel in `origin`, one with a channel VLAN
-/// tag and one without; `origin` is `None` in every other event.
+/// tag and one without; `origin` is `None` in every other event. Protocol
+/// `0.68.0` gives the tagged one a `site`, which is `None` in every other
+/// event.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -539,6 +541,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         score,
         detail,
         origin: None,
+        site: None,
     };
     let subject = |offset: i128,
                    sensor: Option<&str>,
@@ -562,6 +565,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         score,
         detail,
         origin: None,
+        site: None,
     };
 
     let mut events = vec![
@@ -886,6 +890,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 pcap_truncated: Some(17),
             }),
             origin: None,
+            site: None,
         },
         DetectionEvent {
             time: at(-7_200_000_000_000),
@@ -912,6 +917,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 pcap_truncated: None,
             }),
             origin: None,
+            site: None,
         },
         // Appended with protocol 0.52.0; its sensor is the endpoint id.
         subject(
@@ -1143,6 +1149,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
             input_port: "0000:3b:00.0".to_string(),
             channel_vlan,
         }),
+        site: channel_vlan.map(|_| "seoul".to_string()),
         ..from_one_channel.clone()
     }));
     events
@@ -1192,6 +1199,7 @@ fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
                 score,
                 detail,
                 origin: None,
+                site: None,
             }
         };
 
@@ -1513,6 +1521,7 @@ fn endpoint_detection_events() -> Vec<crate::types::DetectionEvent> {
             score,
             detail,
             origin: None,
+            site: None,
         }
     };
     vec![
@@ -1596,6 +1605,7 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
         score,
         detail,
         origin: None,
+        site: None,
     };
 
     let rounds = 4;
@@ -1647,6 +1657,7 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
                 truncated_in_pattern: 1,
             }),
             origin: None,
+            site: None,
         },
         subject_event(
             "sensor-2",
@@ -1811,6 +1822,7 @@ fn host_detection_events() -> Vec<crate::types::DetectionEvent> {
         score: 0.9,
         detail,
         origin: None,
+        site: None,
     };
 
     vec![
@@ -2106,6 +2118,74 @@ pub fn quiet_endpoints() -> Vec<crate::types::QuietEndpoints> {
     ]
 }
 
+/// Returns site maps, as the Central Manager pushes them with agent request
+/// `SiteMap` or answers server request `GetSiteMap` with them: one with a
+/// default site, assigned channels, a scheduled row and policies, and the
+/// empty one of an engine that belongs to no customer.
+#[must_use]
+pub fn site_maps() -> Vec<crate::types::SiteMap> {
+    use crate::types::{
+        ChannelSite, PolicySiteRow, PolicySites, SensorSiteRow, SensorSites, SiteMap,
+    };
+
+    const CHANGE: i64 = 1_773_586_800_000_000_000;
+
+    let channel = |channel_vlan, site: &str| ChannelSite {
+        input_port: "0000:3b:00.0".to_string(),
+        channel_vlan,
+        site: site.to_string(),
+    };
+    vec![
+        SiteMap {
+            default_site: Some("seoul".to_string()),
+            sensors: vec![
+                SensorSites {
+                    sensor: "sensor-a".to_string(),
+                    rows: vec![
+                        SensorSiteRow {
+                            from: i64::MIN,
+                            site: "seoul".to_string(),
+                            channels: Vec::new(),
+                        },
+                        SensorSiteRow {
+                            from: CHANGE,
+                            site: "seoul".to_string(),
+                            channels: vec![channel(None, "busan"), channel(Some(300), "daegu")],
+                        },
+                        SensorSiteRow {
+                            from: i64::MAX,
+                            site: "busan".to_string(),
+                            channels: Vec::new(),
+                        },
+                    ],
+                },
+                SensorSites {
+                    sensor: "sensor-b".to_string(),
+                    rows: vec![SensorSiteRow {
+                        from: i64::MIN,
+                        site: "busan".to_string(),
+                        channels: Vec::new(),
+                    }],
+                },
+            ],
+            policies: vec![PolicySites {
+                id: u32::MAX,
+                rows: vec![
+                    PolicySiteRow {
+                        from: i64::MIN,
+                        site: "seoul".to_string(),
+                    },
+                    PolicySiteRow {
+                        from: CHANGE,
+                        site: "busan".to_string(),
+                    },
+                ],
+            }],
+        },
+        SiteMap::default(),
+    ]
+}
+
 /// Returns synthetic signature status reports, as a Semi-supervised Engine
 /// sends them with server request 57.
 ///
@@ -2340,7 +2420,9 @@ pub fn dai_sensors() -> Vec<String> {
 pub fn dai_extractor_config() -> crate::types::DaiExtractorConfig {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use crate::types::{DaiExtractorConfig, DaiObservationKind, DaiSensorConfig, HostNetworkGroup};
+    use crate::types::{
+        DaiChannel, DaiExtractorConfig, DaiObservationKind, DaiSensorConfig, HostNetworkGroup,
+    };
 
     DaiExtractorConfig {
         revision: 0x0123_4567_89ab_cdef,
@@ -2376,6 +2458,16 @@ pub fn dai_extractor_config() -> crate::types::DaiExtractorConfig {
                     DaiObservationKind::SsdpAdvert,
                     DaiObservationKind::Dhcpv6Lease,
                 ],
+                channels: vec![
+                    DaiChannel {
+                        input_port: "0000:3b:00.0".to_string(),
+                        channel_vlan: None,
+                    },
+                    DaiChannel {
+                        input_port: "0000:3b:00.0".to_string(),
+                        channel_vlan: Some(300),
+                    },
+                ],
             },
             DaiSensorConfig {
                 sensor: "sensor-b".to_string(),
@@ -2387,6 +2479,7 @@ pub fn dai_extractor_config() -> crate::types::DaiExtractorConfig {
                 internal: HostNetworkGroup::default(),
                 registered: HostNetworkGroup::default(),
                 kinds: Vec::new(),
+                channels: Vec::new(),
             },
         ],
     }
@@ -2443,15 +2536,15 @@ pub fn dai_cursors() -> crate::types::DaiCursors {
 }
 
 /// Returns one observation of every `DaiObservationBody` variant, with both
-/// `Some` and `None` for every optional field and every value of the
-/// field-less enums they carry.
+/// `Some` and `None` for every optional field, `channel` included, and every
+/// value of the field-less enums they carry.
 #[allow(clippy::too_many_lines)] // One literal observation per covered shape.
 #[must_use]
 pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use crate::types::{
-        DaiAccountSource, DaiAcctStatus, DaiDhcpClientMsg, DaiDhcpMsg, DaiDhcpv6Msg,
+        DaiAccountSource, DaiAcctStatus, DaiChannel, DaiDhcpClientMsg, DaiDhcpMsg, DaiDhcpv6Msg,
         DaiDnsNameSource, DaiLocalNameSource, DaiObservation, DaiObservationBody, DaiSide,
         DaiSoftwareSource,
     };
@@ -2479,12 +2572,17 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
         last_seen: T,
         count: 1,
         body,
+        channel: None,
     };
     let merged = |body| DaiObservation {
         first_seen: T,
         last_seen: T + 299_000_000_000,
         count: u32::MAX,
         body,
+        channel: Some(DaiChannel {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan: Some(300),
+        }),
     };
 
     let mut observations = vec![
@@ -3704,6 +3802,8 @@ impl crate::server::Handler for TestServerHandler {
             sensors: vec!["node1".to_string()],
             time_series_type: None,
             internal_networks: HostNetworkGroup::default(),
+            site_rows: Vec::new(),
+            site_map: crate::types::SiteMap::default(),
         }])
     }
 

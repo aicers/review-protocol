@@ -139,6 +139,9 @@ pub(crate) enum RequestCode {
     /// Pushes the complete current quiet endpoint list.
     /// See [`crate::types::QuietEndpoints`].
     QuietEndpoints = 29,
+    /// Pushes the complete current site map of the agent's customer.
+    /// See [`crate::types::SiteMap`].
+    SiteMap = 30,
 
     /// Unknown request
     #[num_enum(default)]

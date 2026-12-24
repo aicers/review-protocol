@@ -337,6 +337,8 @@ pub const COMMON_RENEW_CERTIFICATE: ServiceId = ServiceId::new("common", "renew_
 pub const COMMON_INDICATOR_LISTS: ServiceId = ServiceId::new("common", "indicator_lists");
 /// The complete quiet endpoint list push, request 29.
 pub const COMMON_QUIET_ENDPOINTS: ServiceId = ServiceId::new("common", "quiet_endpoints");
+/// The complete site map push, request 30.
+pub const COMMON_SITE_MAP: ServiceId = ServiceId::new("common", "site_map");
 pub const COMMON_SIGNATURE_RULES: ServiceId = ServiceId::new("common", "signature_rules");
 
 // ── engine ─────────────────────────────────────────────────────
@@ -469,6 +471,13 @@ pub const SERVER_RECORD_FILTER_REPORT_TRAINING: ServiceId =
 /// The `server.record_filter.report_round` operation.
 pub const SERVER_RECORD_FILTER_REPORT_ROUND: ServiceId =
     ServiceId::new("server.record_filter", "report_round");
+
+// ── server.site_map ───────────────────────────────────────────
+//
+// The site map of its customer, which an agent pulls.
+
+/// The complete site map pull, request 66.
+pub const SERVER_SITE_MAP_GET: ServiceId = ServiceId::new("server.site_map", "get");
 
 // ── server.dai ────────────────────────────────────────────────
 //
@@ -716,6 +725,7 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::SignatureRules => Some(COMMON_SIGNATURE_RULES),
         ClientRequestCode::IndicatorLists => Some(COMMON_INDICATOR_LISTS),
         ClientRequestCode::QuietEndpoints => Some(COMMON_QUIET_ENDPOINTS),
+        ClientRequestCode::SiteMap => Some(COMMON_SITE_MAP),
 
         // Node feature-family codes.  These map to the family
         // level; the specific method is determined by deserializing
@@ -806,6 +816,7 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::GetIndicatorLists => Some(SERVER_INDICATOR_LISTS_GET),
         ServerRequestCode::GetEngineEndpoints => Some(SERVER_ENGINE_ENDPOINTS_GET),
         ServerRequestCode::GetQuietEndpoints => Some(SERVER_QUIET_ENDPOINTS_GET),
+        ServerRequestCode::GetSiteMap => Some(SERVER_SITE_MAP_GET),
         ServerRequestCode::ReportSignatureStatus => Some(SERVER_SIGNATURE_RULES_REPORT_STATUS),
         ServerRequestCode::GetEndpointSources => Some(SERVER_ENDPOINT_SOURCES_GET),
         ServerRequestCode::ReportTrainingFilter => Some(SERVER_RECORD_FILTER_REPORT_TRAINING),
@@ -922,6 +933,7 @@ pub fn all() -> &'static [ServiceId] {
         COMMON_SIGNATURE_RULES,
         COMMON_INDICATOR_LISTS,
         COMMON_QUIET_ENDPOINTS,
+        COMMON_SITE_MAP,
         // engine
         ENGINE_TRAIN_MODEL,
         ENGINE_CLONE_MODEL,
@@ -948,6 +960,8 @@ pub fn all() -> &'static [ServiceId] {
         // server.engine_endpoints and server.quiet_endpoints
         SERVER_ENGINE_ENDPOINTS_GET,
         SERVER_QUIET_ENDPOINTS_GET,
+        // server.site_map
+        SERVER_SITE_MAP_GET,
         // server.dai
         SERVER_DAI_GET_EXTRACTOR_CONFIG,
         SERVER_DAI_GET_CURSORS,
@@ -1206,6 +1220,7 @@ mod tests {
             ClientRequestCode::SignatureRules,
             ClientRequestCode::IndicatorLists,
             ClientRequestCode::QuietEndpoints,
+            ClientRequestCode::SiteMap,
         ];
         for &code in codes {
             assert!(
@@ -1273,6 +1288,7 @@ mod tests {
             ServerRequestCode::GetIndicatorLists,
             ServerRequestCode::GetEngineEndpoints,
             ServerRequestCode::GetQuietEndpoints,
+            ServerRequestCode::GetSiteMap,
             ServerRequestCode::ReportSignatureStatus,
         ];
         for &code in codes {
@@ -1674,6 +1690,25 @@ mod tests {
             SERVER_ENGINE_ENDPOINTS_GET,
             SERVER_QUIET_ENDPOINTS_GET,
         ] {
+            assert!(all().contains(&id), "{id}");
+        }
+    }
+
+    /// Requests 30 and 66 map to their own service IDs, and `all()` lists
+    /// them.
+    #[test]
+    fn site_map_requests_map_to_their_service_ids() {
+        assert_eq!(
+            from_client_request_code(ClientRequestCode::from(30)),
+            Some(COMMON_SITE_MAP)
+        );
+        assert_eq!(COMMON_SITE_MAP.to_string(), "common.site_map");
+        assert_eq!(
+            from_server_request_code(ServerRequestCode::from(66)),
+            Some(SERVER_SITE_MAP_GET)
+        );
+        assert_eq!(SERVER_SITE_MAP_GET.to_string(), "server.site_map.get");
+        for id in [COMMON_SITE_MAP, SERVER_SITE_MAP_GET] {
             assert!(all().contains(&id), "{id}");
         }
     }

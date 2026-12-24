@@ -178,6 +178,9 @@ pub(crate) enum RequestCode {
     /// Reports how far host evidence was extracted and stored.
     /// See [`crate::types::DaiHostStatus`].
     SendDaiHostStatus = 65,
+    /// Pulls the complete current site map of the customer the calling agent's
+    /// node belongs to. See [`crate::types::SiteMap`].
+    GetSiteMap = 66,
 
     /// Unknown request
     #[num_enum(default)]
@@ -244,7 +247,6 @@ mod request_code_tests {
             assert_eq!(u32::from(code), num);
             assert_eq!(RequestCode::from_primitive(num), code);
         }
-        assert_eq!(RequestCode::from_primitive(66), RequestCode::Unknown);
         // Gaps below the highest code stay unknown.
         for num in [16, 17, 18, 19, 21, 22, 27, 28, 29, 30, 37, 38] {
             assert_eq!(
@@ -253,6 +255,13 @@ mod request_code_tests {
                 "{num}"
             );
         }
+    }
+
+    #[test]
+    fn site_map_request_code() {
+        assert_eq!(u32::from(RequestCode::GetSiteMap), 66);
+        assert_eq!(RequestCode::from_primitive(66), RequestCode::GetSiteMap);
+        assert_eq!(RequestCode::from_primitive(67), RequestCode::Unknown);
     }
 
     #[test]

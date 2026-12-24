@@ -25,12 +25,13 @@ mod dai;
 mod dai_host;
 mod detection;
 pub mod raw_event;
+mod site;
 
 pub use self::community_id::community_id;
 pub use self::dai::{
-    DaiAccountSource, DaiAcctStatus, DaiCursorEntry, DaiCursors, DaiDhcpClientMsg, DaiDhcpMsg,
-    DaiDhcpv6Msg, DaiDnsNameSource, DaiExtractorConfig, DaiLateDay, DaiLateSlot, DaiLateSubnet,
-    DaiLocalNameSource, DaiObservation, DaiObservationBatch, DaiObservationBody,
+    DaiAccountSource, DaiAcctStatus, DaiChannel, DaiCursorEntry, DaiCursors, DaiDhcpClientMsg,
+    DaiDhcpMsg, DaiDhcpv6Msg, DaiDnsNameSource, DaiExtractorConfig, DaiLateDay, DaiLateSlot,
+    DaiLateSubnet, DaiLocalNameSource, DaiObservation, DaiObservationBatch, DaiObservationBody,
     DaiObservationKind, DaiRangeBlock, DaiRangeDay, DaiRangeDayState, DaiRangeEvidence,
     DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit, DaiReextractMark, DaiSensorConfig,
     DaiSide, DaiSoftwareSource, DaiStoreAck,
@@ -60,6 +61,9 @@ pub use self::detection::{
     TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
     UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowClusterNoveltyDetail,
     WindowClusterShiftDetail, WindowOutlierDetail, WindowOutlierViolation,
+};
+pub use self::site::{
+    ChannelSite, PolicySiteRow, PolicySites, SensorSiteRow, SensorSites, SiteMap,
 };
 
 /// A request to delete data belonging to a customer from a service.
@@ -900,7 +904,8 @@ pub struct NetworkListItem {
 ///
 /// One policy produces one series per internal IP of the endpoint named by
 /// [`group_by`](Self::group_by), or a single series when that is `None`.
-/// Every field but [`internal_networks`](Self::internal_networks) belongs to
+/// Every field but [`internal_networks`](Self::internal_networks),
+/// [`site_rows`](Self::site_rows) and [`site_map`](Self::site_map) belongs to
 /// the generation spec.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeSeriesGenerationPolicy {
@@ -930,8 +935,9 @@ pub struct TimeSeriesGenerationPolicy {
     pub src_ip: Option<IpAddr>,
     /// The destination IP a raw event must have to be counted, if any.
     pub dst_ip: Option<IpAddr>,
-    /// One or more sensor names. More than one means the sensors observe
-    /// disjoint parts of the same network.
+    /// One or more sensor names. They may be in several sites. Only the
+    /// records of the policy's site are counted, and only within that site do
+    /// the sensors observe disjoint parts of the same network.
     pub sensors: Vec<String>,
     /// The catalog type the policy was made from. `None` means a custom
     /// policy.
@@ -941,6 +947,36 @@ pub struct TimeSeriesGenerationPolicy {
     /// The Central Manager fills it when it sends the policy. It is not part
     /// of the generation spec.
     pub internal_networks: HostNetworkGroup,
+    /// The policy's own site over time, under the row rules of [`SiteMap`].
+    /// [`site_at`](Self::site_at) looks a time up in them.
+    ///
+    /// Empty rows, sent with an empty [`site_map`](Self::site_map), mean that
+    /// the sender gives no site. The receiver then counts the records of every
+    /// site.
+    ///
+    /// The Central Manager fills it when it sends the policy. It is not part
+    /// of the generation spec.
+    pub site_rows: Vec<PolicySiteRow>,
+    /// The site map of the policy's customer, limited to
+    /// [`sensors`](Self::sensors) and with `policies` empty. It tells the site
+    /// of each record.
+    ///
+    /// The Central Manager fills it when it sends the policy. It is not part
+    /// of the generation spec.
+    pub site_map: SiteMap,
+}
+
+impl TimeSeriesGenerationPolicy {
+    /// Returns the policy's site at `time`, in nanoseconds since the UNIX
+    /// epoch, from [`site_rows`](Self::site_rows).
+    ///
+    /// It follows the rule of [`SiteMap::policy_site_of`]: the site of the
+    /// last row with `from <= time`, `None` when there is none, and never a
+    /// default site.
+    #[must_use]
+    pub fn site_at(&self, time: i64) -> Option<&str> {
+        site::policy_site_at(&self.site_rows, time)
+    }
 }
 
 /// The value a [`TimeSeriesGenerationPolicy`] counts per slot.
@@ -6795,7 +6831,7 @@ mod tests {
 
         use super::{
             ConnField, CounterpartScope, EndpointRole, GroupByUnit, HostNetworkGroup, Measure,
-            RawEventKind, TimeSeriesGenerationPolicy, TimeSeriesTypeRef,
+            RawEventKind, SiteMap, TimeSeriesGenerationPolicy, TimeSeriesTypeRef,
         };
 
         let measures = [
@@ -6853,9 +6889,130 @@ mod tests {
                                 ..=IpAddr::V4(Ipv4Addr::new(172, 16, 0, 9)),
                         ],
                     },
+                    site_rows: if custom {
+                        policy_site_rows()
+                    } else {
+                        Vec::new()
+                    },
+                    site_map: if custom {
+                        policy_site_map()
+                    } else {
+                        SiteMap::default()
+                    },
                 }
             })
             .collect()
+    }
+
+    /// Returns the rows of a policy that moves from site `x` to site `y` at
+    /// time 150.
+    fn policy_site_rows() -> Vec<super::PolicySiteRow> {
+        [(i64::MIN, "x"), (150, "y")]
+            .map(|(from, site)| super::PolicySiteRow {
+                from,
+                site: site.to_string(),
+            })
+            .into()
+    }
+
+    /// Returns a site map as a policy message carries it: one sensor with one
+    /// assigned channel, and no policies.
+    fn policy_site_map() -> super::SiteMap {
+        super::SiteMap {
+            default_site: Some("x".to_string()),
+            sensors: vec![super::SensorSites {
+                sensor: "sensor1".to_string(),
+                rows: vec![super::SensorSiteRow {
+                    from: i64::MIN,
+                    site: "x".to_string(),
+                    channels: vec![super::ChannelSite {
+                        input_port: "p".to_string(),
+                        channel_vlan: Some(100),
+                        site: "y".to_string(),
+                    }],
+                }],
+            }],
+            policies: Vec::new(),
+        }
+    }
+
+    /// The policy message and the map give the same site for the same rows.
+    #[test]
+    fn policy_message_and_site_map_give_the_same_policy_site() {
+        for policy in time_series_generation_policies() {
+            let map = super::SiteMap {
+                default_site: Some("default".to_string()),
+                sensors: Vec::new(),
+                policies: vec![super::PolicySites {
+                    id: policy.id,
+                    rows: policy.site_rows.clone(),
+                }],
+            };
+            let expected = |site| (!policy.site_rows.is_empty()).then_some(site);
+            for (time, site) in [
+                (i64::MIN, "x"),
+                (149, "x"),
+                (150, "y"),
+                (151, "y"),
+                (i64::MAX, "y"),
+            ] {
+                assert_eq!(policy.site_at(time), expected(site), "{time}");
+                assert_eq!(map.policy_site_of(policy.id, time), policy.site_at(time));
+            }
+        }
+    }
+
+    /// The new fields are the last bytes of a policy, in declaration order,
+    /// after the bytes of the earlier layout.
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn time_series_generation_policy_ends_with_its_site_fields() {
+        #[rustfmt::skip]
+        let filled = [
+            2, // two site rows
+            0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, b'x', // i64::MIN
+            0xfb, 0x2c, 0x01, 1, b'y', // 150, zigzag 300
+            1, 1, b'x', // Some default site
+            1, 7, b's', b'e', b'n', b's', b'o', b'r', b'1', // one sensor
+            1, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, b'x', // one row
+            1, 1, b'p', 1, 100, 1, b'y', // one channel
+            0, // no policies
+        ];
+        let config = bincode::config::standard();
+        for policy in time_series_generation_policies() {
+            let earlier = bincode::serde::encode_to_vec(
+                (
+                    (
+                        policy.id,
+                        policy.raw_event_kind,
+                        policy.measure,
+                        policy.group_by,
+                        policy.group_by_unit,
+                        policy.counterpart_scope,
+                        policy.slot_size,
+                        policy.window_size,
+                    ),
+                    (
+                        policy.utc_offset,
+                        policy.src_ip,
+                        policy.dst_ip,
+                        &policy.sensors,
+                        &policy.time_series_type,
+                        &policy.internal_networks,
+                    ),
+                ),
+                config,
+            )
+            .unwrap();
+            let mut expected = earlier;
+            if policy.site_rows.is_empty() {
+                expected.extend([0, 0, 0, 0]);
+            } else {
+                expected.extend(filled);
+            }
+            let encoded = bincode::serde::encode_to_vec(&policy, config).unwrap();
+            assert_eq!(encoded, expected);
+        }
     }
 
     #[test]

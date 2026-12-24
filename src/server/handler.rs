@@ -10,7 +10,7 @@ use crate::types::{
     DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectorStatusReport, EndpointSources,
     EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, HostNetworkGroup,
     IndicatorLists, LabelDb, NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState,
-    RoundFilterReport, SignatureRules, SignatureStatusReport, TimeSeriesGenerationPolicy,
+    RoundFilterReport, SignatureRules, SignatureStatusReport, SiteMap, TimeSeriesGenerationPolicy,
     TimeSeriesUpdate, TrainingFilterReport, UpdateClusterRequest,
 };
 
@@ -592,6 +592,20 @@ pub trait Handler {
     /// Returns an error message if the request is not supported or the
     /// Central Manager refuses it.
     async fn get_quiet_endpoints(&self, _peer: &str) -> Result<QuietEndpoints, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers request `GetSiteMap` with the complete current site map of the
+    /// customer the node of agent `peer` belongs to.
+    ///
+    /// The map is empty for an engine that belongs to no customer. See
+    /// [`SiteMap`] for the contract it follows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager refuses it.
+    async fn get_site_map(&self, _peer: &str) -> Result<SiteMap, String> {
         Err("not supported".to_string())
     }
 

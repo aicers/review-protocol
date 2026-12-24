@@ -610,6 +610,22 @@ pub struct DetectionEvent {
     /// - For a [`Target::RawEvent`], it is `None`. The body's own `origin`, a
     ///   [`CaptureOrigin`](super::raw_event::CaptureOrigin), names the channel.
     pub origin: Option<DetectionOrigin>,
+    /// The site the detection belongs to, if it is known: the token of a site
+    /// in the [`SiteMap`](super::SiteMap) the engine received.
+    ///
+    /// This is a contract for producers; [`validate`](Self::validate) does not
+    /// check it.
+    ///
+    /// | Detection | `site` |
+    /// | --- | --- |
+    /// | About one network raw event | The site of that record |
+    /// | Network detection that groups raw events | The site the group was counted for. It can be present while `origin` is `None` because channels of one site are mixed |
+    /// | Time series detection whose subject is not a cluster | The policy's site in effect at the end of the window. `None` when the map has no such policy |
+    /// | [`DetectionModel::SourceConcentratedOutlier`] | The site it was counted for |
+    /// | Detection whose subject is a cluster | `None` |
+    /// | Detection from host records or about an endpoint | `None` |
+    /// | Any detection when the site is unknown or the engine has received no map | `None` |
+    pub site: Option<String>,
 }
 
 /// The part of a capture channel that a [`DetectionEvent`]'s `sensor` does not
@@ -3853,6 +3869,7 @@ mod tests {
             score: detail.distance,
             detail: Detail::WindowOutlier(detail),
             origin: None,
+            site: None,
         }
     }
 
@@ -3877,6 +3894,7 @@ mod tests {
             score: 0.75,
             detail: Detail::NonBrowser,
             origin: None,
+            site: None,
         }
     }
 
@@ -3904,6 +3922,7 @@ mod tests {
                 proto: 6,
             }),
             origin: None,
+            site: None,
         }
     }
 
@@ -6752,7 +6771,7 @@ mod tests {
     }
 
     #[test]
-    fn origin_is_not_validated_and_round_trips_through_json() {
+    fn origin_and_site_are_not_validated_and_round_trip_through_json() {
         for event in [subject(host()), raw_event_target(), endpoint_event()] {
             for (origin, json) in [
                 (None, "null"),
@@ -6771,20 +6790,23 @@ mod tests {
                     r#"{"input_port":"","channel_vlan":null}"#,
                 ),
             ] {
-                let event = DetectionEvent {
-                    origin,
-                    ..event.clone()
-                };
-                assert_eq!(event.validate(), Ok(()));
-                let encoded = serde_json::to_string(&event).expect("serializes");
-                assert!(
-                    encoded.ends_with(&format!(r#","origin":{json}}}"#)),
-                    "{encoded}"
-                );
-                assert_eq!(
-                    serde_json::from_str::<DetectionEvent>(&encoded).ok(),
-                    Some(event)
-                );
+                for (site, site_json) in [(None, "null"), (Some("seoul"), r#""seoul""#)] {
+                    let event = DetectionEvent {
+                        origin: origin.clone(),
+                        site: site.map(str::to_string),
+                        ..event.clone()
+                    };
+                    assert_eq!(event.validate(), Ok(()));
+                    let encoded = serde_json::to_string(&event).expect("serializes");
+                    assert!(
+                        encoded.ends_with(&format!(r#","origin":{json},"site":{site_json}}}"#)),
+                        "{encoded}"
+                    );
+                    assert_eq!(
+                        serde_json::from_str::<DetectionEvent>(&encoded).ok(),
+                        Some(event)
+                    );
+                }
             }
         }
     }
@@ -6813,22 +6835,22 @@ mod bincode_tests {
 
     /// The events of `test::detection_events()` as of tag `0.32.0` that carry
     /// no network body, each encoded and the encodings concatenated. They
-    /// predate `origin`.
+    /// predate `origin` and `site`.
     const RELEASED_EVENTS: &[u8] =
         include_bytes!("../../tests/fixtures/0.32.0/detection-events.bin");
 
     /// One raw event detection event per Netflow body of
     /// `raw_event::tests::bodies()` as of tag `0.32.0`, built by
     /// [`released_raw_event`], each encoded and the encodings concatenated. They
-    /// predate `origin`.
+    /// predate `origin` and `site`.
     const RELEASED_RAW_EVENTS: &[u8] =
         include_bytes!("../../tests/fixtures/0.32.0/raw-event-detection-events.bin");
 
     /// The raw event detection event [`released_raw_event`] builds for the
     /// `Http` body of `raw_event::tests::bodies()`, in the layout protocol
-    /// `0.67.0` gives the body and the event: the `0.32.0` capture of that
-    /// event with the six request header fields, `file_sha256` and `origin`
-    /// inserted after `state`, and an absent event `origin` appended.
+    /// `0.68.0` gives the event: the `0.32.0` capture of that event with the
+    /// six request header fields, `file_sha256` and `origin` inserted after
+    /// `state`, and an absent event `origin` and `site` appended.
     const HTTP_EVENT: &[u8] =
         include_bytes!("../../tests/fixtures/current/http-detection-event.bin");
 
@@ -6872,18 +6894,22 @@ mod bincode_tests {
             score: 0.75,
             detail: Detail::NonBrowser,
             origin: None,
+            site: None,
         }
     }
 
-    /// Checks that `events`, which have no `origin`, encode, one after
-    /// another, to `fixture` with one `00` after each event: the bytes captured
-    /// before protocol `0.67.0` appended `origin`.
+    /// Checks that `events`, which have no `origin` and no `site`, encode, one
+    /// after another, to `fixture` with `00 00` after each event: the bytes
+    /// captured before protocol `0.67.0` appended `origin` and protocol
+    /// `0.68.0` appended `site`.
     fn assert_encodes_to_released(events: &[DetectionEvent], fixture: &[u8]) {
         let mut rest = fixture;
         for (index, event) in events.iter().enumerate() {
             let mut bytes = encode(event);
             assert_eq!(&decode::<DetectionEvent>(&bytes), event);
-            assert_eq!(bytes.pop(), Some(0), "event {index}: {event:?}");
+            for field in ["site", "origin"] {
+                assert_eq!(bytes.pop(), Some(0), "{field} of event {index}: {event:?}");
+            }
             let Some((released, after)) = rest.split_at_checked(bytes.len()) else {
                 panic!("the fixture ends inside event {index}: {event:?}");
             };
@@ -6928,7 +6954,7 @@ mod bincode_tests {
     }
 
     #[test]
-    fn origin_is_the_last_field_and_independent_of_the_target() {
+    fn origin_and_site_are_the_last_fields_and_independent_of_the_target() {
         let tagged = DetectionOrigin {
             input_port: "0000:3b:00.0".to_string(),
             channel_vlan: Some(300),
@@ -6953,7 +6979,7 @@ mod bincode_tests {
         events.retain(|event| matches!(event.target, Target::Subject { .. }));
         let mut released = RELEASED_EVENTS;
         for event in events {
-            let len = encode(&event).len() - 1;
+            let len = encode(&event).len() - 2;
             let bytes = released.split_off(..len).expect("the event is captured");
             for (origin, origin_bytes) in [
                 (None, vec![0]),
@@ -6965,10 +6991,22 @@ mod bincode_tests {
                     origin,
                     ..event.clone()
                 };
-                let mut expected = bytes.to_vec();
-                expected.extend(origin_bytes);
-                assert_eq!(encode(&event), expected);
-                assert_eq!(decode::<DetectionEvent>(&expected), event);
+                // The bytes of protocol 0.67.0, which `site` follows.
+                let mut released = bytes.to_vec();
+                released.extend(origin_bytes);
+                for (site, site_bytes) in [
+                    (None, vec![0]),
+                    (Some("seoul"), vec![1, 5, b's', b'e', b'o', b'u', b'l']),
+                    (Some(""), vec![1, 0]),
+                ] {
+                    let event = DetectionEvent {
+                        site: site.map(str::to_string),
+                        ..event.clone()
+                    };
+                    let expected = [released.as_slice(), &site_bytes].concat();
+                    assert_eq!(encode(&event), expected);
+                    assert_eq!(decode::<DetectionEvent>(&expected), event);
+                }
             }
         }
     }
@@ -7007,7 +7045,8 @@ mod bincode_tests {
         assert_eq!(decode::<DetectionEvent>(HTTP_EVENT), events[0]);
 
         // These fields are the last bytes of the body, after `state`
-        // ("done"), and before the score, detail and the event's `origin`.
+        // ("done"), and before the score, detail and the event's `origin` and
+        // `site`.
         let RawEventBody::Http(http) = raw_event::tests::bodies()
             .into_iter()
             .find(|body| matches!(body, RawEventBody::Http(_)))
@@ -7029,7 +7068,7 @@ mod bincode_tests {
             http.origin.vlan,
         )));
         tail.extend(0.75_f64.to_le_bytes());
-        tail.extend([13, 0]);
+        tail.extend([13, 0, 0]);
         assert!(HTTP_EVENT.ends_with(&tail));
     }
 
@@ -7407,6 +7446,7 @@ mod bincode_tests {
                 score: 1.5,
                 detail: Detail::NonBrowser,
                 origin: None,
+                site: None,
             };
 
             let mut target = encode(&0_u32);
@@ -7419,7 +7459,7 @@ mod bincode_tests {
             expected.extend(target);
             expected.extend(encode(&1.5_f64));
             expected.extend(encode(&event.detail));
-            expected.push(0); // `origin: None`
+            expected.extend([0, 0]); // `origin: None`, `site: None`
             assert_eq!(encode(&event), expected);
             assert_eq!(decode::<DetectionEvent>(&expected), event);
         }
@@ -7465,6 +7505,7 @@ mod bincode_tests {
                 score: 0.0,
                 detail: Detail::TorExitNode,
                 origin: None,
+                site: None,
             };
             let Target::Subject { related_ips, .. } = &event.target else {
                 unreachable!("the event has a subject target");
@@ -7478,7 +7519,7 @@ mod bincode_tests {
             expected.extend(expected_window);
             expected.extend(encode(&0.0_f64));
             expected.extend(encode(&event.detail));
-            expected.push(0); // `origin: None`
+            expected.extend([0, 0]); // `origin: None`, `site: None`
             assert_eq!(encode(&event), expected);
             assert_eq!(decode::<DetectionEvent>(&expected), event);
         }
@@ -8064,6 +8105,14 @@ mod bincode_tests {
             assert!(matches!(events[index].target, Target::Subject { .. }));
         }
 
+        // Only the tagged one of them has a site.
+        let sites: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| Some((index, event.site.as_deref()?)))
+            .collect();
+        assert_eq!(sites, [(events.len() - 2, "seoul")]);
+
         // Every primary subject variant appears, by its encoded tag.
         let mut subjects = Vec::new();
         for event in &events {
@@ -8391,6 +8440,7 @@ mod bincode_tests {
             score: f64::INFINITY,
             detail: Detail::DnsCovertChannel,
             origin: None,
+            site: None,
         };
         assert!(event.validate().is_err());
         assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);

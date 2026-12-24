@@ -329,8 +329,8 @@ async fn get_indicator_lists_default_is_not_supported() {
     }
 }
 
-/// Answers the engine endpoint pulls with the `index`th list of each
-/// fixture, or refuses them.
+/// Answers the engine endpoint and site map pulls with the `index`th value of
+/// each fixture, or refuses them.
 struct EngineEndpointsHandler(Option<usize>);
 #[async_trait::async_trait]
 impl crate::server::Handler for EngineEndpointsHandler {
@@ -353,6 +353,43 @@ impl crate::server::Handler for EngineEndpointsHandler {
             .and_then(|index| crate::test::quiet_endpoints().get(index).cloned())
             .ok_or_else(|| "quiet list refused".to_string())
     }
+
+    async fn get_site_map(&self, peer: &str) -> Result<crate::types::SiteMap, String> {
+        assert_eq!(peer, "test-peer");
+        self.0
+            .and_then(|index| crate::test::site_maps().get(index).cloned())
+            .ok_or_else(|| "site map refused".to_string())
+    }
+}
+
+/// Request 66 delivers a full and an empty map, and a refusal, through the
+/// runner to the agent.
+#[tokio::test]
+async fn get_site_map_returns_handler_reply() {
+    for index in 0..2 {
+        run_test_with(EngineEndpointsHandler(Some(index)), |conn| async move {
+            assert_eq!(
+                Some(conn.get_site_map().await.unwrap()),
+                crate::test::site_maps().get(index).cloned()
+            );
+        })
+        .await;
+    }
+    run_test_with(EngineEndpointsHandler(None), |conn| async move {
+        assert_eq!(
+            rejection(conn.get_site_map().await.unwrap_err()),
+            "site map refused"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn get_site_map_default_is_not_supported() {
+    run_test_with(DefaultHandler, |conn| async move {
+        assert_not_supported(conn.get_site_map().await);
+    })
+    .await;
 }
 
 /// Requests 59 and 60 deliver each list, empty ones included, and a

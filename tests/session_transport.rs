@@ -52,6 +52,7 @@ fn detection_event(score: f64) -> review_protocol::types::DetectionEvent {
             proto: 6,
         }),
         origin: None,
+        site: None,
     }
 }
 
@@ -672,7 +673,7 @@ async fn connector_advertises_library_protocol() {
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.67.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.68.0")
     );
 }
 
@@ -832,7 +833,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.67.0".into())
+            Ok("0.68.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -3747,6 +3748,202 @@ async fn quiet_endpoint_command_reaches_authorized_agent_runner() {
     assert_eq!(handler.0.load(Ordering::SeqCst), 3);
 }
 
+/// Complete site maps, empty included, and their acknowledgement
+/// or rejection round-trip through the typed agent request stream.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn site_map_pushes_round_trip() {
+    use review_protocol::test::site_maps;
+
+    let mut pushes = site_maps();
+    assert!(
+        pushes
+            .iter()
+            .any(|map| *map == review_protocol::types::SiteMap::default())
+    );
+    let rejected = pushes.first().unwrap().clone();
+    pushes.push(rejected);
+    let rejected_index = pushes.len() - 1;
+    let (manager, _, _, mut incoming) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for (index, map) in pushes.iter().enumerate() {
+                let result = manager.send_site_map(map).await;
+                if index == rejected_index {
+                    assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if message == "map refused")
+                    );
+                } else {
+                    result.unwrap();
+                }
+            }
+        },
+        async {
+            for (index, map) in pushes.iter().enumerate() {
+                let mut stream = incoming.accept().await.unwrap();
+                let AgentRequest::SiteMap { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(&request, map);
+                let answer = if index == rejected_index {
+                    Err("map refused".into())
+                } else {
+                    Ok(())
+                };
+                reply.respond(answer).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
+/// Agent request 30 reaches an authorized runner's handler under
+/// `common.site_map`, and a handler that does not implement it
+/// answers not supported.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn site_map_command_reaches_authorized_agent_runner() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use oinq::frame::{FramedReader, FramedWriter};
+    use review_protocol::{
+        auth::{AuthorizationContext, PeerContext},
+        request::Handler,
+        service_id,
+        test::site_maps,
+        types::SiteMap,
+    };
+
+    struct Policy;
+    impl review_protocol::auth::AuthorizerV2 for Policy {
+        fn authorize_with_context(
+            &self,
+            _context: &AuthorizationContext,
+            service: &review_protocol::service_id::ServiceId,
+        ) -> Result<(), review_protocol::auth::AuthorizationError> {
+            assert_eq!(*service, service_id::COMMON_SITE_MAP);
+            Ok(())
+        }
+    }
+
+    struct CountingHandler(AtomicUsize, Vec<SiteMap>);
+    #[async_trait::async_trait]
+    impl Handler for CountingHandler {
+        async fn site_map(&mut self, map: SiteMap) -> Result<(), String> {
+            let index = self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(Some(&map), self.1.get(index));
+            if index == 2 {
+                Err("map rejected".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct DefaultHandler;
+    #[async_trait::async_trait]
+    impl Handler for DefaultHandler {}
+
+    let mut pushes = site_maps();
+    pushes.push(pushes.first().unwrap().clone());
+    let expected = |index: usize| -> Result<(), String> {
+        if index == 2 {
+            Err("map rejected".into())
+        } else {
+            Ok(())
+        }
+    };
+    let context = AuthorizationContext::from_peer_context(&PeerContext::new("manager"));
+    let policy = Policy;
+
+    let mut handler = CountingHandler(AtomicUsize::new(0), pushes.clone());
+    let mut default = DefaultHandler;
+    for supported in [true, false] {
+        let (_, mut incoming, manager, _) = raw_sessions(SessionOptions::legacy_compatible()).await;
+        let (send, recv) = manager.open_bi().await.unwrap();
+        let limit = FrameLimit::new(1024).unwrap();
+        let mut writer = FramedWriter::new(send, limit);
+        let mut reader = FramedReader::new(recv, limit);
+        let ((), ()) = tokio::join!(
+            async {
+                for (index, map) in pushes.iter().enumerate() {
+                    writer.start((30_u32.to_le_bytes(), map)).unwrap();
+                    writer.flush().await.unwrap();
+                    let answer = reader
+                        .read()
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .decode::<Result<(), String>>()
+                        .unwrap();
+                    if supported {
+                        assert_eq!(answer, expected(index));
+                    } else {
+                        assert_eq!(answer, Err("not supported".to_string()));
+                    }
+                }
+                writer.into_inner().finish().unwrap();
+            },
+            async {
+                let stream = incoming.accept().await.unwrap();
+                if supported {
+                    stream
+                        .run_authorized(&mut handler, &context, &policy)
+                        .await
+                        .unwrap();
+                } else {
+                    stream
+                        .run_authorized(&mut default, &context, &policy)
+                        .await
+                        .unwrap();
+                }
+            }
+        );
+    }
+    assert_eq!(handler.0.load(Ordering::SeqCst), 3);
+}
+
+/// The site map pull, request 66, reaches the manager's request stream, and the
+/// manager's answers, the empty map included, and rejections reach the agent
+/// intact.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn site_map_pull_round_trips() {
+    let mut answers: Vec<Result<_, String>> = review_protocol::test::site_maps()
+        .into_iter()
+        .map(Ok)
+        .collect();
+    answers.push(Err("no map".to_string()));
+    let (_, mut incoming, agent, _) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for answer in &answers {
+                let result = agent.get_site_map().await;
+                match answer {
+                    Ok(map) => assert_eq!(&result.unwrap(), map),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+        },
+        async {
+            for answer in &answers {
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::GetSiteMap { request: (), reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                reply.respond(answer.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
 /// The engine endpoint and quiet endpoint pulls, requests 59 and 60, reach
 /// the manager's request stream, and the manager's answers, empty lists
 /// included, and rejections reach the engine intact.
@@ -3825,7 +4022,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         previous::ServerListenerOptions {
             transport: previous::ServerTransportOptions::default(),
             session: previous::SessionOptions::legacy_compatible(),
-            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.67.0").unwrap(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.68.0").unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -3842,7 +4039,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         async { listener.accept().await.unwrap().unwrap().handshake().await },
         connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
-    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.67.0");
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.68.0");
     assert!(client.is_ok());
 }
 
