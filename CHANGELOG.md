@@ -5,6 +5,16 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.53.0](https://github.com/aicers/review-protocol/compare/0.52.0...0.53.0) - 2026-12-24
+
+### Added
+
+- [**breaking**] add the site map, site lookup and site fields to detection, policy and DAI messages ([#476](https://github.com/aicers/review-protocol/pull/476))
+
+### Other
+
+- update shared instruction blocks to 0.7.4 ([#473](https://github.com/aicers/review-protocol/pull/473))
+
 ## [0.52.0](https://github.com/aicers/review-protocol/compare/0.51.0...0.52.0) - 2026-12-24
 
 ### Added
