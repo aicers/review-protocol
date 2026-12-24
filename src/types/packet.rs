@@ -550,7 +550,7 @@ pub struct PacketLosses {
 ///   [`PacketFilePart::sha256`], in Base64.
 ///
 /// The `Debug` output shows no part URL; see [`PacketUploadUrl`].
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PacketUploadRequest {
     /// The ID of the sensor job.
     pub job_id: Uuid,
@@ -564,7 +564,7 @@ pub struct PacketUploadRequest {
 }
 
 /// The URL that one part of a [`PacketFile`] is uploaded to.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PacketPartUrl {
     /// The part number, counted from 1 in the order of [`PacketFile::parts`].
     pub number: u32,
@@ -578,9 +578,9 @@ pub struct PacketPartUrl {
 /// be logged. [`Debug`] is hand-written and prints `<redacted>`. It is
 /// serialized as a plain string.
 ///
-/// Equality compares messages, as in tests. It is not constant-time and must
-/// not authenticate anything.
-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+/// It does not implement [`PartialEq`], and neither do the types that contain
+/// it, because the derived comparison of a secret is not constant-time.
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(transparent)]
 pub struct PacketUploadUrl(String);
 
@@ -626,15 +626,21 @@ mod tests {
         bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
     }
 
-    /// Checks that `value` survives a bincode and a JSON round trip.
-    fn round_trip<T: Debug + DeserializeOwned + PartialEq + Serialize>(value: &T) {
+    /// Returns `value` after a bincode and after a JSON round trip.
+    fn decoded<T: DeserializeOwned + Serialize>(value: &T) -> [T; 2] {
         let bytes = encode(value);
-        let (decoded, used): (T, usize) =
+        let (from_bincode, used) =
             bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).unwrap();
         assert_eq!(used, bytes.len());
-        assert_eq!(&decoded, value);
         let json = serde_json::to_vec(value).unwrap();
-        assert_eq!(&serde_json::from_slice::<T>(&json).unwrap(), value);
+        [from_bincode, serde_json::from_slice(&json).unwrap()]
+    }
+
+    /// Checks that `value` survives a bincode and a JSON round trip.
+    fn round_trip<T: Debug + DeserializeOwned + PartialEq + Serialize>(value: &T) {
+        for decoded in decoded(value) {
+            assert_eq!(&decoded, value);
+        }
     }
 
     #[test]
@@ -647,7 +653,14 @@ mod tests {
         test::packet_extraction_requests()
             .iter()
             .for_each(round_trip);
-        test::packet_upload_requests().iter().for_each(round_trip);
+        for request in test::packet_upload_requests() {
+            for decoded in decoded(&request) {
+                assert_eq!(
+                    test::packet_upload_fields(&decoded),
+                    test::packet_upload_fields(&request)
+                );
+            }
+        }
         // The one list that no fixture leaves empty.
         round_trip(&PacketFile {
             size: 0,

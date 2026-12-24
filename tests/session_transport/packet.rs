@@ -15,6 +15,16 @@ use uuid::Uuid;
 
 use super::sessions;
 
+/// The argument of an upload, which this test compares field by field.
+#[derive(Clone, Debug)]
+struct Upload(PacketUploadRequest);
+
+impl PartialEq for Upload {
+    fn eq(&self, other: &Self) -> bool {
+        test::packet_upload_fields(&self.0) == test::packet_upload_fields(&other.0)
+    }
+}
+
 /// One packet request with its argument.
 #[derive(Clone, Debug, PartialEq)]
 enum Request {
@@ -25,7 +35,7 @@ enum Request {
     StorageStatus,
     StartExtraction(PacketExtractionRequest),
     ExtractionStatus(Uuid),
-    Upload(PacketUploadRequest),
+    Upload(Upload),
     Cancel(Uuid),
 }
 
@@ -53,7 +63,7 @@ impl Request {
             Self::ExtractionStatus(id) => {
                 manager.packet_extraction_status(*id).await.map(Answer::Job)
             }
-            Self::Upload(request) => manager.upload_packets(request).await.map(done),
+            Self::Upload(Upload(request)) => manager.upload_packets(request).await.map(done),
             Self::Cancel(id) => manager.cancel_packet_extraction(*id).await.map(done),
         }
     }
@@ -117,7 +127,7 @@ fn exchanges() -> Vec<(Request, Answer)> {
     exchanges.extend(
         test::packet_upload_requests()
             .into_iter()
-            .map(Request::Upload)
+            .map(|request| Request::Upload(Upload(request)))
             .map(done),
     );
     exchanges.push(done(Request::Cancel(id(3))));
@@ -192,7 +202,7 @@ impl Handler for Sensor {
     }
 
     async fn upload_packets(&mut self, request: PacketUploadRequest) -> Result<(), String> {
-        self.done(Request::Upload(request))
+        self.done(Request::Upload(Upload(request)))
     }
 
     async fn cancel_packet_extraction(&mut self, job_id: Uuid) -> Result<(), String> {
@@ -334,7 +344,7 @@ async fn packet_requests_reach_the_typed_request_stream() {
                         respond!(Request::ExtractionStatus(request), reply, expected, answer, Answer::Job(value) => value);
                     }
                     AgentRequest::UploadPackets { request, reply } => {
-                        respond!(Request::Upload(request), reply, expected, answer, Answer::Done => ());
+                        respond!(Request::Upload(Upload(request)), reply, expected, answer, Answer::Done => ());
                     }
                     AgentRequest::CancelPacketExtraction { request, reply } => {
                         respond!(Request::Cancel(request), reply, expected, answer, Answer::Done => ());

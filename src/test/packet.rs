@@ -390,3 +390,22 @@ pub fn packet_upload_requests() -> Vec<PacketUploadRequest> {
         },
     ]
 }
+
+/// Returns every field of `request`, with the URLs exposed, so that tests can
+/// compare two upload requests, which do not implement [`PartialEq`].
+#[must_use]
+pub fn packet_upload_fields(
+    request: &PacketUploadRequest,
+) -> (Uuid, &str, &[String], Vec<(u32, &str)>) {
+    let PacketUploadRequest {
+        job_id,
+        store,
+        addresses,
+        parts,
+    } = request;
+    let parts = parts
+        .iter()
+        .map(|PacketPartUrl { number, url }| (*number, url.expose()))
+        .collect();
+    (*job_id, store, addresses, parts)
+}
