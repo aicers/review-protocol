@@ -443,7 +443,9 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// `0.65.0` appends one event per time-series detection model, in model order
 /// and each built per its model's producer contract: `WindowClusterNovelty`
 /// on a cluster, and `WindowClusterShift`, `TimeOfWeekDeviation` and
-/// `TimeSeriesFirstSeen` on hosts.
+/// `TimeSeriesFirstSeen` on hosts. Protocol `0.67.0` appends two host-subject
+/// events that name the capture channel in `origin`, one with a channel VLAN
+/// tag and one without; `origin` is `None` in every other event.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -451,12 +453,13 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
 
     use crate::types::{
         ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, Detail,
-        DetectionEvent, DetectionModel, EndpointRole, EventCategory, ExternalDdosDetail,
-        FarOutlierDetail, FtpBruteForceDetail, LabelDbMatchDetail, LdapBruteForceDetail,
-        MultiHostPortScanDetail, PortScanDetail, PrimarySubject, RawEventBody, RawEventKind,
-        RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail, RogueDhcpServerDetail,
-        SignatureMatchDetail, SignatureSource, SlotDeviation, Target, ThreatRole, TimeWindow,
-        UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail, raw_event,
+        DetectionEvent, DetectionModel, DetectionOrigin, EndpointRole, EventCategory,
+        ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, LabelDbMatchDetail,
+        LdapBruteForceDetail, MultiHostPortScanDetail, PortScanDetail, PrimarySubject,
+        RawEventBody, RawEventKind, RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail,
+        RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource, SlotDeviation, Target,
+        ThreatRole, TimeWindow, UnusualDestinationPatternDetail, WatchlistMatchDetail,
+        WindowOutlierDetail, raw_event,
     };
 
     const ENDPOINT_ID: &str = "3c9e5b2a-7d41-4f86-b0a3-e5d2c8f17a64";
@@ -482,6 +485,14 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         resp_pkts: 4,
         orig_l2_bytes: 200,
         resp_l2_bytes: 400,
+        continued: true,
+        orig_missed_bytes: 5,
+        resp_missed_bytes: 6,
+        origin: raw_event::CaptureOrigin {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan: Some(100),
+            vlan: Some(200),
+        },
     });
     let ftp_conn = || {
         let RawEventBody::Conn(mut body) = conn.clone() else {
@@ -527,6 +538,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         },
         score,
         detail,
+        origin: None,
     };
     let subject = |offset: i128,
                    sensor: Option<&str>,
@@ -549,6 +561,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         },
         score,
         detail,
+        origin: None,
     };
 
     let mut events = vec![
@@ -872,6 +885,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 truncated: 4,
                 pcap_truncated: Some(17),
             }),
+            origin: None,
         },
         DetectionEvent {
             time: at(-7_200_000_000_000),
@@ -897,6 +911,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 truncated: 0,
                 pcap_truncated: None,
             }),
+            origin: None,
         },
         // Appended with protocol 0.52.0; its sensor is the endpoint id.
         subject(
@@ -1026,10 +1041,14 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                         sender_ip: "192.0.2.9".parse().unwrap(),
                         target_mac: [255; 6],
                         target_ip: "192.0.2.9".parse().unwrap(),
-                        vlan: Some(0),
                         eth_src_mac: Some([6, 5, 4, 3, 2, 1]),
                         eth_dst_mac: None,
                         gratuitous: true,
+                        origin: raw_event::CaptureOrigin {
+                            input_port: "0000:3b:00.1".to_string(),
+                            channel_vlan: None,
+                            vlan: Some(300),
+                        },
                     },
                     representative_time: i64::try_from(BASE).unwrap(),
                     arp_count: u64::MAX,
@@ -1114,6 +1133,18 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     events.extend(clustering_detection_events());
     events.extend(endpoint_detection_events());
     events.extend(time_series_detection_events());
+    let from_one_channel = events
+        .iter()
+        .find(|event| matches!(event.detail, Detail::WatchlistMatch(_)))
+        .cloned()
+        .expect("the batch contains a watchlist detection from one sensor");
+    events.extend([Some(100), None].map(|channel_vlan| DetectionEvent {
+        origin: Some(DetectionOrigin {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan,
+        }),
+        ..from_one_channel.clone()
+    }));
     events
 }
 
@@ -1160,6 +1191,7 @@ fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
                 },
                 score,
                 detail,
+                origin: None,
             }
         };
 
@@ -1480,6 +1512,7 @@ fn endpoint_detection_events() -> Vec<crate::types::DetectionEvent> {
             target: Target::RawEvent { time, body },
             score,
             detail,
+            origin: None,
         }
     };
     vec![
@@ -1562,6 +1595,7 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
         target,
         score,
         detail,
+        origin: None,
     };
 
     let rounds = 4;
@@ -1591,6 +1625,10 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
                     resp_pkts: 0,
                     orig_l2_bytes: 60,
                     resp_l2_bytes: 0,
+                    continued: false,
+                    orig_missed_bytes: 0,
+                    resp_missed_bytes: 0,
+                    origin: raw_event::CaptureOrigin::default(),
                 }),
             },
             score: f64::from(rounds),
@@ -1608,6 +1646,7 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
                 ],
                 truncated_in_pattern: 1,
             }),
+            origin: None,
         },
         subject_event(
             "sensor-2",
@@ -1771,6 +1810,7 @@ fn host_detection_events() -> Vec<crate::types::DetectionEvent> {
         target,
         score: 0.9,
         detail,
+        origin: None,
     };
 
     vec![

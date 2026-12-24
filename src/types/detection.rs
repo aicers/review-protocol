@@ -593,6 +593,39 @@ pub struct DetectionEvent {
     pub score: f64,
     /// The model-specific detail.
     pub detail: Detail,
+    /// The capture channel all the raw events the detection covers came from,
+    /// if there is one such channel. `sensor` names its sensor.
+    ///
+    /// This is a contract for producers; [`validate`](Self::validate) does not
+    /// check it.
+    ///
+    /// - For a [`Target::Subject`], it is `Some` only when every raw event the
+    ///   detection covers came from the same sensor and the same channel, and
+    ///   `sensor` names that sensor. It is `None` when channels are mixed.
+    /// - It is `None` when `sensor` is absent or is not a network sensor, as in
+    ///   [`DetectionModel::EndpointTelemetryGap`], where it is an endpoint id.
+    /// - It is `None` for models that do not track the channel of the raw
+    ///   events they group: the time-series and clustering models with a
+    ///   [`Target::Subject`].
+    /// - For a [`Target::RawEvent`], it is `None`. The body's own `origin`, a
+    ///   [`CaptureOrigin`](super::raw_event::CaptureOrigin), names the channel.
+    pub origin: Option<DetectionOrigin>,
+}
+
+/// The part of a capture channel that a [`DetectionEvent`]'s `sensor` does not
+/// name.
+///
+/// The sensor, `input_port` and `channel_vlan` together identify a capture
+/// channel. Both fields mean the same as in
+/// [`CaptureOrigin`](super::raw_event::CaptureOrigin).
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct DetectionOrigin {
+    /// The device name of the sensor's input port, e.g. `0000:3b:00.0`. Empty
+    /// when there is none, as for imported data.
+    pub input_port: String,
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag, else `None`.
+    pub channel_vlan: Option<u16>,
 }
 
 /// What a [`DetectionEvent`] is about.
@@ -2944,6 +2977,10 @@ mod tests {
             resp_pkts: 4,
             orig_l2_bytes: 200,
             resp_l2_bytes: 400,
+            continued: true,
+            orig_missed_bytes: 5,
+            resp_missed_bytes: 6,
+            origin: raw_event::tests::origin(1),
         })
     }
 
@@ -3815,6 +3852,7 @@ mod tests {
             },
             score: detail.distance,
             detail: Detail::WindowOutlier(detail),
+            origin: None,
         }
     }
 
@@ -3838,6 +3876,7 @@ mod tests {
             },
             score: 0.75,
             detail: Detail::NonBrowser,
+            origin: None,
         }
     }
 
@@ -3864,6 +3903,7 @@ mod tests {
                 resp_ports: vec![22],
                 proto: 6,
             }),
+            origin: None,
         }
     }
 
@@ -6712,6 +6752,44 @@ mod tests {
     }
 
     #[test]
+    fn origin_is_not_validated_and_round_trips_through_json() {
+        for event in [subject(host()), raw_event_target(), endpoint_event()] {
+            for (origin, json) in [
+                (None, "null"),
+                (
+                    Some(DetectionOrigin {
+                        input_port: "0000:3b:00.0".to_string(),
+                        channel_vlan: Some(300),
+                    }),
+                    r#"{"input_port":"0000:3b:00.0","channel_vlan":300}"#,
+                ),
+                (
+                    Some(DetectionOrigin {
+                        input_port: String::new(),
+                        channel_vlan: None,
+                    }),
+                    r#"{"input_port":"","channel_vlan":null}"#,
+                ),
+            ] {
+                let event = DetectionEvent {
+                    origin,
+                    ..event.clone()
+                };
+                assert_eq!(event.validate(), Ok(()));
+                let encoded = serde_json::to_string(&event).expect("serializes");
+                assert!(
+                    encoded.ends_with(&format!(r#","origin":{json}}}"#)),
+                    "{encoded}"
+                );
+                assert_eq!(
+                    serde_json::from_str::<DetectionEvent>(&encoded).ok(),
+                    Some(event)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn error_is_a_std_error() {
         fn assert_error<E: std::error::Error + Send + Sync + 'static>() {}
         assert_error::<DetectionEventError>();
@@ -6733,21 +6811,24 @@ mod bincode_tests {
     use super::*;
     use crate::types::raw_event;
 
-    /// `test::detection_events()` as of tag `0.32.0`, each event encoded and
-    /// the encodings concatenated.
+    /// The events of `test::detection_events()` as of tag `0.32.0` that carry
+    /// no network body, each encoded and the encodings concatenated. They
+    /// predate `origin`.
     const RELEASED_EVENTS: &[u8] =
         include_bytes!("../../tests/fixtures/0.32.0/detection-events.bin");
 
-    /// One raw event detection event per network and Netflow body of
+    /// One raw event detection event per Netflow body of
     /// `raw_event::tests::bodies()` as of tag `0.32.0`, built by
-    /// [`released_raw_event`], each encoded and the encodings concatenated.
+    /// [`released_raw_event`], each encoded and the encodings concatenated. They
+    /// predate `origin`.
     const RELEASED_RAW_EVENTS: &[u8] =
         include_bytes!("../../tests/fixtures/0.32.0/raw-event-detection-events.bin");
 
     /// The raw event detection event [`released_raw_event`] builds for the
     /// `Http` body of `raw_event::tests::bodies()`, in the layout protocol
-    /// `0.53.0` gives the body: the `0.32.0` capture of that event with the
-    /// six request header fields inserted after `state`.
+    /// `0.67.0` gives the body and the event: the `0.32.0` capture of that
+    /// event with the six request header fields, `file_sha256` and `origin`
+    /// inserted after `state`, and an absent event `origin` appended.
     const HTTP_EVENT: &[u8] =
         include_bytes!("../../tests/fixtures/current/http-detection-event.bin");
 
@@ -6790,80 +6871,23 @@ mod bincode_tests {
             },
             score: 0.75,
             detail: Detail::NonBrowser,
+            origin: None,
         }
     }
 
-    /// Returns whether a body's variant was released with its current
-    /// fields: every network and Netflow body except `Http` and `Dns`. Sysmon
-    /// bodies gained their header in protocol `0.52.0`, log bodies are new, and
-    /// `Http` gained six request header fields in protocol `0.53.0`, and
-    /// `Dns` gained structured records in protocol `0.57.0`.
-    fn released_unchanged(body: &RawEventBody) -> bool {
-        match body {
-            RawEventBody::Conn(_)
-            | RawEventBody::Rdp(_)
-            | RawEventBody::Smtp(_)
-            | RawEventBody::Ntlm(_)
-            | RawEventBody::Kerberos(_)
-            | RawEventBody::Ssh(_)
-            | RawEventBody::DceRpc(_)
-            | RawEventBody::Ftp(_)
-            | RawEventBody::Mqtt(_)
-            | RawEventBody::Ldap(_)
-            | RawEventBody::Tls(_)
-            | RawEventBody::Smb(_)
-            | RawEventBody::Nfs(_)
-            | RawEventBody::Bootp(_)
-            | RawEventBody::Dhcp(_)
-            | RawEventBody::Radius(_)
-            | RawEventBody::MalformedDns(_)
-            | RawEventBody::Icmp(_)
-            | RawEventBody::Netflow5(_)
-            | RawEventBody::Netflow9(_) => true,
-            RawEventBody::Dns(_)
-            | RawEventBody::Http(_)
-            | RawEventBody::ProcessCreate(_)
-            | RawEventBody::FileCreateTime(_)
-            | RawEventBody::NetworkConnect(_)
-            | RawEventBody::ProcessTerminate(_)
-            | RawEventBody::ImageLoad(_)
-            | RawEventBody::FileCreate(_)
-            | RawEventBody::RegistryValueSet(_)
-            | RawEventBody::RegistryKeyRename(_)
-            | RawEventBody::FileCreateStreamHash(_)
-            | RawEventBody::PipeEvent(_)
-            | RawEventBody::DnsQuery(_)
-            | RawEventBody::FileDelete(_)
-            | RawEventBody::ProcessTamper(_)
-            | RawEventBody::FileDeleteDetected(_)
-            | RawEventBody::DriverLoad(_)
-            | RawEventBody::CreateRemoteThread(_)
-            | RawEventBody::RawAccessRead(_)
-            | RawEventBody::ProcessAccess(_)
-            | RawEventBody::RegistryObjectAddDel(_)
-            | RawEventBody::WindowsEventLog(_)
-            | RawEventBody::Journald(_)
-            | RawEventBody::Auditd(_)
-            | RawEventBody::Arp(_)
-            | RawEventBody::SysmonServiceStateChange(_)
-            | RawEventBody::SysmonConfigChange(_)
-            | RawEventBody::SysmonError(_)
-            | RawEventBody::Amsi(_)
-            | RawEventBody::Etw(_)
-            | RawEventBody::EndpointVerdict(_) => false,
-        }
-    }
-
-    /// Checks that `events` encode, one after another, to exactly `fixture`.
-    fn assert_encodes_to(events: &[DetectionEvent], fixture: &[u8]) {
+    /// Checks that `events`, which have no `origin`, encode, one after
+    /// another, to `fixture` with one `00` after each event: the bytes captured
+    /// before protocol `0.67.0` appended `origin`.
+    fn assert_encodes_to_released(events: &[DetectionEvent], fixture: &[u8]) {
         let mut rest = fixture;
         for (index, event) in events.iter().enumerate() {
-            let bytes = encode(event);
+            let mut bytes = encode(event);
+            assert_eq!(&decode::<DetectionEvent>(&bytes), event);
+            assert_eq!(bytes.pop(), Some(0), "event {index}: {event:?}");
             let Some((released, after)) = rest.split_at_checked(bytes.len()) else {
                 panic!("the fixture ends inside event {index}: {event:?}");
             };
             assert_eq!(bytes, released, "event {index}: {event:?}");
-            assert_eq!(&decode::<DetectionEvent>(released), event);
             rest = after;
         }
         assert!(rest.is_empty(), "the fixture holds more events");
@@ -6883,25 +6907,82 @@ mod bincode_tests {
             })
         ));
         events.truncate(crate::test::RELEASED_DETECTION_EVENTS);
-        assert_encodes_to(&events, RELEASED_EVENTS);
+        // The others carry a network body, whose bytes protocol 0.67.0 changes.
+        events.retain(|event| matches!(event.target, Target::Subject { .. }));
+        assert_eq!(events.len(), 10);
+        assert_encodes_to_released(&events, RELEASED_EVENTS);
     }
 
     #[test]
     fn released_raw_event_bodies_keep_their_bytes() {
         let events: Vec<_> = raw_event::tests::bodies()
             .into_iter()
-            .filter(released_unchanged)
+            .filter(|body| matches!(body, RawEventBody::Netflow5(_) | RawEventBody::Netflow9(_)))
             .map(released_raw_event)
             .collect();
-        assert_eq!(events.len(), 20);
+        assert_eq!(events.len(), 2);
         for event in &events {
             assert_eq!(event.validate(), Ok(()));
         }
-        // The captured DNS detection event occupies 108..230. Leave its old
-        // bytes pinned, and compare every other event without an old decoder.
-        let mut unchanged = RELEASED_RAW_EVENTS[..108].to_vec();
-        unchanged.extend_from_slice(&RELEASED_RAW_EVENTS[230..]);
-        assert_encodes_to(&events, &unchanged);
+        assert_encodes_to_released(&events, RELEASED_RAW_EVENTS);
+    }
+
+    #[test]
+    fn origin_is_the_last_field_and_independent_of_the_target() {
+        let tagged = DetectionOrigin {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan: Some(300),
+        };
+        let mut tagged_bytes = vec![1, 12];
+        tagged_bytes.extend(b"0000:3b:00.0");
+        tagged_bytes.extend([1, 0xfb, 0x2c, 0x01]);
+        let untagged = DetectionOrigin {
+            channel_vlan: None,
+            ..tagged.clone()
+        };
+        let mut untagged_bytes = vec![1, 12];
+        untagged_bytes.extend(b"0000:3b:00.0");
+        untagged_bytes.push(0);
+        let no_port = DetectionOrigin {
+            input_port: String::new(),
+            channel_vlan: None,
+        };
+
+        let mut events = crate::test::detection_events();
+        events.truncate(crate::test::RELEASED_DETECTION_EVENTS);
+        events.retain(|event| matches!(event.target, Target::Subject { .. }));
+        let mut released = RELEASED_EVENTS;
+        for event in events {
+            let len = encode(&event).len() - 1;
+            let bytes = released.split_off(..len).expect("the event is captured");
+            for (origin, origin_bytes) in [
+                (None, vec![0]),
+                (Some(tagged.clone()), tagged_bytes.clone()),
+                (Some(untagged.clone()), untagged_bytes.clone()),
+                (Some(no_port.clone()), vec![1, 0, 0]),
+            ] {
+                let event = DetectionEvent {
+                    origin,
+                    ..event.clone()
+                };
+                let mut expected = bytes.to_vec();
+                expected.extend(origin_bytes);
+                assert_eq!(encode(&event), expected);
+                assert_eq!(decode::<DetectionEvent>(&expected), event);
+            }
+        }
+    }
+
+    #[test]
+    fn network_bodies_round_trip_in_a_detection_event() {
+        for body in raw_event::tests::network_bodies()
+            .into_iter()
+            .chain(raw_event::tests::network_bodies_with_unknown_values())
+        {
+            let event = released_raw_event(body);
+            assert_eq!(event.validate(), Ok(()));
+            assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+        }
     }
 
     #[test]
@@ -6914,7 +6995,7 @@ mod bincode_tests {
     }
 
     #[test]
-    fn http_body_encodes_its_request_headers_after_state() {
+    fn http_body_encodes_its_later_fields_after_state() {
         let events: Vec<_> = raw_event::tests::bodies()
             .into_iter()
             .filter(|body| matches!(body, RawEventBody::Http(_)))
@@ -6922,10 +7003,11 @@ mod bincode_tests {
             .collect();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].validate(), Ok(()));
-        assert_encodes_to(&events, HTTP_EVENT);
+        assert_eq!(encode(&events[0]), HTTP_EVENT);
+        assert_eq!(decode::<DetectionEvent>(HTTP_EVENT), events[0]);
 
-        // The six fields are the last bytes of the body, after `state`
-        // ("done"), and before the score and detail.
+        // These fields are the last bytes of the body, after `state`
+        // ("done"), and before the score, detail and the event's `origin`.
         let RawEventBody::Http(http) = raw_event::tests::bodies()
             .into_iter()
             .find(|body| matches!(body, RawEventBody::Http(_)))
@@ -6940,8 +7022,14 @@ mod bincode_tests {
         tail.extend(encode(&http.accept_encoding));
         tail.extend(encode(&http.accept_language));
         tail.extend(encode(&http.pragma));
+        tail.extend(encode(&http.file_sha256));
+        tail.extend(encode(&(
+            &http.origin.input_port,
+            http.origin.channel_vlan,
+            http.origin.vlan,
+        )));
         tail.extend(0.75_f64.to_le_bytes());
-        tail.push(13);
+        tail.extend([13, 0]);
         assert!(HTTP_EVENT.ends_with(&tail));
     }
 
@@ -7318,6 +7406,7 @@ mod bincode_tests {
                 },
                 score: 1.5,
                 detail: Detail::NonBrowser,
+                origin: None,
             };
 
             let mut target = encode(&0_u32);
@@ -7330,6 +7419,7 @@ mod bincode_tests {
             expected.extend(target);
             expected.extend(encode(&1.5_f64));
             expected.extend(encode(&event.detail));
+            expected.push(0); // `origin: None`
             assert_eq!(encode(&event), expected);
             assert_eq!(decode::<DetectionEvent>(&expected), event);
         }
@@ -7374,6 +7464,7 @@ mod bincode_tests {
                 },
                 score: 0.0,
                 detail: Detail::TorExitNode,
+                origin: None,
             };
             let Target::Subject { related_ips, .. } = &event.target else {
                 unreachable!("the event has a subject target");
@@ -7387,6 +7478,7 @@ mod bincode_tests {
             expected.extend(expected_window);
             expected.extend(encode(&0.0_f64));
             expected.extend(encode(&event.detail));
+            expected.push(0); // `origin: None`
             assert_eq!(encode(&event), expected);
             assert_eq!(decode::<DetectionEvent>(&expected), event);
         }
@@ -7553,6 +7645,7 @@ mod bincode_tests {
                         );
                         assert_eq!(decode::<ArpDhcpLease>(&encode(lease)), *lease);
                     }
+                    let arp = &detail.representative;
                     let mut expected = vec![24];
                     expected.extend(encode(&(
                         detail.lease_conflict,
@@ -7562,7 +7655,22 @@ mod bincode_tests {
                         &detail.expected_macs,
                         &detail.lease,
                         detail.eth_src_mac_differs,
-                        &detail.representative,
+                        (
+                            arp.start_time,
+                            arp.op,
+                            arp.sender_mac,
+                            arp.sender_ip,
+                            arp.target_mac,
+                            arp.target_ip,
+                            arp.eth_src_mac,
+                            arp.eth_dst_mac,
+                            arp.gratuitous,
+                            (
+                                &arp.origin.input_port,
+                                arp.origin.channel_vlan,
+                                arp.origin.vlan,
+                            ),
+                        ),
                         detail.representative_time,
                         detail.arp_count,
                         detail.reply_count,
@@ -7940,6 +8048,22 @@ mod bincode_tests {
             .collect();
         assert_eq!(pcap_truncated, [true, false]);
 
+        // Only the last two events name a capture channel, one with a channel
+        // tag and one without. Both name a sensor and cover raw events.
+        let channels: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| Some((index, event.origin.as_ref()?.channel_vlan)))
+            .collect();
+        assert_eq!(
+            channels,
+            [(events.len() - 2, Some(100)), (events.len() - 1, None)]
+        );
+        for (index, _) in channels {
+            assert_eq!(events[index].sensor.as_deref(), Some("sensor-1"));
+            assert!(matches!(events[index].target, Target::Subject { .. }));
+        }
+
         // Every primary subject variant appears, by its encoded tag.
         let mut subjects = Vec::new();
         for event in &events {
@@ -7966,13 +8090,17 @@ mod bincode_tests {
         // Every detail variant appears, by its encoded tag; the three signature
         // events, two ARP/DHCP events, three indicator/agentic events, six
         // host events, four raw-event clustering events, two endpoint
-        // verdict/binary events and four time-series events follow it.
+        // verdict/binary events and four time-series events follow it, then the
+        // two watchlist events that name a capture channel.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
             .collect();
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
-        assert_eq!(appended, (21..45).map(Some).collect::<Vec<_>>());
+        assert_eq!(
+            appended,
+            (21..45).chain([0, 0]).map(Some).collect::<Vec<_>>()
+        );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
@@ -8262,6 +8390,7 @@ mod bincode_tests {
             },
             score: f64::INFINITY,
             detail: Detail::DnsCovertChannel,
+            origin: None,
         };
         assert!(event.validate().is_err());
         assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);

@@ -69,6 +69,7 @@ fn fixture_event(cluster_id: u32, score: f64) -> DetectionEvent {
         },
         score,
         detail: Detail::LockyRansomware,
+        origin: None,
     }
 }
 
