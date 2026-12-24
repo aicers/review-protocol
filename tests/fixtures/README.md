@@ -233,7 +233,10 @@ The bytes of a later patch release that changes only `CHANGELOG.md` and
 
 The tests rebuild the same events from the current helpers: the events of
 `test::detection_events()` before the appended endpoint event, and the same
-21 bodies. The `current/server-*.bin` fixtures are unchanged by 0.52.0.
+bodies. The `current/server-*.bin` fixtures are unchanged by 0.52.0.
+
+Protocol 0.67.0 cut every event with a network body out of both files, so
+the counts above are those of the capture; see below for what is left.
 
 ## Http detection event in protocol 0.53.0
 
@@ -247,7 +250,8 @@ encoding of the six fields of the test `bodies()` list's `Http` body inserted
 after `state` (before the score and detail): the names `Host`, `Accept`,
 `Cookie`, `Accept`, then `text/html,application/xhtml+xml`, `keep-alive`,
 `gzip, deflate`, `en-US,en;q=0.9` and `no-cache, x-synthetic`. The bytes were
-composed this way, not encoded by the crate.
+composed this way, not encoded by the crate. Protocol 0.67.0 inserted more
+fields the same way; see below.
 
 The signature requests 0.53.0 adds, agent request 27 and server requests 56
 and 57, are not part of the `current/server-*.bin` fixtures, which are
@@ -297,3 +301,59 @@ appended. They were written by a temporary capture test against those unchanged
 declarations, using `serde_json::to_vec` and bincode 2.0.1 standard serde encoding
 of the whole vector. Tests compare every existing body's current bytes against
 these snapshots and decode them back. Do not regenerate them from changed types.
+Protocol 0.67.0 cut the 21 network bodies out of both files; see below.
+
+## Capture origin in protocol 0.67.0
+
+Protocol 0.67.0 appends `origin` to all 21 network raw event bodies, changes
+other fields of eight of them, and appends `origin` to `DetectionEvent`. A
+`DetectionEvent` whose `origin` is `None` and that carries no network body, in
+its target or as the representative ARP, is its earlier bytes followed by one
+`00`. No file was regenerated from the changed types.
+
+These entries were cut out of the captured files, because they hold a network
+body in a layout that no longer exists. Every other byte is as captured, except
+the count noted below:
+
+- `current/raw-event-bodies-before-e1d.bin` and `.json`: the 21 network bodies,
+  entries 0 through 19 and 44 of the captured 45. The 24 bodies left are the 14
+  Sysmon bodies, the two Netflow bodies, the five Sysmon bodies added in 0.52.0,
+  and the Windows event log, journald and auditd bodies. The leading element
+  count of the `.bin` file moves from 45 (`2d`) to 24 (`18`). The cut includes
+  the DNS body, which already predated the layout of protocol 0.57.0.
+- `0.32.0/detection-events.bin`: the 15 events with a `Conn` body, indices 1
+  through 3, 8, 9, 11 through 14, 16, 17 and 19 through 22 of the captured 25.
+  The ten events left all have a `Subject` target.
+- `0.32.0/raw-event-detection-events.bin`: the 19 events with a network body.
+  The two events left are those of `Netflow5` and `Netflow9`, the last 162
+  bytes of the capture.
+
+The two `0.32.0/` files keep their captured bytes without `origin`. The tests
+encode the current events and expect the captured bytes with one `00` after
+each event.
+
+These files were composed by hand, with a script outside the crate that splices
+literal bincode 2 standard serde encodings into the bytes that existed before:
+
+- `current/server-requests.bin`, request 13: event A gains a trailing `00`, so
+  its frame length moves from `00 00 00 1c` to `00 00 00 1d`.
+- `current/server-events.bin`: events A and B each gain a trailing `00`, so
+  their frame lengths move from `00 00 00 15` to `00 00 00 16`. The reserved
+  header and the undecodable frame are unchanged.
+- `current/http-detection-event.bin`: after `pragma`, `file_sha256` and
+  `origin` of the test `bodies()` list's `Http` body are inserted, and a `00`
+  is appended after the detail for the event's own `origin`.
+- `current/network-raw-event-bodies.bin` is new. It holds the 21 network bodies
+  of the test `bodies()` list in list order, each with its variant index and
+  concatenated with no count or length prefix. Each body is the bytes that
+  `raw-event-bodies-before-e1d.bin` held before the cut, or for `Http` those that
+  `http-detection-event.bin` held, with the new fields inserted at the place the
+  protocol gives them: before `origin` at the end, after `file_id` in each FTP
+  command, and in place of the one-byte `fid` in `Smb`. The one-byte encoding of
+  the `Smb` command `5` is the same for `u8` and `u16`. The two bytes of
+  `Arp.vlan` are taken out. No capture holds `Dns` in the layout of protocol
+  0.57.0, so its body was written field by field from literals.
+
+The new `origin` of body number `n` of the list, counted from 1, is the input
+port `0000:3b:00.n`, the channel VLAN `100 + n` and the VLAN `2000 + n`; `Arp`
+is number 45. The other new values are the literals in the test `bodies()` list.

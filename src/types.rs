@@ -20,11 +20,13 @@ mod endpoint_tests;
 #[cfg(test)]
 mod node_hosts_tests;
 
+mod community_id;
 mod dai;
 mod dai_host;
 mod detection;
 pub mod raw_event;
 
+pub use self::community_id::community_id;
 pub use self::dai::{
     DaiAccountSource, DaiAcctStatus, DaiCursorEntry, DaiCursors, DaiDhcpClientMsg, DaiDhcpMsg,
     DaiDhcpv6Msg, DaiDnsNameSource, DaiExtractorConfig, DaiLateDay, DaiLateSlot, DaiLateSubnet,
@@ -46,16 +48,16 @@ pub use self::detection::{
     ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,
     ClusterShape, CryptocurrencyMiningPoolDetail, CustomerFirstSeenBinaryDetail, DayTotal,
     DefenderAlertDetail, Detail, DetectionEvent, DetectionEventError, DetectionModel,
-    DeviatingSlot, DeviationBasis, DeviationHistory, EndpointRole, EndpointTelemetryGapDetail,
-    EndpointVerdictDetail, EndpointVerdictRuleDetail, ExternalDdosDetail, FarOutlierDetail,
-    FtpBruteForceDetail, HostLogonBruteForceDetail, HostStateChange, HostStateChangeDetail,
-    IndicatorContext, IndicatorKind, IndicatorMatchDetail, KerberoastingDetail, LabelDbMatchDetail,
-    LdapBruteForceDetail, MAX_RELATED_IPS, MAX_REPRESENTATIVES, MultiHostPortScanDetail,
-    PasswordSprayDetail, PasswordSpraySuccess, PortScanDetail, PrimarySubject, RdpBruteForceDetail,
-    RelatedIp, RepeatedHttpSessionsDetail, RepeatedOutlierDetail, RepresentativeEvent,
-    RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource, SlotDeviation,
-    SourceConcentratedOutlierDetail, Target, ThreatRole, TimeOfWeekDeviationDetail,
-    TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
+    DetectionOrigin, DeviatingSlot, DeviationBasis, DeviationHistory, EndpointRole,
+    EndpointTelemetryGapDetail, EndpointVerdictDetail, EndpointVerdictRuleDetail,
+    ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, HostLogonBruteForceDetail,
+    HostStateChange, HostStateChangeDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail,
+    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_RELATED_IPS,
+    MAX_REPRESENTATIVES, MultiHostPortScanDetail, PasswordSprayDetail, PasswordSpraySuccess,
+    PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail,
+    RepeatedOutlierDetail, RepresentativeEvent, RogueDhcpServerDetail, SignatureMatchDetail,
+    SignatureSource, SlotDeviation, SourceConcentratedOutlierDetail, Target, ThreatRole,
+    TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
     UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowClusterNoveltyDetail,
     WindowClusterShiftDetail, WindowOutlierDetail, WindowOutlierViolation,
 };

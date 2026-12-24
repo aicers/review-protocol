@@ -16,10 +16,14 @@
 //!   [`ProcessAccess`], [`RegistryObjectAddDel`], and [`WindowsEventLog`],
 //!   [`Journald`] and [`Auditd`] from `ingest::log`, with their inner types)
 //!   follow tag `0.31.0`.
-//! - [`Http`] follows tag `0.32.0`, which appends six request header fields
-//!   after `state`.
-//! - [`Arp`] follows tag `0.33.0`.
-//! - [`Dns`] and its shared DNS types follow tag `0.36.0`.
+//! - The 21 network copies ([`Conn`], [`Dns`], [`MalformedDns`], [`Http`],
+//!   [`Rdp`], [`Smtp`], [`Ntlm`], [`Kerberos`], [`Ssh`], [`DceRpc`], [`Ftp`],
+//!   [`Mqtt`], [`Ldap`], [`Tls`], [`Smb`], [`Nfs`], [`Bootp`], [`Dhcp`],
+//!   [`Radius`], [`Icmp`] and [`Arp`], from `ingest::network`), with their
+//!   nested records and [`CaptureOrigin`], follow tag `0.39.0`. By deliberate
+//!   exception, [`Kerberos`], [`Dhcp`] and [`Radius`] leave out fields that
+//!   giganto-client added after tag `0.29.2`, other than `origin`; the
+//!   documentation of each names them.
 //! - [`HostStateValue`], copying `ingest::host_state::HostStateValue`,
 //!   follows tag `0.36.0`. It is not a raw event body, since
 //!   [`RawEventKind::HostState`](super::RawEventKind::HostState) has none; it
@@ -27,10 +31,8 @@
 //!   [`HostStateChangeDetail`](super::HostStateChangeDetail).
 //! - [`SysmonServiceStateChange`], [`SysmonConfigChange`], [`SysmonError`],
 //!   [`Amsi`] and [`Etw`] follow tag `0.35.0`.
-//! - [`Kerberos`] and [`Dhcp`] follow tag `0.29.2` by deliberate exception:
-//!   the fields giganto-client `0.30.0` appended to them are not copied.
 //! - [`EndpointVerdict`] and its inner types follow tag `0.38.0`.
-//! - Every other copy follows tag `0.29.2`.
+//! - The remaining copies, [`Netflow5`] and [`Netflow9`], follow tag `0.29.2`.
 //!
 //! Time fields are nanosecond `i64`, as in giganto-client.
 //!
@@ -426,6 +428,26 @@ impl fmt::Debug for Amsi {
     }
 }
 
+/// The point on a sensor where traffic was captured, and its original VLAN.
+///
+/// Copies giganto-client's `ingest::network::CaptureOrigin`.
+///
+/// The sensor, `input_port` and `channel_vlan` together identify a capture
+/// channel. The sensor is not repeated here: a detection event names it in
+/// [`DetectionEvent::sensor`](super::DetectionEvent::sensor).
+#[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct CaptureOrigin {
+    /// The device name of the sensor's input port, e.g. `0000:3b:00.0`. Empty
+    /// when there is none, as for imported data.
+    pub input_port: String,
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag, else `None`.
+    pub channel_vlan: Option<u16>,
+    /// The VLAN ID of the original network. `None` when untagged. A priority
+    /// tag (ID 0) counts as untagged.
+    pub vlan: Option<u16>,
+}
+
 /// The `Arp` raw event body, copying giganto-client's `ingest::network::Arp`.
 ///
 /// Producers supply IPv4 protocol addresses, retained here as [`IpAddr`].
@@ -443,8 +465,6 @@ pub struct Arp {
     pub target_mac: [u8; 6],
     /// The target protocol address.
     pub target_ip: IpAddr,
-    /// The outermost 802.1Q VLAN ID; absent for an untagged frame.
-    pub vlan: Option<u16>,
     /// The enclosing Ethernet source MAC, inner MAC for DCE; absent without
     /// an Ethernet header.
     pub eth_src_mac: Option<[u8; 6]>,
@@ -454,6 +474,8 @@ pub struct Arp {
     /// The producer-supplied flag that sender and target IPs are equal,
     /// stored as supplied.
     pub gratuitous: bool,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Conn` raw event body, copying giganto-client's `ingest::network::Conn`.
@@ -468,17 +490,41 @@ pub struct Conn {
     pub start_time: i64,
     pub duration: i64,
     pub service: String,
+    /// The bytes sent by the originator. For TCP, they include
+    /// `orig_missed_bytes`.
     pub orig_bytes: u64,
+    /// The bytes sent by the responder. For TCP, they include
+    /// `resp_missed_bytes`.
     pub resp_bytes: u64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
+    /// Whether this TCP record continues an earlier record of the same
+    /// connection that the idle timer closed.
+    ///
+    /// Always `false` when more than 300 seconds passed since that record was
+    /// closed, for TCP seen in one direction only, and for UDP.
+    ///
+    /// Unknown value: `false`.
+    pub continued: bool,
+    /// The bytes from the originator that the sensor did not see, judged by
+    /// TCP sequence numbers. Always `0` for UDP.
+    ///
+    /// Unknown value: `0`.
+    pub orig_missed_bytes: u64,
+    /// The bytes from the responder that the sensor did not see, judged by
+    /// TCP sequence numbers. Always `0` for UDP.
+    ///
+    /// Unknown value: `0`.
+    pub resp_missed_bytes: u64,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// A DNS question with its raw type and class.
 ///
-/// Copies giganto-client's `ingest::network::DnsQuestion` at tag `0.36.0`.
+/// Copies giganto-client's `ingest::network::DnsQuestion` at tag `0.39.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsQuestion {
     /// The decompressed question name, without a trailing dot, with case as seen.
@@ -491,7 +537,7 @@ pub struct DnsQuestion {
 
 /// A DNS resource record with its owner, metadata and data.
 ///
-/// Copies giganto-client's `ingest::network::DnsResourceRecord` at tag `0.36.0`.
+/// Copies giganto-client's `ingest::network::DnsResourceRecord` at tag `0.39.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsResourceRecord {
     /// The decompressed owner name, without a trailing dot, with case as seen.
@@ -508,7 +554,7 @@ pub struct DnsResourceRecord {
 
 /// DNS resource record data in parsed, raw or imported text form.
 ///
-/// Copies giganto-client's `ingest::network::DnsRecordData` at tag `0.36.0`.
+/// Copies giganto-client's `ingest::network::DnsRecordData` at tag `0.39.0`.
 ///
 /// Variant order is part of the bincode format. Append new variants only.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -612,7 +658,7 @@ impl fmt::Display for DnsRecordData {
 
 /// EDNS metadata from an OPT pseudo-record.
 ///
-/// Copies giganto-client's `ingest::network::DnsEdns` at tag `0.36.0`.
+/// Copies giganto-client's `ingest::network::DnsEdns` at tag `0.39.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsEdns {
     /// The advertised UDP payload size in bytes.
@@ -629,7 +675,7 @@ pub struct DnsEdns {
 
 /// An EDNS option's code and raw payload.
 ///
-/// Copies giganto-client's `ingest::network::DnsEdnsOption` at tag `0.36.0`.
+/// Copies giganto-client's `ingest::network::DnsEdnsOption` at tag `0.39.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsEdnsOption {
     /// The option code.
@@ -640,7 +686,7 @@ pub struct DnsEdnsOption {
 
 /// The `Dns` raw event body, copying giganto-client's `ingest::network::Dns`.
 ///
-/// Follows tag `0.36.0`, with resource records separated by response section.
+/// The resource records are separated by response section.
 ///
 /// The EDNS OPT pseudo-record is carried in `edns`, never in `additionals`.
 /// A query with no response has all three resource record sections empty.
@@ -682,6 +728,8 @@ pub struct Dns {
     /// EDNS from the response, or from the query when there is no response.
     /// A response without OPT yields `None`, even if the query carried OPT.
     pub edns: Option<DnsEdns>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Dns {
@@ -727,6 +775,8 @@ pub struct MalformedDns {
     pub resp_bytes: u64,
     pub query_body: Vec<Vec<u8>>,
     pub resp_body: Vec<Vec<u8>>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Http` raw event body, copying giganto-client's `ingest::network::Http`.
@@ -776,6 +826,13 @@ pub struct Http {
     pub accept_language: String,
     /// The value of the request's `Pragma` header.
     pub pragma: String,
+    /// The SHA-256 of each file, as 64 lowercase hexadecimal characters, at
+    /// the same position as in `filenames`.
+    ///
+    /// Unknown value: an empty string at the position of the file.
+    pub file_sha256: Vec<String>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// `password` and `cookie` carry credentials captured from the
@@ -826,6 +883,8 @@ impl fmt::Debug for Http {
             accept_encoding,
             accept_language,
             pragma,
+            file_sha256,
+            origin,
         } = self;
         f.debug_struct("Http")
             .field("orig_addr", orig_addr)
@@ -865,6 +924,8 @@ impl fmt::Debug for Http {
             .field("accept_encoding", accept_encoding)
             .field("accept_language", accept_language)
             .field("pragma", pragma)
+            .field("file_sha256", file_sha256)
+            .field("origin", origin)
             .finish()
     }
 }
@@ -884,6 +945,8 @@ pub struct Rdp {
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
     pub cookie: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Smtp` raw event body, copying giganto-client's `ingest::network::Smtp`.
@@ -907,6 +970,13 @@ pub struct Smtp {
     pub subject: String,
     pub agent: String,
     pub state: String,
+    /// The SHA-256 of the whole mail message, not of an attachment, as 64
+    /// lowercase hexadecimal characters.
+    ///
+    /// Unknown value: empty.
+    pub message_sha256: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Ntlm` raw event body, copying giganto-client's `ingest::network::Ntlm`.
@@ -928,9 +998,14 @@ pub struct Ntlm {
     pub hostname: String,
     pub domainname: String,
     pub success: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Kerberos` raw event body, copying giganto-client's `ingest::network::Kerberos`.
+///
+/// It leaves out these giganto-client fields: `msg_type`, `preauth`,
+/// `req_etypes`, `enc_part_etype` and `ticket_etype`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kerberos {
     pub orig_addr: IpAddr,
@@ -953,6 +1028,8 @@ pub struct Kerberos {
     pub realm: String,
     pub sname_type: u8,
     pub sname: Vec<String>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Ssh` raw event body, copying giganto-client's `ingest::network::Ssh`.
@@ -982,6 +1059,8 @@ pub struct Ssh {
     pub hassh_server: String,
     pub client_shka: String,
     pub server_shka: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `DceRpc` raw event body, copying giganto-client's `ingest::network::DceRpc`.
@@ -1000,6 +1079,8 @@ pub struct DceRpc {
     pub resp_l2_bytes: u64,
     pub context: Vec<DceRpcContext>,
     pub request: Vec<String>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// A nested record of a raw event body, copying giganto-client's `ingest::network::DceRpcContext`.
@@ -1033,6 +1114,8 @@ pub struct Ftp {
     pub user: String,
     pub password: String,
     pub commands: Vec<FtpCommand>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// `password` carries the credential captured from the session, so
@@ -1057,6 +1140,7 @@ impl fmt::Debug for Ftp {
             user,
             password: _,
             commands,
+            origin,
         } = self;
         f.debug_struct("Ftp")
             .field("orig_addr", orig_addr)
@@ -1073,6 +1157,7 @@ impl fmt::Debug for Ftp {
             .field("user", user)
             .field("password", &REDACTED)
             .field("commands", commands)
+            .field("origin", origin)
             .finish()
     }
 }
@@ -1090,6 +1175,19 @@ pub struct FtpCommand {
     pub file: String,
     pub file_size: u64,
     pub file_id: String,
+    /// The time of the command, in nanoseconds.
+    ///
+    /// Unknown value: `0`.
+    pub time: i64,
+    /// The SHA-256 of the file the command transferred, as 64 lowercase
+    /// hexadecimal characters.
+    ///
+    /// Unknown value: empty.
+    pub file_sha256: String,
+    /// The user logged in when the command was issued.
+    ///
+    /// Unknown value: empty.
+    pub user: String,
 }
 
 /// The `Mqtt` raw event body, copying giganto-client's `ingest::network::Mqtt`.
@@ -1112,6 +1210,8 @@ pub struct Mqtt {
     pub connack_reason: u8,
     pub subscribe: Vec<String>,
     pub suback_reason: Vec<u8>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Ldap` raw event body, copying giganto-client's `ingest::network::Ldap`.
@@ -1135,6 +1235,13 @@ pub struct Ldap {
     pub diagnostic_message: Vec<String>,
     pub object: Vec<String>,
     pub argument: Vec<String>,
+    /// The time of each operation in nanoseconds, at the same position as in
+    /// `opcode`.
+    ///
+    /// Unknown value: an empty list.
+    pub times: Vec<i64>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// `argument` carries the password of a simple bind captured from the
@@ -1163,6 +1270,8 @@ impl fmt::Debug for Ldap {
             diagnostic_message,
             object,
             argument: _,
+            times,
+            origin,
         } = self;
         f.debug_struct("Ldap")
             .field("orig_addr", orig_addr)
@@ -1183,6 +1292,8 @@ impl fmt::Debug for Ldap {
             .field("diagnostic_message", diagnostic_message)
             .field("object", object)
             .field("argument", &REDACTED)
+            .field("times", times)
+            .field("origin", origin)
             .finish()
     }
 }
@@ -1222,9 +1333,18 @@ pub struct Tls {
     pub issuer_org_unit_name: String,
     pub issuer_common_name: String,
     pub last_alert: u8,
+    /// The JA4 TLS client fingerprint, 36 characters.
+    ///
+    /// Unknown value: empty, also when no `ClientHello` was seen.
+    pub ja4: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Smb` raw event body, copying giganto-client's `ingest::network::Smb`.
+///
+/// A record is about one session setup, tree connect or open file, or about
+/// the encrypted traffic of one session.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Smb {
     pub orig_addr: IpAddr,
@@ -1238,17 +1358,118 @@ pub struct Smb {
     pub resp_pkts: u64,
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
-    pub command: u8,
+    /// The SMB1 or SMB2 command number; `dialect` tells which.
+    ///
+    /// Unknown value: `0xffff`, when encryption hides it.
+    pub command: u16,
     pub path: String,
     pub service: String,
     pub file_name: String,
     pub file_size: u64,
     pub resource_type: u16,
-    pub fid: u16,
+    /// The SMB2 file ID, as the 16 bytes in the packet.
+    ///
+    /// An SMB1 file ID takes the first 2 bytes, little-endian, and the rest
+    /// are 0.
+    ///
+    /// Unknown value: all 0, when the record is not about a file.
+    pub fid: [u8; 16],
     pub create_time: i64,
     pub access_time: i64,
     pub write_time: i64,
     pub change_time: i64,
+    /// The negotiated dialect. `0x0001` for SMB1.
+    ///
+    /// Unknown value: `0`.
+    pub dialect: u16,
+    /// The NT status of the final response to the command that started the
+    /// record (session setup, tree connect or open), skipping an interim
+    /// `STATUS_PENDING`.
+    ///
+    /// Unknown value: `0xffff_ffff`.
+    pub status: u32,
+    /// The session ID. The UID in SMB1.
+    ///
+    /// Unknown value: `0`.
+    pub session_id: u64,
+    /// The tree connect ID. The TID in SMB1.
+    ///
+    /// Unknown value: `0`.
+    pub tree_id: u32,
+    /// The account name seen in the session setup.
+    ///
+    /// Unknown value: empty.
+    pub user: String,
+    /// The account domain seen in the session setup.
+    ///
+    /// Unknown value: empty.
+    pub domain: String,
+    /// The access mask requested by the open.
+    ///
+    /// Unknown value: `0`.
+    pub desired_access: u32,
+    /// The create disposition requested by the open.
+    ///
+    /// Unknown value: `0`, which is also a real value (supersede).
+    pub create_disposition: u32,
+    /// The result of the open: 0 superseded, 1 opened, 2 created,
+    /// 3 overwritten.
+    ///
+    /// Unknown value: `0xffff_ffff`.
+    pub create_action: u32,
+    /// The bytes read from the file during this record, including data
+    /// exchanged through a named pipe.
+    ///
+    /// Unknown value: `0`.
+    pub read_bytes: u64,
+    /// The bytes written to the file during this record, including data
+    /// exchanged through a named pipe and data copied into the file inside the
+    /// server.
+    ///
+    /// Unknown value: `0`.
+    pub write_bytes: u64,
+    /// The new name, if the server accepted a rename.
+    ///
+    /// Unknown value: empty.
+    pub new_file_name: String,
+    /// Whether the server accepted a request to delete the file, including
+    /// delete-on-close at the open.
+    ///
+    /// Unknown value: `false`.
+    pub deleted: bool,
+    /// Whether SMB3 encryption hides the content.
+    ///
+    /// Unknown value: `false`.
+    pub encrypted: bool,
+    /// Whether this record does not start something new. When `true`, the
+    /// record must not be counted as a newly opened file or a new logon.
+    ///
+    /// For a file, it is `true` when an earlier record covers the open, when
+    /// the server accepted an open that resumes a file after a lost
+    /// connection, or when the sensor did not see the open or no longer
+    /// remembers it.
+    ///
+    /// For a session setup, it is `true` when the setup adds a connection to
+    /// an existing session, replaces a lost session, or authenticates a
+    /// session again.
+    ///
+    /// Unknown value: `false`.
+    pub continued: bool,
+    /// The ID of the lost session that this session setup replaces, as given
+    /// in the request. Only in session setup records.
+    ///
+    /// Unknown value: `0`.
+    pub previous_session_id: u64,
+    /// The GUID of the server from the negotiate response, as the 16 bytes in
+    /// the packet. In every record of the connection.
+    ///
+    /// It is the same on every connection to the server, but not a permanent
+    /// name of it.
+    ///
+    /// Unknown value: all 0.
+    pub server_guid: [u8; 16],
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Nfs` raw event body, copying giganto-client's `ingest::network::Nfs`.
@@ -1267,6 +1488,8 @@ pub struct Nfs {
     pub resp_l2_bytes: u64,
     pub read_files: Vec<String>,
     pub write_files: Vec<String>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Bootp` raw event body, copying giganto-client's `ingest::network::Bootp`.
@@ -1294,9 +1517,15 @@ pub struct Bootp {
     pub chaddr: Vec<u8>,
     pub sname: String,
     pub file: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The `Dhcp` raw event body, copying giganto-client's `ingest::network::Dhcp`.
+///
+/// It leaves out these giganto-client fields: `xid`, `chaddr`, `src_mac`,
+/// `op`, `htype`, `hops`, `flags`, `sname`, `file`, `ip_ttl`, `option_codes`
+/// and `max_msg_size`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dhcp {
     pub orig_addr: IpAddr,
@@ -1329,6 +1558,8 @@ pub struct Dhcp {
     pub client_id_type: u8,
     pub client_id: Vec<u8>,
     pub options: Vec<(u8, Vec<u8>)>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// `options` keeps the raw payload of every option the sensor did not
@@ -1370,6 +1601,7 @@ impl fmt::Debug for Dhcp {
             client_id_type,
             client_id,
             options: _,
+            origin,
         } = self;
         f.debug_struct("Dhcp")
             .field("orig_addr", orig_addr)
@@ -1402,11 +1634,17 @@ impl fmt::Debug for Dhcp {
             .field("client_id_type", client_id_type)
             .field("client_id", client_id)
             .field("options", &REDACTED)
+            .field("origin", origin)
             .finish()
     }
 }
 
 /// The `Radius` raw event body, copying giganto-client's `ingest::network::Radius`.
+///
+/// It leaves out these giganto-client fields: `acct_status_type`,
+/// `framed_ip`, `calling_station_id`, `called_station_id`, `nas_port_id`,
+/// `acct_session_id`, `acct_session_time`, `acct_terminate_cause`,
+/// `framed_ipv6_addrs`, `framed_ipv6_prefixes` and `framed_interface_id`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Radius {
     pub orig_addr: IpAddr,
@@ -1434,6 +1672,8 @@ pub struct Radius {
     pub nas_id: Vec<u8>,
     pub nas_port_type: u32,
     pub message: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// `user_passwd` and `chap_passwd` carry credentials captured
@@ -1469,6 +1709,7 @@ impl fmt::Debug for Radius {
             nas_id,
             nas_port_type,
             message,
+            origin,
         } = self;
         f.debug_struct("Radius")
             .field("orig_addr", orig_addr)
@@ -1496,6 +1737,7 @@ impl fmt::Debug for Radius {
             .field("nas_id", nas_id)
             .field("nas_port_type", nas_port_type)
             .field("message", message)
+            .field("origin", origin)
             .finish()
     }
 }
@@ -1518,6 +1760,8 @@ pub struct Icmp {
     pub seq_num: u16,
     pub data_len: u16,
     pub payload: Vec<u8>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// The host header of an endpoint record, copying giganto-client's
@@ -2442,7 +2686,10 @@ pub(super) mod tests {
 
     #[test]
     fn every_body_round_trips_through_json() {
-        for body in bodies_with_and_without_endpoint() {
+        for body in bodies_with_and_without_endpoint()
+            .into_iter()
+            .chain(network_bodies_with_unknown_values())
+        {
             let json = serde_json::to_string(&body).expect("serializes");
             let decoded: RawEventBody = serde_json::from_str(&json).expect("deserializes");
             assert_eq!(decoded, body);
@@ -2451,24 +2698,93 @@ pub(super) mod tests {
 
     #[test]
     fn existing_bodies_keep_their_json_bytes() {
-        // Captured from bf475939, before appending E1d bodies.
+        // Captured from bf475939, before appending E1d bodies. Protocol 0.67.0
+        // cut the network bodies out, since it changes all of them.
         let fixture =
             include_bytes!("../../tests/fixtures/current/raw-event-bodies-before-e1d.json");
-        // The captured DNS entry and its leading comma occupy 300..711.
-        let mut unchanged = fixture[..300].to_vec();
-        unchanged.extend_from_slice(&fixture[711..]);
         let existing: Vec<_> = bodies()
             .into_iter()
             .take(45)
-            .filter(|body| !matches!(body, RawEventBody::Dns(_)))
+            .filter(|body| !is_network(body))
             .collect();
-        assert_eq!(existing.len(), 44);
-        assert_eq!(
-            serde_json::to_vec(&existing).expect("serializes"),
-            unchanged
-        );
-        let decoded: Vec<RawEventBody> = serde_json::from_slice(&unchanged).expect("deserializes");
+        assert_eq!(existing.len(), 24);
+        assert_eq!(serde_json::to_vec(&existing).expect("serializes"), fixture);
+        let decoded: Vec<RawEventBody> = serde_json::from_slice(fixture).expect("deserializes");
         assert_eq!(decoded, existing);
+    }
+
+    #[test]
+    fn network_bodies_set_every_new_field() {
+        let known = network_bodies();
+        let unknown = network_bodies_with_unknown_values();
+        assert_eq!(known.len(), 21);
+        assert_eq!(unknown.len(), 21);
+        let mut origins = Vec::new();
+        for (mut known, mut unknown) in known.into_iter().zip(unknown) {
+            // `serde_json::Value` cannot hold the `u128` syntaxes, which are
+            // not new.
+            for body in [&mut known, &mut unknown] {
+                if let RawEventBody::DceRpc(body) = body {
+                    body.context.clear();
+                }
+            }
+            // Compares field by field, so that no new field of `bodies()` is
+            // left at its unknown value.
+            let known = serde_json::to_value(known).expect("serializes");
+            let unknown = serde_json::to_value(unknown).expect("serializes");
+            let (kind, known) = known
+                .as_object()
+                .and_then(|body| body.iter().next())
+                .expect("a body is a map of its kind to its fields");
+            let unknown = &unknown[kind];
+            let new: &[&str] = match kind.as_str() {
+                "Conn" => &["continued", "orig_missed_bytes", "resp_missed_bytes"],
+                "Http" => &["file_sha256"],
+                "Smtp" => &["message_sha256"],
+                "Ldap" => &["times"],
+                "Tls" => &["ja4"],
+                "Smb" => &[
+                    "command",
+                    "fid",
+                    "dialect",
+                    "status",
+                    "session_id",
+                    "tree_id",
+                    "user",
+                    "domain",
+                    "desired_access",
+                    "create_disposition",
+                    "create_action",
+                    "read_bytes",
+                    "write_bytes",
+                    "new_file_name",
+                    "deleted",
+                    "encrypted",
+                    "continued",
+                    "previous_session_id",
+                    "server_guid",
+                ],
+                _ => &[],
+            };
+            for field in new {
+                assert_ne!(known[*field], unknown[*field], "{kind}.{field}");
+            }
+            if kind == "Ftp" {
+                for index in 0..2 {
+                    for field in ["time", "file_sha256", "user"] {
+                        assert_ne!(
+                            known["commands"][index][field], unknown["commands"][index][field],
+                            "{kind}.commands[{index}].{field}"
+                        );
+                    }
+                }
+            }
+            for field in ["input_port", "channel_vlan", "vlan"] {
+                assert_ne!(known["origin"][field], unknown["origin"][field], "{kind}");
+            }
+            assert!(!origins.contains(&known["origin"]), "{kind}");
+            origins.push(known["origin"].clone());
+        }
     }
 
     #[test]
@@ -2725,6 +3041,195 @@ pub(super) mod tests {
         body
     }
 
+    /// Returns a capture point with a channel tag and a VLAN, told apart from
+    /// the others by `seed`.
+    pub(in crate::types) fn origin(seed: u16) -> CaptureOrigin {
+        CaptureOrigin {
+            input_port: format!("0000:3b:00.{seed}"),
+            channel_vlan: Some(100 + seed),
+            vlan: Some(2000 + seed),
+        }
+    }
+
+    /// Returns a capture point on an input port that reads no channel tag.
+    fn untagged_origin() -> CaptureOrigin {
+        CaptureOrigin {
+            input_port: s("0000:3b:00.0"),
+            channel_vlan: None,
+            vlan: Some(4094),
+        }
+    }
+
+    /// Returns whether `body` is one of the 21 network bodies, those that end
+    /// with a [`CaptureOrigin`].
+    pub(in crate::types) fn is_network(body: &RawEventBody) -> bool {
+        with_origin(body.clone(), CaptureOrigin::default()).is_some()
+    }
+
+    /// Returns `body` captured at `origin`, or `None` when it is not a network
+    /// body.
+    pub(in crate::types) fn with_origin(
+        mut body: RawEventBody,
+        origin: CaptureOrigin,
+    ) -> Option<RawEventBody> {
+        *match &mut body {
+            RawEventBody::Conn(body) => &mut body.origin,
+            RawEventBody::Dns(body) => &mut body.origin,
+            RawEventBody::Http(body) => &mut body.origin,
+            RawEventBody::Rdp(body) => &mut body.origin,
+            RawEventBody::Smtp(body) => &mut body.origin,
+            RawEventBody::Ntlm(body) => &mut body.origin,
+            RawEventBody::Kerberos(body) => &mut body.origin,
+            RawEventBody::Ssh(body) => &mut body.origin,
+            RawEventBody::DceRpc(body) => &mut body.origin,
+            RawEventBody::Ftp(body) => &mut body.origin,
+            RawEventBody::Mqtt(body) => &mut body.origin,
+            RawEventBody::Ldap(body) => &mut body.origin,
+            RawEventBody::Tls(body) => &mut body.origin,
+            RawEventBody::Smb(body) => &mut body.origin,
+            RawEventBody::Nfs(body) => &mut body.origin,
+            RawEventBody::Bootp(body) => &mut body.origin,
+            RawEventBody::Dhcp(body) => &mut body.origin,
+            RawEventBody::Radius(body) => &mut body.origin,
+            RawEventBody::MalformedDns(body) => &mut body.origin,
+            RawEventBody::Icmp(body) => &mut body.origin,
+            RawEventBody::Arp(body) => &mut body.origin,
+            RawEventBody::ProcessCreate(_)
+            | RawEventBody::FileCreateTime(_)
+            | RawEventBody::NetworkConnect(_)
+            | RawEventBody::ProcessTerminate(_)
+            | RawEventBody::ImageLoad(_)
+            | RawEventBody::FileCreate(_)
+            | RawEventBody::RegistryValueSet(_)
+            | RawEventBody::RegistryKeyRename(_)
+            | RawEventBody::FileCreateStreamHash(_)
+            | RawEventBody::PipeEvent(_)
+            | RawEventBody::DnsQuery(_)
+            | RawEventBody::FileDelete(_)
+            | RawEventBody::ProcessTamper(_)
+            | RawEventBody::FileDeleteDetected(_)
+            | RawEventBody::Netflow5(_)
+            | RawEventBody::Netflow9(_)
+            | RawEventBody::DriverLoad(_)
+            | RawEventBody::CreateRemoteThread(_)
+            | RawEventBody::RawAccessRead(_)
+            | RawEventBody::ProcessAccess(_)
+            | RawEventBody::RegistryObjectAddDel(_)
+            | RawEventBody::WindowsEventLog(_)
+            | RawEventBody::Journald(_)
+            | RawEventBody::Auditd(_)
+            | RawEventBody::SysmonServiceStateChange(_)
+            | RawEventBody::SysmonConfigChange(_)
+            | RawEventBody::SysmonError(_)
+            | RawEventBody::Amsi(_)
+            | RawEventBody::Etw(_)
+            | RawEventBody::EndpointVerdict(_) => return None,
+        } = origin;
+        Some(body)
+    }
+
+    /// Returns the 21 network bodies of [`bodies`], in its order.
+    pub(in crate::types) fn network_bodies() -> Vec<RawEventBody> {
+        bodies().into_iter().filter(is_network).collect()
+    }
+
+    /// Returns the network bodies of [`bodies`] with the unknown value in
+    /// every field protocol `0.67.0` added or retyped.
+    pub(in crate::types) fn network_bodies_with_unknown_values() -> Vec<RawEventBody> {
+        network_bodies()
+            .into_iter()
+            .filter_map(|mut body| {
+                match &mut body {
+                    RawEventBody::Conn(body) => {
+                        body.continued = false;
+                        body.orig_missed_bytes = 0;
+                        body.resp_missed_bytes = 0;
+                    }
+                    RawEventBody::Http(body) => {
+                        body.file_sha256 = vec![String::new(); body.filenames.len()];
+                    }
+                    RawEventBody::Smtp(body) => body.message_sha256.clear(),
+                    RawEventBody::Ftp(body) => {
+                        for command in &mut body.commands {
+                            command.time = 0;
+                            command.file_sha256.clear();
+                            command.user.clear();
+                        }
+                    }
+                    RawEventBody::Ldap(body) => body.times.clear(),
+                    RawEventBody::Tls(body) => body.ja4.clear(),
+                    RawEventBody::Smb(body) => *body = smb_with_unknown_values(),
+                    _ => {}
+                }
+                with_origin(body, CaptureOrigin::default())
+            })
+            .collect()
+    }
+
+    pub(super) fn smb() -> Smb {
+        bodies()
+            .into_iter()
+            .find_map(|body| match body {
+                RawEventBody::Smb(smb) => Some(smb),
+                _ => None,
+            })
+            .expect("bodies contains SMB")
+    }
+
+    /// Returns an SMB record whose new fields are unknown; `command`, `status`
+    /// and `create_action` are then the largest values of their types.
+    fn smb_with_unknown_values() -> Smb {
+        Smb {
+            command: 0xffff,
+            fid: [0; 16],
+            dialect: 0,
+            status: 0xffff_ffff,
+            session_id: 0,
+            tree_id: 0,
+            user: String::new(),
+            domain: String::new(),
+            desired_access: 0,
+            create_disposition: 0,
+            create_action: 0xffff_ffff,
+            read_bytes: 0,
+            write_bytes: 0,
+            new_file_name: String::new(),
+            deleted: false,
+            encrypted: false,
+            continued: false,
+            previous_session_id: 0,
+            server_guid: [0; 16],
+            origin: CaptureOrigin::default(),
+            ..smb()
+        }
+    }
+
+    /// Returns SMB records of SMB2 and SMB1, one with unknown values, and ones
+    /// with a single flag set.
+    pub(super) fn smb_variants() -> Vec<Smb> {
+        let mut fid = [0; 16];
+        fid[..2].copy_from_slice(&0x4002_u16.to_le_bytes());
+        let smb1 = Smb {
+            command: 0xa2,
+            fid,
+            dialect: 0x0001,
+            session_id: 0x0800,
+            tree_id: 0x0801,
+            server_guid: [0; 16],
+            ..smb()
+        };
+        let mut variants = vec![smb(), smb1, smb_with_unknown_values()];
+        for flag in 0..3 {
+            variants.push(Smb {
+                deleted: flag == 0,
+                encrypted: flag == 1,
+                continued: flag == 2,
+                ..smb()
+            });
+        }
+        variants
+    }
+
     pub(in crate::types) fn arp() -> Arp {
         Arp {
             start_time: -1_773_586_804_120_000_000,
@@ -2733,26 +3238,26 @@ pub(super) mod tests {
             sender_ip: "192.0.2.9".parse().expect("test IP"),
             target_mac: [255, 254, 128, 2, 1, 0],
             target_ip: "192.0.2.10".parse().expect("test IP"),
-            vlan: Some(0),
             eth_src_mac: Some([6, 5, 4, 3, 2, 1]),
             eth_dst_mac: Some([1, 2, 3, 4, 5, 6]),
             gratuitous: true,
+            origin: origin(45),
         }
     }
 
     pub(in crate::types) fn arp_variants() -> Vec<Arp> {
         let mut variants = Vec::new();
         for op in [1, 2, u16::MAX] {
-            for vlan in [None, Some(0), Some(4094)] {
+            for origin in [CaptureOrigin::default(), untagged_origin(), arp().origin] {
                 for eth_src_mac in [None, arp().eth_src_mac] {
                     for eth_dst_mac in [None, arp().eth_dst_mac] {
                         for gratuitous in [false, true] {
                             variants.push(Arp {
                                 op,
-                                vlan,
                                 eth_src_mac,
                                 eth_dst_mac,
                                 gratuitous,
+                                origin: origin.clone(),
                                 ..arp()
                             });
                         }
@@ -2949,6 +3454,10 @@ pub(super) mod tests {
                 resp_pkts: 511,
                 orig_l2_bytes: 21515,
                 resp_l2_bytes: 27889,
+                continued: true,
+                orig_missed_bytes: 11,
+                resp_missed_bytes: 13,
+                origin: origin(1),
             }),
             RawEventBody::Dns(Dns {
                 orig_addr: v4(3),
@@ -2999,6 +3508,7 @@ pub(super) mod tests {
                         data: vec![0, 128, 255],
                     }],
                 }),
+                origin: origin(2),
             }),
             RawEventBody::Http(Http {
                 orig_addr: v4(5),
@@ -3038,6 +3548,8 @@ pub(super) mod tests {
                 accept_encoding: s("gzip, deflate"),
                 accept_language: s("en-US,en;q=0.9"),
                 pragma: s("no-cache, x-synthetic"),
+                file_sha256: vec!["10".repeat(32), "20".repeat(32)],
+                origin: origin(3),
             }),
             RawEventBody::Rdp(Rdp {
                 orig_addr: v4(7),
@@ -3052,6 +3564,7 @@ pub(super) mod tests {
                 orig_l2_bytes: 7,
                 resp_l2_bytes: 8,
                 cookie: s("mstshash=user"),
+                origin: origin(4),
             }),
             RawEventBody::Smtp(Smtp {
                 orig_addr: v4(9),
@@ -3072,6 +3585,8 @@ pub(super) mod tests {
                 subject: s("hello"),
                 agent: s("mailer"),
                 state: s("sent"),
+                message_sha256: "30".repeat(32),
+                origin: origin(5),
             }),
             RawEventBody::Ntlm(Ntlm {
                 orig_addr: v4(11),
@@ -3090,6 +3605,7 @@ pub(super) mod tests {
                 hostname: s("host"),
                 domainname: s("domain"),
                 success: s("true"),
+                origin: origin(6),
             }),
             RawEventBody::Kerberos(Kerberos {
                 orig_addr: v4(13),
@@ -3112,6 +3628,7 @@ pub(super) mod tests {
                 realm: s("EXAMPLE.COM"),
                 sname_type: 2,
                 sname: strings("sname"),
+                origin: origin(7),
             }),
             RawEventBody::Ssh(Ssh {
                 orig_addr: v4(15),
@@ -3138,6 +3655,7 @@ pub(super) mod tests {
                 hassh_server: s("hassh-server"),
                 client_shka: s("client-shka"),
                 server_shka: s("server-shka"),
+                origin: origin(8),
             }),
             RawEventBody::DceRpc(DceRpc {
                 orig_addr: v4(17),
@@ -3176,6 +3694,7 @@ pub(super) mod tests {
                     },
                 ],
                 request: strings("request"),
+                origin: origin(9),
             }),
             RawEventBody::Ftp(Ftp {
                 orig_addr: v4(19),
@@ -3203,6 +3722,9 @@ pub(super) mod tests {
                         file: s("a.txt"),
                         file_size: 4096,
                         file_id: s("file-1"),
+                        time: 1_700_000_000_000_000_101,
+                        file_sha256: "40".repeat(32),
+                        user: s("ftp-user-1"),
                     },
                     FtpCommand {
                         command: s("STOR"),
@@ -3215,8 +3737,12 @@ pub(super) mod tests {
                         file: s("b.txt"),
                         file_size: 1,
                         file_id: s("file-2"),
+                        time: 1_700_000_000_000_000_102,
+                        file_sha256: "50".repeat(32),
+                        user: s("ftp-user-2"),
                     },
                 ],
+                origin: origin(10),
             }),
             RawEventBody::Mqtt(Mqtt {
                 orig_addr: v4(25),
@@ -3236,6 +3762,7 @@ pub(super) mod tests {
                 connack_reason: 1,
                 subscribe: strings("topic"),
                 suback_reason: vec![0, 1, 128],
+                origin: origin(11),
             }),
             RawEventBody::Ldap(Ldap {
                 orig_addr: v4(27),
@@ -3256,6 +3783,8 @@ pub(super) mod tests {
                 diagnostic_message: strings("diag"),
                 object: strings("cn=admin"),
                 argument: vec![s(LDAP_ARGUMENT)],
+                times: vec![1_700_000_000_000_000_201, 1_700_000_000_000_000_202],
+                origin: origin(12),
             }),
             RawEventBody::Tls(Tls {
                 orig_addr: v4(29),
@@ -3290,6 +3819,8 @@ pub(super) mod tests {
                 issuer_org_unit_name: s("Unit"),
                 issuer_common_name: s("CA Root"),
                 last_alert: 40,
+                ja4: s("t13d1516h2_8daaf6152771_b186095e22b6"),
+                origin: origin(13),
             }),
             RawEventBody::Smb(Smb {
                 orig_addr: v4(31),
@@ -3309,11 +3840,35 @@ pub(super) mod tests {
                 file_name: s("doc.txt"),
                 file_size: 74,
                 resource_type: 75,
-                fid: 76,
+                fid: [
+                    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c,
+                    0x1d, 0x1e, 0x1f,
+                ],
                 create_time: 77,
                 access_time: 78,
                 write_time: 79,
                 change_time: 80,
+                dialect: 0x0311,
+                status: 0xc000_0043,
+                session_id: 0x4000_0000_0041,
+                tree_id: 81,
+                user: s("smb-user"),
+                domain: s("SMBDOMAIN"),
+                desired_access: 0x0012_0089,
+                create_disposition: 3,
+                create_action: 2,
+                read_bytes: 82,
+                write_bytes: 83,
+                new_file_name: s("renamed.txt"),
+                deleted: true,
+                encrypted: true,
+                continued: true,
+                previous_session_id: 84,
+                server_guid: [
+                    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c,
+                    0x2d, 0x2e, 0x2f,
+                ],
+                origin: origin(14),
             }),
             RawEventBody::Nfs(Nfs {
                 orig_addr: v4(33),
@@ -3329,6 +3884,7 @@ pub(super) mod tests {
                 resp_l2_bytes: 86,
                 read_files: strings("read"),
                 write_files: strings("write"),
+                origin: origin(15),
             }),
             RawEventBody::Bootp(Bootp {
                 orig_addr: v4(35),
@@ -3353,6 +3909,7 @@ pub(super) mod tests {
                 chaddr: vec![0, 1, 2, 3, 4, 5],
                 sname: s("server"),
                 file: s("boot.img"),
+                origin: origin(16),
             }),
             RawEventBody::Dhcp(Dhcp {
                 orig_addr: v4(41),
@@ -3389,6 +3946,7 @@ pub(super) mod tests {
                     (61, vec![1, 2, 3]),
                     (90, DHCP_AUTH_TOKEN.to_vec()),
                 ],
+                origin: origin(17),
             }),
             RawEventBody::Radius(Radius {
                 orig_addr: v4(53),
@@ -3416,6 +3974,7 @@ pub(super) mod tests {
                 nas_id: vec![2],
                 nas_port_type: 15,
                 message: s("accepted"),
+                origin: origin(18),
             }),
             RawEventBody::MalformedDns(MalformedDns {
                 orig_addr: v4(56),
@@ -3441,6 +4000,7 @@ pub(super) mod tests {
                 resp_bytes: 115,
                 query_body: vec![vec![1, 2], vec![3]],
                 resp_body: vec![vec![4], vec![5, 6]],
+                origin: origin(19),
             }),
             RawEventBody::Icmp(Icmp {
                 orig_addr: v4(58),
@@ -3458,6 +4018,7 @@ pub(super) mod tests {
                 seq_num: 123,
                 data_len: 3,
                 payload: vec![1, 2, 3],
+                origin: origin(20),
             }),
             RawEventBody::ProcessCreate(ProcessCreate {
                 agent_name: s("agent"),
@@ -3916,7 +4477,10 @@ pub(super) mod tests {
             format!("{:?}", "etw-text-secret"),
             format!("{:?}", b"etw-bytes-secret".to_vec()),
         ];
-        for body in bodies_with_and_without_endpoint() {
+        for body in bodies_with_and_without_endpoint()
+            .into_iter()
+            .chain(network_bodies_with_unknown_values())
+        {
             let rendered = format!("{body:?}");
             for secret in &secrets {
                 assert!(!rendered.contains(secret.as_str()), "{rendered}");
@@ -4046,13 +4610,16 @@ pub(super) mod tests {
         let expected = format!(
             "body: {REDACTED:?}, state: \"done\", \
              request_header_names: {:?}, accept: {:?}, connection: {:?}, \
-             accept_encoding: {:?}, accept_language: {:?}, pragma: {:?} }}",
+             accept_encoding: {:?}, accept_language: {:?}, pragma: {:?}, \
+             file_sha256: {:?}, origin: {:?} }}",
             http.request_header_names,
             http.accept,
             http.connection,
             http.accept_encoding,
             http.accept_language,
             http.pragma,
+            http.file_sha256,
+            http.origin,
         );
         assert!(rendered.ends_with(&expected), "{rendered}");
         let pretty = format!("{http:#?}");
@@ -4064,17 +4631,61 @@ pub(super) mod tests {
         assert!(!rendered.contains(&body), "{rendered}");
         assert_eq!(rendered.matches(REDACTED).count(), 5, "{rendered}");
     }
+
+    #[test]
+    fn debug_of_redacted_network_bodies_prints_the_new_fields() {
+        let mut checked = 0;
+        for body in network_bodies() {
+            let rendered = format!("{body:?}");
+            let (tail, redacted) = match &body {
+                RawEventBody::Http(body) => (
+                    format!(
+                        ", file_sha256: {:?}, origin: {:?} }})",
+                        body.file_sha256, body.origin
+                    ),
+                    5,
+                ),
+                RawEventBody::Ftp(body) => (
+                    format!(
+                        ", commands: {:?}, origin: {:?} }})",
+                        body.commands, body.origin
+                    ),
+                    1,
+                ),
+                RawEventBody::Ldap(body) => (
+                    format!(", times: {:?}, origin: {:?} }})", body.times, body.origin),
+                    1,
+                ),
+                RawEventBody::Dhcp(body) => (format!(", origin: {:?} }})", body.origin), 1),
+                RawEventBody::Radius(body) => (format!(", origin: {:?} }})", body.origin), 2),
+                _ => continue,
+            };
+            assert!(rendered.ends_with(&tail), "{rendered}");
+            assert_eq!(rendered.matches(REDACTED).count(), redacted, "{rendered}");
+            if let RawEventBody::Ftp(_) = &body {
+                assert!(
+                    rendered.contains(&format!(
+                        "time: 1700000000000000101, file_sha256: {:?}, user: \"ftp-user-1\" }}",
+                        "40".repeat(32)
+                    )),
+                    "{rendered}"
+                );
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 5);
+    }
 }
 
-/// Maps giganto-client 0.36.0's host header, Sysmon, log, `Http`, `Arp` and DNS
-/// structs to their copies here; the first three still follow 0.31.0 and
-/// `Http` follows 0.32.0 and `Arp` follows 0.33.0. The E1d copies follow
-/// 0.35.0, and DNS follows 0.36.0. Every conversion destructures without `..`
-/// and every enum match has no wildcard, so a field or variant giganto-client
-/// adds or renames fails to compile here. Kerberos, Dhcp and Radius are not
-/// mapped: their copies deliberately stay at giganto-client 0.29.2.
+/// Maps giganto-client 0.39.0's host header, Sysmon, log, endpoint verdict,
+/// host state and network structs to their copies here; the module
+/// documentation says which release each copy follows. Every conversion
+/// destructures without `..` and every enum match has no wildcard, so a field
+/// or variant giganto-client adds, removes, renames or retypes fails to compile
+/// here. The fields that the `Kerberos`, `Dhcp` and `Radius` copies leave out
+/// are listed by name.
 #[cfg(test)]
-mod giganto_field_mapping {
+pub(super) mod giganto_field_mapping {
     use std::fmt::Debug;
 
     use giganto_client::ingest::{
@@ -4084,7 +4695,10 @@ mod giganto_field_mapping {
     use serde::{Serialize, de::DeserializeOwned};
 
     use super::super::RawEventBody;
-    use super::tests::{bodies, bodies_with_and_without_endpoint, endpoint_header};
+    use super::tests::{
+        bodies, bodies_with_and_without_endpoint, endpoint_header, network_bodies,
+        network_bodies_with_unknown_values,
+    };
     use super::*;
 
     fn dns_question(value: g_network::DnsQuestion) -> DnsQuestion {
@@ -4168,6 +4782,7 @@ mod giganto_field_mapping {
             authorities,
             additionals,
             edns,
+            origin,
         } = value;
         Dns {
             orig_addr,
@@ -4197,6 +4812,7 @@ mod giganto_field_mapping {
             authorities: authorities.into_iter().map(dns_record).collect(),
             additionals: additionals.into_iter().map(dns_record).collect(),
             edns: edns.map(dns_edns),
+            origin: capture_origin(origin),
         }
     }
 
@@ -4246,7 +4862,7 @@ mod giganto_field_mapping {
     }
 
     #[test]
-    fn dns_maps_every_field_and_variant_from_tag_0_36_0() {
+    fn dns_maps_every_field_and_variant() {
         assert_maps(
             &DnsQuestion {
                 name: "Question.Example".to_string(),
@@ -4284,8 +4900,19 @@ mod giganto_field_mapping {
         }
     }
 
-    // Takes its value to fit `assert_maps`'s `fn(G) -> T`; every field is `Copy`.
-    #[allow(clippy::needless_pass_by_value)]
+    fn capture_origin(value: g_network::CaptureOrigin) -> CaptureOrigin {
+        let g_network::CaptureOrigin {
+            input_port,
+            channel_vlan,
+            vlan,
+        } = value;
+        CaptureOrigin {
+            input_port,
+            channel_vlan,
+            vlan,
+        }
+    }
+
     fn arp(value: g_network::Arp) -> Arp {
         let g_network::Arp {
             start_time,
@@ -4294,10 +4921,10 @@ mod giganto_field_mapping {
             sender_ip,
             target_mac,
             target_ip,
-            vlan,
             eth_src_mac,
             eth_dst_mac,
             gratuitous,
+            origin,
         } = value;
         Arp {
             start_time,
@@ -4306,17 +4933,327 @@ mod giganto_field_mapping {
             sender_ip,
             target_mac,
             target_ip,
-            vlan,
             eth_src_mac,
             eth_dst_mac,
             gratuitous,
+            origin: capture_origin(origin),
         }
     }
 
+    fn icmp(value: g_network::Icmp) -> Icmp {
+        let g_network::Icmp {
+            orig_addr,
+            resp_addr,
+            proto,
+            start_time,
+            duration,
+            orig_pkts,
+            resp_pkts,
+            orig_l2_bytes,
+            resp_l2_bytes,
+            icmp_type,
+            icmp_code,
+            id,
+            seq_num,
+            data_len,
+            payload,
+            origin,
+        } = value;
+        Icmp {
+            orig_addr,
+            resp_addr,
+            proto,
+            start_time,
+            duration,
+            orig_pkts,
+            resp_pkts,
+            orig_l2_bytes,
+            resp_l2_bytes,
+            icmp_type,
+            icmp_code,
+            id,
+            seq_num,
+            data_len,
+            payload,
+            origin: capture_origin(origin),
+        }
+    }
+
+    // Takes its value to fit `assert_maps`'s `fn(G) -> T`; every field is `Copy`.
+    #[allow(clippy::needless_pass_by_value)]
+    fn dce_rpc_context(value: g_network::DceRpcContext) -> DceRpcContext {
+        let g_network::DceRpcContext {
+            id,
+            abstract_syntax,
+            abstract_major,
+            abstract_minor,
+            transfer_syntax,
+            transfer_major,
+            transfer_minor,
+            acceptance,
+            reason,
+        } = value;
+        DceRpcContext {
+            id,
+            abstract_syntax,
+            abstract_major,
+            abstract_minor,
+            transfer_syntax,
+            transfer_major,
+            transfer_minor,
+            acceptance,
+            reason,
+        }
+    }
+
+    fn ftp_command(value: g_network::FtpCommand) -> FtpCommand {
+        let g_network::FtpCommand {
+            command,
+            reply_code,
+            reply_msg,
+            data_passive,
+            data_orig_addr,
+            data_resp_addr,
+            data_resp_port,
+            file,
+            file_size,
+            file_id,
+            time,
+            file_sha256,
+            user,
+        } = value;
+        FtpCommand {
+            command,
+            reply_code,
+            reply_msg,
+            data_passive,
+            data_orig_addr,
+            data_resp_addr,
+            data_resp_port,
+            file,
+            file_size,
+            file_id,
+            time,
+            file_sha256,
+            user,
+        }
+    }
+
+    /// Defines `$name`, converting giganto-client's network struct `$kind` to
+    /// its copy: the 11 fields that open every record of a flow and the listed
+    /// fields move as they are, each `nested` list through its own conversion,
+    /// and `origin` through [`capture_origin`]. The fields in `leaves_out`
+    /// have no copy.
+    macro_rules! network {
+        ($name:ident: $kind:ident {
+            $($field:ident,)*
+        } $(nested { $($nested:ident: $convert:ident),* })? $(leaves_out {
+            $($left:ident,)*
+        })?) => {
+            fn $name(value: g_network::$kind) -> $kind {
+                let g_network::$kind {
+                    orig_addr,
+                    orig_port,
+                    resp_addr,
+                    resp_port,
+                    proto,
+                    start_time,
+                    duration,
+                    orig_pkts,
+                    resp_pkts,
+                    orig_l2_bytes,
+                    resp_l2_bytes,
+                    $($field,)*
+                    $($($nested,)*)?
+                    $($($left: _,)*)?
+                    origin,
+                } = value;
+                $kind {
+                    orig_addr,
+                    orig_port,
+                    resp_addr,
+                    resp_port,
+                    proto,
+                    start_time,
+                    duration,
+                    orig_pkts,
+                    resp_pkts,
+                    orig_l2_bytes,
+                    resp_l2_bytes,
+                    $($field,)*
+                    $($($nested: $nested.into_iter().map($convert).collect(),)*)?
+                    origin: capture_origin(origin),
+                }
+            }
+        };
+    }
+
+    network!(conn: Conn {
+        conn_state, service, orig_bytes, resp_bytes, continued, orig_missed_bytes,
+        resp_missed_bytes,
+    });
+    network!(malformed_dns: MalformedDns {
+        trans_id, flags, question_count, answer_count, authority_count, additional_count,
+        query_count, resp_count, query_bytes, resp_bytes, query_body, resp_body,
+    });
+    network!(http: Http {
+        method, host, uri, referer, version, user_agent, request_len, response_len, status_code,
+        status_msg, username, password, cookie, content_encoding, content_type, cache_control,
+        filenames, mime_types, body, state, request_header_names, accept, connection,
+        accept_encoding, accept_language, pragma, file_sha256,
+    });
+    network!(rdp: Rdp {
+        cookie,
+    });
+    network!(smtp: Smtp {
+        mailfrom, date, from, to, subject, agent, state, message_sha256,
+    });
+    network!(ntlm: Ntlm {
+        protocol, username, hostname, domainname, success,
+    });
+    network!(kerberos: Kerberos {
+        client_time, server_time, error_code, client_realm, cname_type, cname, realm,
+        sname_type, sname,
+    } leaves_out {
+        msg_type, preauth, req_etypes, enc_part_etype, ticket_etype,
+    });
+    network!(ssh: Ssh {
+        client, server, cipher_alg, mac_alg, compression_alg, kex_alg, host_key_alg,
+        hassh_algorithms, hassh, hassh_server_algorithms, hassh_server, client_shka,
+        server_shka,
+    });
+    network!(dce_rpc: DceRpc {
+        request,
+    } nested { context: dce_rpc_context });
+    network!(ftp: Ftp {
+        user, password,
+    } nested { commands: ftp_command });
+    network!(mqtt: Mqtt {
+        protocol, version, client_id, connack_reason, subscribe, suback_reason,
+    });
+    network!(ldap: Ldap {
+        message_id, version, opcode, result, diagnostic_message, object, argument, times,
+    });
+    network!(tls: Tls {
+        server_name, alpn_protocol, ja3, version, client_cipher_suites, client_extensions,
+        cipher, extensions, ja3s, serial, subject_country, subject_org_name,
+        subject_common_name, validity_not_before, validity_not_after, subject_alt_name,
+        issuer_country, issuer_org_name, issuer_org_unit_name, issuer_common_name, last_alert,
+        ja4,
+    });
+    network!(smb: Smb {
+        command, path, service, file_name, file_size, resource_type, fid, create_time,
+        access_time, write_time, change_time, dialect, status, session_id, tree_id, user,
+        domain, desired_access, create_disposition, create_action, read_bytes, write_bytes,
+        new_file_name, deleted, encrypted, continued, previous_session_id, server_guid,
+    });
+    network!(nfs: Nfs {
+        read_files, write_files,
+    });
+    network!(bootp: Bootp {
+        op, htype, hops, xid, ciaddr, yiaddr, siaddr, giaddr, chaddr, sname, file,
+    });
+    network!(dhcp: Dhcp {
+        msg_type, ciaddr, yiaddr, siaddr, giaddr, subnet_mask, router, domain_name_server,
+        req_ip_addr, lease_time, server_id, param_req_list, message, renewal_time,
+        rebinding_time, class_id, client_id_type, client_id, options,
+    } leaves_out {
+        xid, chaddr, src_mac, op, htype, hops, flags, sname, file, ip_ttl, option_codes,
+        max_msg_size,
+    });
+    network!(radius: Radius {
+        id, code, resp_code, auth, resp_auth, user_name, user_passwd, chap_passwd, nas_ip,
+        nas_port, state, nas_id, nas_port_type, message,
+    } leaves_out {
+        acct_status_type, framed_ip, calling_station_id, called_station_id, nas_port_id,
+        acct_session_id, acct_session_time, acct_terminate_cause, framed_ipv6_addrs,
+        framed_ipv6_prefixes, framed_interface_id,
+    });
+
+    // The fields that the `Kerberos`, `Dhcp` and `Radius` copies leave out, as
+    // giganto-client serializes them in JSON: by name, in declaration order,
+    // each with a value that is not its unknown value.
+    pub(in crate::types) const KERBEROS_LEAVES_OUT: &str = r#""msg_type":11,"preauth":2,"req_etypes":[18,17,-133],"enc_part_etype":18,"ticket_etype":23"#;
+    pub(in crate::types) const DHCP_LEAVES_OUT: &str = r#""xid":901,"chaddr":[1,2,3],"src_mac":[4,5,6,7,8,9],"op":2,"htype":1,"hops":3,"flags":32768,"sname":"server","file":"boot","ip_ttl":64,"option_codes":[53,54],"max_msg_size":1500"#;
+    pub(in crate::types) const RADIUS_LEAVES_OUT: &str = r#""acct_status_type":1,"framed_ip":"192.0.2.250","calling_station_id":[1],"called_station_id":[2],"nas_port_id":[3],"acct_session_id":[4],"acct_session_time":902,"acct_terminate_cause":903,"framed_ipv6_addrs":["2001:db8::fa"],"framed_ipv6_prefixes":[["2001:db8:1::",48]],"framed_interface_id":[1,2,3,4,5,6,7,8]"#;
+
+    /// Checks that `copy` maps from giganto-client's struct `G` field for
+    /// field, as [`assert_maps`] does, except that `G` also has the fields of
+    /// `left_out` just before `origin`.
+    fn assert_maps_leaving_out<G, T>(copy: &T, left_out: &str, convert: fn(G) -> T)
+    where
+        G: Serialize + DeserializeOwned,
+        T: Serialize + PartialEq + Debug,
+    {
+        const ORIGIN: &str = r#""origin":"#;
+        let json = serde_json::to_string(copy).expect("serializes");
+        assert_eq!(json.matches(ORIGIN).count(), 1, "{json}");
+        let json = json.replace(ORIGIN, &format!("{left_out},{ORIGIN}"));
+        let giganto: G = serde_json::from_str(&json).expect("giganto-client reads the copy");
+        assert_eq!(serde_json::to_string(&giganto).expect("serializes"), json);
+        assert_eq!(&convert(giganto), copy);
+    }
+
     #[test]
-    fn arp_body_maps_every_field_from_tag_0_33_0() {
+    fn network_bodies_map_every_field() {
+        let mut mapped = 0;
+        for body in network_bodies()
+            .into_iter()
+            .chain(network_bodies_with_unknown_values())
+        {
+            match &body {
+                RawEventBody::Conn(copy) => assert_maps(copy, conn),
+                RawEventBody::Dns(copy) => assert_maps(copy, dns),
+                RawEventBody::MalformedDns(copy) => assert_maps(copy, malformed_dns),
+                RawEventBody::Http(copy) => assert_maps(copy, http),
+                RawEventBody::Rdp(copy) => assert_maps(copy, rdp),
+                RawEventBody::Smtp(copy) => assert_maps(copy, smtp),
+                RawEventBody::Ntlm(copy) => assert_maps(copy, ntlm),
+                RawEventBody::Kerberos(copy) => {
+                    assert_maps_leaving_out(copy, KERBEROS_LEAVES_OUT, kerberos);
+                }
+                RawEventBody::Ssh(copy) => assert_maps(copy, ssh),
+                RawEventBody::DceRpc(copy) => {
+                    assert_maps(copy, dce_rpc);
+                    for context in &copy.context {
+                        assert_maps(context, dce_rpc_context);
+                    }
+                }
+                RawEventBody::Ftp(copy) => {
+                    assert_maps(copy, ftp);
+                    for command in &copy.commands {
+                        assert_maps(command, ftp_command);
+                    }
+                }
+                RawEventBody::Mqtt(copy) => assert_maps(copy, mqtt),
+                RawEventBody::Ldap(copy) => assert_maps(copy, ldap),
+                RawEventBody::Tls(copy) => assert_maps(copy, tls),
+                RawEventBody::Smb(copy) => assert_maps(copy, smb),
+                RawEventBody::Nfs(copy) => assert_maps(copy, nfs),
+                RawEventBody::Bootp(copy) => assert_maps(copy, bootp),
+                RawEventBody::Dhcp(copy) => assert_maps_leaving_out(copy, DHCP_LEAVES_OUT, dhcp),
+                RawEventBody::Radius(copy) => {
+                    assert_maps_leaving_out(copy, RADIUS_LEAVES_OUT, radius);
+                }
+                RawEventBody::Icmp(copy) => assert_maps(copy, icmp),
+                RawEventBody::Arp(copy) => {
+                    assert_maps(copy, arp);
+                    assert_maps(&copy.origin, capture_origin);
+                }
+                _ => unreachable!("network_bodies() has only network bodies"),
+            }
+            mapped += 1;
+        }
+        assert_eq!(mapped, 21 * 2);
+    }
+
+    #[test]
+    fn arp_and_smb_variants_map_every_field() {
         for copy in super::tests::arp_variants() {
             assert_maps(&copy, arp);
+        }
+        for copy in super::tests::smb_variants() {
+            assert_maps(&copy, smb);
         }
     }
 
@@ -4586,87 +5523,6 @@ mod giganto_field_mapping {
     sysmon!(registry_object_add_del: g_sysmon::RegistryObjectAddDel => RegistryObjectAddDel {
         agent_name, agent_id, event_type, process_guid, process_id, image, target_object, user,
     });
-
-    fn http(value: g_network::Http) -> Http {
-        let g_network::Http {
-            orig_addr,
-            orig_port,
-            resp_addr,
-            resp_port,
-            proto,
-            start_time,
-            duration,
-            orig_pkts,
-            resp_pkts,
-            orig_l2_bytes,
-            resp_l2_bytes,
-            method,
-            host,
-            uri,
-            referer,
-            version,
-            user_agent,
-            request_len,
-            response_len,
-            status_code,
-            status_msg,
-            username,
-            password,
-            cookie,
-            content_encoding,
-            content_type,
-            cache_control,
-            filenames,
-            mime_types,
-            body,
-            state,
-            request_header_names,
-            accept,
-            connection,
-            accept_encoding,
-            accept_language,
-            pragma,
-        } = value;
-        Http {
-            orig_addr,
-            orig_port,
-            resp_addr,
-            resp_port,
-            proto,
-            start_time,
-            duration,
-            orig_pkts,
-            resp_pkts,
-            orig_l2_bytes,
-            resp_l2_bytes,
-            method,
-            host,
-            uri,
-            referer,
-            version,
-            user_agent,
-            request_len,
-            response_len,
-            status_code,
-            status_msg,
-            username,
-            password,
-            cookie,
-            content_encoding,
-            content_type,
-            cache_control,
-            filenames,
-            mime_types,
-            body,
-            state,
-            request_header_names,
-            accept,
-            connection,
-            accept_encoding,
-            accept_language,
-            pragma,
-        }
-    }
 
     fn windows_event_log(value: g_log::WindowsEventLog) -> WindowsEventLog {
         let g_log::WindowsEventLog {
@@ -5434,7 +6290,11 @@ mod bincode_tests {
     use serde::{Serialize, de::DeserializeOwned};
 
     use super::super::{RawEventBody, RawEventKind};
-    use super::tests::{NEW_KINDS, bodies, bodies_with_and_without_endpoint};
+    use super::tests::{
+        NEW_KINDS, bodies, bodies_with_and_without_endpoint, is_network, network_bodies,
+        network_bodies_with_unknown_values, smb_variants,
+    };
+    use super::{CaptureOrigin, Smb};
 
     fn encode<T: Serialize>(value: &T) -> Vec<u8> {
         bincode::serde::encode_to_vec(value, bincode::config::standard())
@@ -5547,22 +6407,188 @@ mod bincode_tests {
 
     #[test]
     fn existing_bodies_keep_their_bincode_bytes() {
-        // Captured from bf475939, before appending E1d bodies.
+        // Captured from bf475939, before appending E1d bodies. Protocol 0.67.0
+        // cut the network bodies out, since it changes all of them.
         let fixture =
             include_bytes!("../../tests/fixtures/current/raw-event-bodies-before-e1d.bin");
-        // The captured vector has 45 bodies; its old DNS body occupies 67..147.
-        // Compare the other 44 bodies without decoding the retired DNS layout.
         let existing: Vec<_> = bodies()
             .into_iter()
             .take(45)
-            .filter(|body| !matches!(body, RawEventBody::Dns(_)))
+            .filter(|body| !is_network(body))
             .collect();
-        assert_eq!(existing.len(), 44);
-        let mut unchanged = vec![44];
-        unchanged.extend_from_slice(&fixture[1..67]);
-        unchanged.extend_from_slice(&fixture[147..]);
-        assert_eq!(encode(&existing), unchanged);
-        assert_eq!(decode::<Vec<RawEventBody>>(&unchanged), existing);
+        assert_eq!(existing.len(), 24);
+        assert_eq!(encode(&existing), fixture);
+        assert_eq!(decode::<Vec<RawEventBody>>(fixture), existing);
+    }
+
+    /// The capture point as a tuple, its fields in wire order.
+    fn origin_fields(origin: &CaptureOrigin) -> (&str, Option<u16>, Option<u16>) {
+        (&origin.input_port, origin.channel_vlan, origin.vlan)
+    }
+
+    #[test]
+    fn network_bodies_follow_the_composed_wire_layout() {
+        // Composed from captured bytes and literals, not by this crate; see
+        // the fixtures' README.
+        let mut rest: &[u8] =
+            include_bytes!("../../tests/fixtures/current/network-raw-event-bodies.bin");
+        let bodies = network_bodies();
+        assert_eq!(bodies.len(), 21);
+        for body in bodies {
+            let bytes = encode(&body);
+            let (composed, after) = rest
+                .split_at_checked(bytes.len())
+                .unwrap_or_else(|| panic!("the fixture ends inside {body:?}"));
+            assert_eq!(bytes, composed, "{body:?}");
+            assert_eq!(decode::<RawEventBody>(composed), body);
+            rest = after;
+        }
+        assert!(rest.is_empty(), "the fixture holds more bodies");
+    }
+
+    #[test]
+    fn network_bodies_end_with_their_new_fields_in_order() {
+        for body in network_bodies()
+            .into_iter()
+            .chain(network_bodies_with_unknown_values())
+        {
+            let tail = match &body {
+                RawEventBody::Conn(body) => encode(&(
+                    body.resp_l2_bytes,
+                    body.continued,
+                    body.orig_missed_bytes,
+                    body.resp_missed_bytes,
+                    origin_fields(&body.origin),
+                )),
+                RawEventBody::Dns(body) => encode(&(&body.edns, origin_fields(&body.origin))),
+                RawEventBody::Http(body) => {
+                    encode(&(&body.pragma, &body.file_sha256, origin_fields(&body.origin)))
+                }
+                RawEventBody::Rdp(body) => encode(&(&body.cookie, origin_fields(&body.origin))),
+                RawEventBody::Smtp(body) => encode(&(
+                    &body.state,
+                    &body.message_sha256,
+                    origin_fields(&body.origin),
+                )),
+                RawEventBody::Ntlm(body) => encode(&(&body.success, origin_fields(&body.origin))),
+                RawEventBody::Kerberos(body) => encode(&(&body.sname, origin_fields(&body.origin))),
+                RawEventBody::Ssh(body) => {
+                    encode(&(&body.server_shka, origin_fields(&body.origin)))
+                }
+                RawEventBody::DceRpc(body) => encode(&(&body.request, origin_fields(&body.origin))),
+                RawEventBody::Ftp(body) => {
+                    let commands: Vec<_> = body
+                        .commands
+                        .iter()
+                        .map(|command| {
+                            (
+                                &command.command,
+                                &command.reply_code,
+                                &command.reply_msg,
+                                command.data_passive,
+                                command.data_orig_addr,
+                                command.data_resp_addr,
+                                command.data_resp_port,
+                                &command.file,
+                                command.file_size,
+                                &command.file_id,
+                                command.time,
+                                &command.file_sha256,
+                                &command.user,
+                            )
+                        })
+                        .collect();
+                    encode(&(&body.password, commands, origin_fields(&body.origin)))
+                }
+                RawEventBody::Mqtt(body) => {
+                    encode(&(&body.suback_reason, origin_fields(&body.origin)))
+                }
+                RawEventBody::Ldap(body) => {
+                    encode(&(&body.argument, &body.times, origin_fields(&body.origin)))
+                }
+                RawEventBody::Tls(body) => {
+                    encode(&(body.last_alert, &body.ja4, origin_fields(&body.origin)))
+                }
+                RawEventBody::Smb(body) => smb_fields(body),
+                RawEventBody::Nfs(body) => {
+                    encode(&(&body.write_files, origin_fields(&body.origin)))
+                }
+                RawEventBody::Bootp(body) => encode(&(&body.file, origin_fields(&body.origin))),
+                RawEventBody::Dhcp(body) => encode(&(&body.options, origin_fields(&body.origin))),
+                RawEventBody::Radius(body) => encode(&(&body.message, origin_fields(&body.origin))),
+                RawEventBody::MalformedDns(body) => {
+                    encode(&(&body.resp_body, origin_fields(&body.origin)))
+                }
+                RawEventBody::Icmp(body) => encode(&(&body.payload, origin_fields(&body.origin))),
+                RawEventBody::Arp(body) => encode(&(body.gratuitous, origin_fields(&body.origin))),
+                _ => unreachable!("network_bodies() has only network bodies"),
+            };
+            assert!(encode(&body).ends_with(&tail), "{body:?}");
+        }
+    }
+
+    /// Encodes the fields of an SMB record from `command` on, one by one.
+    fn smb_fields(smb: &Smb) -> Vec<u8> {
+        let mut bytes = encode(&(
+            smb.command,
+            &smb.path,
+            &smb.service,
+            &smb.file_name,
+            smb.file_size,
+            smb.resource_type,
+            smb.fid,
+            smb.create_time,
+            smb.access_time,
+            smb.write_time,
+            smb.change_time,
+        ));
+        bytes.extend(encode(&(
+            smb.dialect,
+            smb.status,
+            smb.session_id,
+            smb.tree_id,
+            &smb.user,
+            &smb.domain,
+            smb.desired_access,
+            smb.create_disposition,
+            smb.create_action,
+        )));
+        bytes.extend(encode(&(
+            smb.read_bytes,
+            smb.write_bytes,
+            &smb.new_file_name,
+            smb.deleted,
+            smb.encrypted,
+            smb.continued,
+            smb.previous_session_id,
+            smb.server_guid,
+            origin_fields(&smb.origin),
+        )));
+        bytes
+    }
+
+    #[test]
+    fn smb_wire_layout_of_both_versions_and_the_largest_values() {
+        let variants = smb_variants();
+        for smb in &variants {
+            let bytes = encode(smb);
+            assert!(bytes.ends_with(&smb_fields(smb)), "{smb:?}");
+            assert_eq!(&decode::<Smb>(&bytes), smb);
+        }
+        // `fid` is 16 raw bytes with no length; an SMB1 ID takes the first two,
+        // little-endian.
+        let [smb2, smb1, unknown, ..] = variants.as_slice() else {
+            unreachable!("smb_variants() has these three first");
+        };
+        let fid: Vec<u8> = (0x10..0x20).collect();
+        assert_eq!(encode(&smb2.fid), fid);
+        let mut fid = vec![0x02, 0x40];
+        fid.extend([0; 14]);
+        assert_eq!(encode(&smb1.fid), fid);
+        assert_eq!(encode(&unknown.command), [0xfb, 0xff, 0xff]);
+        for value in [unknown.status, unknown.create_action] {
+            assert_eq!(encode(&value), [0xfc, 0xff, 0xff, 0xff, 0xff]);
+        }
     }
 
     #[test]
@@ -5638,16 +6664,16 @@ mod bincode_tests {
                 arp.sender_ip,
                 arp.target_mac,
                 arp.target_ip,
-                arp.vlan,
                 arp.eth_src_mac,
                 arp.eth_dst_mac,
                 arp.gratuitous,
+                origin_fields(&arp.origin),
             ));
             assert_eq!(encode(&arp), expected);
             let upstream: giganto_client::ingest::network::Arp =
                 serde_json::from_str(&serde_json::to_string(&arp).expect("serializes"))
                     .expect("upstream reads ARP");
-            assert_eq!(encode(&upstream), expected, "tag 0.33.0 field order");
+            assert_eq!(encode(&upstream), expected, "tag 0.39.0 field order");
             let body = RawEventBody::Arp(arp);
             let mut bytes = vec![44];
             bytes.extend(expected);
@@ -5668,7 +6694,10 @@ mod bincode_tests {
         assert_eq!(covered, kinds, "one body per kind other than HostState");
         assert_eq!(bodies.len(), covered.len());
 
-        for body in bodies_with_and_without_endpoint() {
+        for body in bodies_with_and_without_endpoint()
+            .into_iter()
+            .chain(network_bodies_with_unknown_values())
+        {
             let decoded: RawEventBody = decode(&encode(&body));
             assert_eq!(decoded, body);
         }

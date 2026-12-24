@@ -373,8 +373,17 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.66.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.66.0` adds the DAI host evidence requests, server requests 61
+//! The protocol is `0.67.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.67.0` changes the detection event payload: all 21 network raw
+//! event bodies gain the capture point as a trailing `origin`
+//! (`CaptureOrigin`), and `Arp` loses its own `vlan`, now `origin.vlan`;
+//! `Conn`, `Tls`, `Http`, `FtpCommand`, `Smtp`, `Ldap` and `Smb` gain
+//! per-protocol fields, and `Smb` widens `command` and `fid`; and
+//! `DetectionEvent` gains a trailing `origin` (`DetectionOrigin`). The bytes of
+//! every network body and every detection event differ from `0.66.0`, with no
+//! fallback; the other raw event bodies keep theirs. The Community ID of a raw
+//! event body is computed on demand and never carried.
+//! `0.66.0` adds the DAI host evidence requests, server requests 61
 //! through 65 (`AgentHandle::get_dai_host_config`,
 //! `send_dai_host_observations`, `send_dai_host_snapshot`,
 //! `confirm_dai_host_snapshots` and `send_dai_host_status`), with their types,
