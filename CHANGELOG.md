@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.55.0](https://github.com/aicers/review-protocol/compare/0.54.0...0.55.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] add IPv6 neighbor discovery observations and router advertisement range evidence to DAI messages ([#481](https://github.com/aicers/review-protocol/pull/481))
+
 ## [0.54.0](https://github.com/aicers/review-protocol/compare/0.53.0...0.54.0) - 2026-12-25
 
 ### Added
