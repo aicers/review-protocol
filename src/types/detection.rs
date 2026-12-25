@@ -2556,11 +2556,14 @@ impl DetectionEvent {
     /// 12. For [`Target::RawEvent`] whose body has a host header (a Sysmon
     ///     body whose `endpoint` is `Some`, or a [`WindowsEventLog`],
     ///     [`Journald`], [`Auditd`], [`super::raw_event::Amsi`],
-    ///     [`super::raw_event::Etw`] or [`super::raw_event::EndpointVerdict`]
-    ///     body): `sensor` equals the header's
-    ///     `endpoint_id` as a lowercase hyphenated UUID string. A Sysmon body
-    ///     whose `endpoint` is `None` is not checked by this rule, and a
-    ///     Sysmon body's `agent_id` is never compared.
+    ///     [`super::raw_event::Etw`], [`super::raw_event::EndpointVerdict`],
+    ///     [`super::raw_event::MacosProcessExec`],
+    ///     [`super::raw_event::MacosProcessExit`],
+    ///     [`super::raw_event::MacosFile`], [`super::raw_event::MacosNetwork`]
+    ///     or [`super::raw_event::MacosEvent`] body): `sensor` equals the
+    ///     header's `endpoint_id` as a lowercase hyphenated UUID string. A
+    ///     Sysmon body whose `endpoint` is `None` is not checked by this rule,
+    ///     and a Sysmon body's `agent_id` is never compared.
     ///
     /// Rules 11 and 12 compare strings exactly: an uppercase or unhyphenated
     /// form of the same UUID breaks them.
@@ -3003,12 +3006,18 @@ fn raw_event_body_kind(body: &RawEventBody) -> RawEventKind {
         RawEventBody::Amsi(_) => RawEventKind::Amsi,
         RawEventBody::Etw(_) => RawEventKind::Etw,
         RawEventBody::EndpointVerdict(_) => RawEventKind::EndpointVerdict,
+        RawEventBody::MacosProcessExec(_) => RawEventKind::MacosProcessExec,
+        RawEventBody::MacosProcessExit(_) => RawEventKind::MacosProcessExit,
+        RawEventBody::MacosFile(_) => RawEventKind::MacosFile,
+        RawEventBody::MacosNetwork(_) => RawEventKind::MacosNetwork,
+        RawEventBody::MacosEvent(_) => RawEventKind::MacosEvent,
     }
 }
 
 /// Returns the host header of a raw event body: the `endpoint` of a Sysmon
-/// body when it is `Some`, and that of a log, AMSI, ETW or verdict body always.
-/// The match has no wildcard, so a variant added to `RawEventBody` must be handled here.
+/// body when it is `Some`, and that of a log, AMSI, ETW, verdict or macOS body
+/// always. The match has no wildcard, so a variant added to `RawEventBody` must
+/// be handled here.
 fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
     match body {
         RawEventBody::Conn(_)
@@ -3062,6 +3071,11 @@ fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
         RawEventBody::SysmonError(body) => body.endpoint.as_ref(),
         RawEventBody::Amsi(body) => Some(&body.endpoint),
         RawEventBody::Etw(body) => Some(&body.endpoint),
+        RawEventBody::MacosProcessExec(body) => Some(&body.endpoint),
+        RawEventBody::MacosProcessExit(body) => Some(&body.endpoint),
+        RawEventBody::MacosFile(body) => Some(&body.endpoint),
+        RawEventBody::MacosNetwork(body) => Some(&body.endpoint),
+        RawEventBody::MacosEvent(body) => Some(&body.endpoint),
     }
 }
 
@@ -6783,7 +6797,7 @@ mod tests {
         assert_eq!(covered.len(), total, "one body per kind");
         // Every kind except `HostState`, which has no body.
         assert!(!covered.contains(&u32::from(RawEventKind::HostState)));
-        assert_eq!(covered.len(), 51, "every raw event kind except HostState");
+        assert_eq!(covered.len(), 56, "every raw event kind except HostState");
     }
 
     #[test]
@@ -6867,8 +6881,71 @@ mod tests {
             );
         }
         // 22 Sysmon bodies with headers, 3 logs, and AMSI/ETW with
-        // optional fields present and absent, plus the endpoint verdict body.
-        assert_eq!(checked, 22 + 3 + 2 * 2 + 1);
+        // optional fields present and absent, plus the endpoint verdict body
+        // and three forms of each macOS body.
+        assert_eq!(checked, 22 + 3 + 2 * 2 + 1 + 5 * 3);
+    }
+
+    #[test]
+    fn validate_checks_the_kind_and_sensor_of_every_macos_body() {
+        let mut checked = 0;
+        for (body, kind) in raw_event::tests::macos_bodies().into_iter().zip([
+            RawEventKind::MacosProcessExec,
+            RawEventKind::MacosProcessExit,
+            RawEventKind::MacosFile,
+            RawEventKind::MacosNetwork,
+            RawEventKind::MacosEvent,
+        ]) {
+            let header = raw_event_body_endpoint(&body).expect("a macOS body has a header");
+            let endpoint_id = header.endpoint_id.to_string();
+            let mut event = raw_event_target();
+            event.raw_event_kind = kind;
+            event.sensor = Some(endpoint_id.clone());
+            event.target = Target::RawEvent {
+                time: event.time,
+                body,
+            };
+            assert_eq!(event.validate(), Ok(()), "{kind:?}");
+
+            for sensor in [Uuid::nil().to_string(), endpoint_id.to_uppercase()] {
+                assert_ne!(sensor, endpoint_id);
+                let mut event = event.clone();
+                event.sensor = Some(sensor);
+                assert_rule(&event, 12);
+            }
+            for number in (87..=91).chain([0, 31]) {
+                let other = RawEventKind::try_from(number).expect("a known kind");
+                if other != kind {
+                    let mut event = event.clone();
+                    event.raw_event_kind = other;
+                    assert_rule(&event, 2);
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 5);
+    }
+
+    #[test]
+    fn debug_of_an_event_hides_the_secrets_of_macos_bodies() {
+        let mut checked = 0;
+        for body in raw_event::tests::macos_bodies() {
+            let (redacted, kept): (_, &[&str]) = match &body {
+                RawEventBody::MacosProcessExec(_) => (3, &["/usr/bin/curl", "/bin/zsh"]),
+                RawEventBody::MacosEvent(_) => (3, &[r#"name: "message""#, r#"name: "path""#]),
+                _ => (0, &[]),
+            };
+            let event = raw_event_with(body);
+            for rendered in [format!("{event:?}"), format!("{event:#?}")] {
+                assert_eq!(rendered.matches("<redacted>").count(), redacted);
+                assert!(!rendered.contains("secret"), "{rendered}");
+                for kept in kept {
+                    assert!(rendered.contains(kept), "{rendered}");
+                }
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 5);
     }
 
     #[test]

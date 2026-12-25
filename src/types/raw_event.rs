@@ -2,9 +2,10 @@
 //! [`RawEventKind::HostState`](super::RawEventKind::HostState), which has none.
 //!
 //! Each struct copies, field for field, the ingest struct of the same kind
-//! in giganto-client
-//! (`giganto_client::ingest::{network, sysmon, netflow, endpoint, endpoint_verdict, log}`);
-//! each struct's documentation names the giganto-client struct it copies.
+//! in giganto-client (from the modules `network`, `sysmon`, `netflow`,
+//! `endpoint`, `endpoint_verdict`, `log` and `macos` of
+//! `giganto_client::ingest`); each struct's documentation names the
+//! giganto-client struct it copies.
 //!
 //! The copies follow different giganto-client tags:
 //!
@@ -32,15 +33,18 @@
 //! - [`SysmonServiceStateChange`], [`SysmonConfigChange`], [`SysmonError`],
 //!   [`Amsi`] and [`Etw`] follow tag `0.35.0`.
 //! - [`EndpointVerdict`] and its inner types follow tag `0.38.0`.
+//! - The macOS copies ([`MacosProcessExec`], [`MacosProcessExit`],
+//!   [`MacosFile`], [`MacosNetwork`] and [`MacosEvent`], from `ingest::macos`)
+//!   follow tag `0.42.0`.
 //! - The remaining copies, [`Netflow5`] and [`Netflow9`], follow tag `0.29.2`.
 //!
 //! Time fields are nanosecond `i64`, as in giganto-client.
 //!
 //! `Debug` is derived on every type except [`Http`], [`Ftp`], [`Ldap`],
 //! [`Dhcp`], [`Radius`], [`ProcessCreate`], [`RegistryValueSet`],
-//! [`FileCreateStreamHash`], [`WindowsEventLog`], [`EventData`], [`LogField`]
-//! and [`Amsi`], whose fields that can carry credentials are printed as
-//! `<redacted>`.
+//! [`FileCreateStreamHash`], [`WindowsEventLog`], [`EventData`], [`LogField`],
+//! [`Amsi`] and [`MacosProcessExec`], whose fields that can carry credentials
+//! are printed as `<redacted>`.
 
 use std::{fmt, net::IpAddr};
 
@@ -426,6 +430,265 @@ impl fmt::Debug for Amsi {
             .field("endpoint", endpoint)
             .finish()
     }
+}
+
+/// The `MacosProcessExec` raw event body, a process execution or fork on a
+/// macOS endpoint, copying giganto-client's `ingest::macos::MacosProcessExec`.
+///
+/// In this and the other macOS bodies, a field that is an `Option` is absent
+/// when it does not apply or was excluded from collection. The content is not
+/// validated: unknown words and unusual hash or key lengths are kept.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosProcessExec {
+    /// The action: `exec` or `fork`. Unknown values are kept.
+    pub action: String,
+    /// The ID of the process that was executed or forked.
+    pub process_id: Option<u32>,
+    /// The path of the process's executable.
+    pub image: Option<String>,
+    /// The signing identifier of the executable's code signature.
+    pub signing_id: Option<String>,
+    /// The team identifier of the executable's code signature.
+    pub team_id: Option<String>,
+    /// Whether the binary is part of macOS.
+    pub platform_binary: Option<bool>,
+    /// The effective user ID of the process.
+    pub user_id: Option<u32>,
+    /// The name of the user `user_id` identifies.
+    pub user: Option<String>,
+    /// The arguments joined with spaces.
+    pub command_line: Option<String>,
+    /// The arguments; empty when absent.
+    pub args: Vec<String>,
+    /// Whether the endpoint cut `args` or `command_line`.
+    pub args_truncated: Option<bool>,
+    pub current_directory: Option<String>,
+    /// The script that was run through its shebang line.
+    pub script_path: Option<String>,
+    pub tty: Option<String>,
+    /// The code directory hash of the executable, as lowercase hexadecimal
+    /// text.
+    pub cdhash: Option<String>,
+    /// The SHA-256 of the executable, as lowercase hexadecimal text.
+    pub sha256: Option<String>,
+    /// Whether the executable carried the macOS quarantine attribute.
+    pub quarantined: Option<bool>,
+    /// The key of the earlier execution under the same process ID, in the form
+    /// of [`EndpointHeader::process_key`].
+    pub previous_process_key: Option<Vec<u8>>,
+    /// The key of the parent process, in the form of
+    /// [`EndpointHeader::process_key`].
+    pub parent_process_key: Option<Vec<u8>>,
+    pub parent_process_id: Option<u32>,
+    pub parent_image: Option<String>,
+    pub parent_command_line: Option<String>,
+    /// The key of the responsible process, in the form of
+    /// [`EndpointHeader::process_key`].
+    pub responsible_process_key: Option<Vec<u8>>,
+    pub responsible_image: Option<String>,
+    /// The host header of the endpoint the record was collected from.
+    pub endpoint: EndpointHeader,
+}
+
+/// `command_line`, `args` and `parent_command_line` can hold a password or a
+/// token, so they are redacted; every other field is printed as a derived
+/// `Debug` would print it.
+impl fmt::Debug for MacosProcessExec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured so that a field added to the struct fails to
+        // compile here until it is printed or redacted.
+        let Self {
+            action,
+            process_id,
+            image,
+            signing_id,
+            team_id,
+            platform_binary,
+            user_id,
+            user,
+            command_line: _,
+            args: _,
+            args_truncated,
+            current_directory,
+            script_path,
+            tty,
+            cdhash,
+            sha256,
+            quarantined,
+            previous_process_key,
+            parent_process_key,
+            parent_process_id,
+            parent_image,
+            parent_command_line: _,
+            responsible_process_key,
+            responsible_image,
+            endpoint,
+        } = self;
+        f.debug_struct("MacosProcessExec")
+            .field("action", action)
+            .field("process_id", process_id)
+            .field("image", image)
+            .field("signing_id", signing_id)
+            .field("team_id", team_id)
+            .field("platform_binary", platform_binary)
+            .field("user_id", user_id)
+            .field("user", user)
+            .field("command_line", &REDACTED)
+            .field("args", &REDACTED)
+            .field("args_truncated", args_truncated)
+            .field("current_directory", current_directory)
+            .field("script_path", script_path)
+            .field("tty", tty)
+            .field("cdhash", cdhash)
+            .field("sha256", sha256)
+            .field("quarantined", quarantined)
+            .field("previous_process_key", previous_process_key)
+            .field("parent_process_key", parent_process_key)
+            .field("parent_process_id", parent_process_id)
+            .field("parent_image", parent_image)
+            .field("parent_command_line", &REDACTED)
+            .field("responsible_process_key", responsible_process_key)
+            .field("responsible_image", responsible_image)
+            .field("endpoint", endpoint)
+            .finish()
+    }
+}
+
+/// The `MacosProcessExit` raw event body, a process exit on a macOS endpoint,
+/// copying giganto-client's `ingest::macos::MacosProcessExit`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosProcessExit {
+    /// The action: `exit`. Unknown values are kept.
+    pub action: String,
+    /// The ID of the process that exited.
+    pub process_id: Option<u32>,
+    /// The path of the process's executable.
+    pub image: Option<String>,
+    /// The signing identifier of the executable's code signature.
+    pub signing_id: Option<String>,
+    /// The team identifier of the executable's code signature.
+    pub team_id: Option<String>,
+    /// Whether the binary is part of macOS.
+    pub platform_binary: Option<bool>,
+    /// The effective user ID of the process.
+    pub user_id: Option<u32>,
+    /// The name of the user `user_id` identifies.
+    pub user: Option<String>,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    /// The host header of the endpoint the record was collected from.
+    pub endpoint: EndpointHeader,
+}
+
+/// The `MacosFile` raw event body, a file creation, rename or deletion on a
+/// macOS endpoint, copying giganto-client's `ingest::macos::MacosFile`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosFile {
+    /// The action: `create`, `rename` or `delete`. Unknown values are kept.
+    pub action: String,
+    /// The ID of the process that touched the file.
+    pub process_id: Option<u32>,
+    /// The path of the process's executable.
+    pub image: Option<String>,
+    /// The signing identifier of the executable's code signature.
+    pub signing_id: Option<String>,
+    /// The team identifier of the executable's code signature.
+    pub team_id: Option<String>,
+    /// Whether the binary is part of macOS.
+    pub platform_binary: Option<bool>,
+    /// The effective user ID of the process.
+    pub user_id: Option<u32>,
+    /// The name of the user `user_id` identifies.
+    pub user: Option<String>,
+    /// The file acted on; the new name for a rename.
+    pub target_filename: Option<String>,
+    /// The old name for a rename.
+    pub previous_filename: Option<String>,
+    /// The host header of the endpoint the record was collected from.
+    pub endpoint: EndpointHeader,
+}
+
+/// The `MacosNetwork` raw event body, a network connection or DNS query on a
+/// macOS endpoint, copying giganto-client's `ingest::macos::MacosNetwork`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosNetwork {
+    /// The action: `connect` or `disconnect`. Unknown values are kept.
+    pub action: String,
+    /// The flow identifier, the same in the `connect` and `disconnect` records
+    /// of one flow.
+    pub flow_id: Uuid,
+    /// The ID of the process that owns the flow.
+    pub process_id: Option<u32>,
+    /// The path of the process's executable.
+    pub image: Option<String>,
+    /// The signing identifier of the executable's code signature.
+    pub signing_id: Option<String>,
+    /// The team identifier of the executable's code signature.
+    pub team_id: Option<String>,
+    /// Whether the binary is part of macOS.
+    pub platform_binary: Option<bool>,
+    /// The effective user ID of the process.
+    pub user_id: Option<u32>,
+    /// The name of the user `user_id` identifies.
+    pub user: Option<String>,
+    /// The ID of the process that opened the flow on behalf of the main
+    /// process.
+    pub via_process_id: Option<u32>,
+    /// The executable path of the process that opened the flow on behalf of
+    /// the main process.
+    pub via_image: Option<String>,
+    /// The IP protocol number.
+    pub protocol: Option<u8>,
+    /// Whether the endpoint opened the connection.
+    pub initiated: Option<bool>,
+    pub local_ip: Option<IpAddr>,
+    pub local_port: Option<u16>,
+    pub remote_ip: Option<IpAddr>,
+    pub remote_port: Option<u16>,
+    pub remote_hostname: Option<String>,
+    pub dns_query: Option<String>,
+    /// The number of DNS flows merged into the record.
+    pub dns_count: Option<u32>,
+    /// The time the flow ended, in nanoseconds since the Unix epoch.
+    pub ended_at: Option<i64>,
+    pub bytes_in: Option<u64>,
+    pub bytes_out: Option<u64>,
+    /// The host header of the endpoint the record was collected from.
+    pub endpoint: EndpointHeader,
+}
+
+/// The `MacosEvent` raw event body, any other event on a macOS endpoint,
+/// copying giganto-client's `ingest::macos::MacosEvent`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosEvent {
+    /// The original record kind of Clumit Endpoint: 1204 mount, 1205 login,
+    /// 1206 account, 1207 launch item, 1208 injection, 1209 library, 1210
+    /// security or 1211 unified log. Unknown values are kept.
+    pub senta_kind: u16,
+    /// The event name within `senta_kind`. Unknown values are kept.
+    pub event: String,
+    /// The ID of the process that requested the action.
+    pub process_id: Option<u32>,
+    /// The path of the process's executable.
+    pub image: Option<String>,
+    /// The signing identifier of the executable's code signature.
+    pub signing_id: Option<String>,
+    /// The team identifier of the executable's code signature.
+    pub team_id: Option<String>,
+    /// Whether the binary is part of macOS.
+    pub platform_binary: Option<bool>,
+    /// The effective user ID of the process.
+    pub user_id: Option<u32>,
+    /// The name of the user `user_id` identifies.
+    pub user: Option<String>,
+    /// The system daemon that reported the event, when it is not the main
+    /// process.
+    pub submitter_image: Option<String>,
+    /// The event's own fields; empty when absent. The order is kept, and a
+    /// name may repeat.
+    pub fields: Vec<LogField>,
+    /// The host header of the endpoint the record was collected from.
+    pub endpoint: EndpointHeader,
 }
 
 /// The point on a sensor where traffic was captured, and its original VLAN.
@@ -2546,8 +2809,9 @@ pub struct AuditRecord {
     pub fields: Vec<LogField>,
 }
 
-/// One named field of a [`Journald`] entry or an [`AuditRecord`], copying
-/// giganto-client's `ingest::log::LogField`.
+/// One named field of a [`Journald`] entry, an [`AuditRecord`], an [`Etw`]
+/// event or a [`MacosEvent`], copying giganto-client's
+/// `ingest::log::LogField`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogField {
     pub name: String,
@@ -2606,9 +2870,12 @@ pub(super) mod tests {
     const JOURNALD_BYTES: &[u8] = b"mysql\0--password=journald-bytes-secret";
     const AUDITD_TEXT: &str = "auditd-text-secret";
     const AUDITD_BYTES: &[u8] = b"curl\0-u\0user:auditd-bytes-secret";
+    const MACOS_COMMAND_LINE: &str = "curl -u user:macos-command-line-secret";
+    const MACOS_ARGUMENT: &str = "user:macos-argument-secret";
+    const MACOS_PARENT_COMMAND_LINE: &str = "zsh -c 'login --token macos-parent-secret'";
 
     /// The kinds and numbers the schema commits to.
-    const TABLE: [(RawEventKind, u32); 52] = [
+    const TABLE: [(RawEventKind, u32); 57] = [
         (RawEventKind::Conn, 0),
         (RawEventKind::Dns, 1),
         (RawEventKind::Http, 3),
@@ -2660,12 +2927,17 @@ pub(super) mod tests {
         (RawEventKind::Amsi, 84),
         (RawEventKind::Etw, 85),
         (RawEventKind::EndpointVerdict, 86),
+        (RawEventKind::MacosProcessExec, 87),
+        (RawEventKind::MacosProcessExit, 88),
+        (RawEventKind::MacosFile, 89),
+        (RawEventKind::MacosNetwork, 90),
+        (RawEventKind::MacosEvent, 91),
         (RawEventKind::SysmonError, 285),
     ];
 
     /// The kinds appended since the original body enum, in
     /// `RawEventBody` declaration order, with their numbers.
-    pub(super) const NEW_KINDS: [(RawEventKind, u32); 15] = [
+    pub(super) const NEW_KINDS: [(RawEventKind, u32); 20] = [
         (RawEventKind::DriverLoad, 36),
         (RawEventKind::CreateRemoteThread, 38),
         (RawEventKind::RawAccessRead, 39),
@@ -2681,6 +2953,11 @@ pub(super) mod tests {
         (RawEventKind::Amsi, 84),
         (RawEventKind::Etw, 85),
         (RawEventKind::EndpointVerdict, 86),
+        (RawEventKind::MacosProcessExec, 87),
+        (RawEventKind::MacosProcessExit, 88),
+        (RawEventKind::MacosFile, 89),
+        (RawEventKind::MacosNetwork, 90),
+        (RawEventKind::MacosEvent, 91),
     ];
 
     /// Returns every `RawEventKind`, found by scanning the numbers the enum
@@ -2705,7 +2982,7 @@ pub(super) mod tests {
 
     #[test]
     fn try_from_rejects_numbers_outside_the_subset() {
-        for n in [2, 5, 11, 12, 13, 20, 26, 30, 57, 62, 79, 87, 1000, u32::MAX] {
+        for n in [2, 5, 11, 12, 13, 20, 26, 30, 57, 62, 79, 92, 1000, u32::MAX] {
             assert!(RawEventKind::try_from(n).is_err(), "{n} was accepted");
         }
         let accepted = (0..=u32::from(u16::MAX))
@@ -2879,6 +3156,74 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn macos_process_exec_debug_redacts_arguments_and_keeps_every_other_field() {
+        let mut checked = 0;
+        for body in bodies_with_and_without_endpoint() {
+            let RawEventBody::MacosProcessExec(copy) = body else {
+                continue;
+            };
+            checked += 1;
+            // giganto-client's `Debug` is derived, so it prints every field.
+            let upstream: giganto_client::ingest::macos::MacosProcessExec =
+                serde_json::from_str(&serde_json::to_string(&copy).expect("serializes"))
+                    .expect("upstream reads the copy");
+            let mut expected = format!("{upstream:?}");
+            for (name, value) in [
+                ("command_line", format!("{:?}", copy.command_line)),
+                ("args", format!("{:?}", copy.args)),
+                (
+                    "parent_command_line",
+                    format!("{:?}", copy.parent_command_line),
+                ),
+            ] {
+                expected = expected.replace(
+                    &format!(" {name}: {value},"),
+                    &format!(" {name}: {REDACTED:?},"),
+                );
+            }
+            assert_eq!(format!("{copy:?}"), expected);
+            for rendered in [format!("{copy:?}"), format!("{copy:#?}")] {
+                assert_eq!(rendered.matches(REDACTED).count(), 3, "{rendered}");
+                assert!(!rendered.contains("secret"), "{rendered}");
+            }
+        }
+        assert_eq!(checked, 3);
+    }
+
+    #[test]
+    fn macos_event_keeps_field_order_and_debug_hides_only_the_values() {
+        let Some(RawEventBody::MacosEvent(event)) = macos_bodies().pop() else {
+            panic!("the last macOS body is MacosEvent");
+        };
+        let json = serde_json::to_string(&event).expect("serializes");
+        let decoded: MacosEvent = serde_json::from_str(&json).expect("deserializes");
+        // `message` appears twice, around `path`.
+        let fields: Vec<_> = decoded
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), &field.value))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("message", &LogValue::Text(s("macos-field-1-secret"))),
+                ("path", &LogValue::Text(s("macos-field-2-secret"))),
+                ("message", &LogValue::Text(s("macos-field-3-secret"))),
+            ]
+        );
+        let rendered = format!("{event:?}");
+        assert!(
+            rendered.contains(
+                r#"fields: [LogField { name: "message", value: "<redacted>" }, LogField { name: "path", value: "<redacted>" }, LogField { name: "message", value: "<redacted>" }]"#
+            ),
+            "{rendered}"
+        );
+        for rendered in [rendered, format!("{event:#?}")] {
+            assert!(!rendered.contains("secret"), "{rendered}");
+        }
+    }
+
+    #[test]
     fn etw_debug_redacts_property_values_and_keeps_names() {
         let mut checked = 0;
         for body in bodies() {
@@ -2903,7 +3248,7 @@ pub(super) mod tests {
     #[test]
     fn kinds_exist_in_giganto_client_with_same_number_and_name() {
         let kinds = scanned_kinds();
-        assert_eq!(kinds.len(), 52);
+        assert_eq!(kinds.len(), 57);
         assert!(kinds.contains(&RawEventKind::HostState));
         for kind in kinds {
             let number = u32::from(kind);
@@ -3091,7 +3436,12 @@ pub(super) mod tests {
             | RawEventBody::Arp(_)
             | RawEventBody::Amsi(_)
             | RawEventBody::Etw(_)
-            | RawEventBody::EndpointVerdict(_) => {}
+            | RawEventBody::EndpointVerdict(_)
+            | RawEventBody::MacosProcessExec(_)
+            | RawEventBody::MacosProcessExit(_)
+            | RawEventBody::MacosFile(_)
+            | RawEventBody::MacosNetwork(_)
+            | RawEventBody::MacosEvent(_) => {}
         }
         body
     }
@@ -3178,7 +3528,12 @@ pub(super) mod tests {
             | RawEventBody::SysmonError(_)
             | RawEventBody::Amsi(_)
             | RawEventBody::Etw(_)
-            | RawEventBody::EndpointVerdict(_) => return None,
+            | RawEventBody::EndpointVerdict(_)
+            | RawEventBody::MacosProcessExec(_)
+            | RawEventBody::MacosProcessExit(_)
+            | RawEventBody::MacosFile(_)
+            | RawEventBody::MacosNetwork(_)
+            | RawEventBody::MacosEvent(_) => return None,
         } = origin;
         Some(body)
     }
@@ -3369,9 +3724,345 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// Returns the header of a macOS endpoint, told apart by `seed` as
+    /// [`endpoint_header`] does.
+    fn macos_header(seed: u8) -> EndpointHeader {
+        EndpointHeader {
+            os_family: OsFamily::Macos,
+            os_version: s("26.2"),
+            ..endpoint_header(seed)
+        }
+    }
+
+    /// Returns the five macOS bodies in `RawEventBody` declaration order, with
+    /// every field filled.
+    #[allow(clippy::too_many_lines)] // Every field of five structures.
+    pub(in crate::types) fn macos_bodies() -> Vec<RawEventBody> {
+        vec![
+            RawEventBody::MacosProcessExec(MacosProcessExec {
+                action: s("exec"),
+                process_id: Some(2001),
+                image: Some(s("/usr/bin/curl")),
+                signing_id: Some(s("com.example.1")),
+                team_id: Some(s("TEAM1")),
+                platform_binary: Some(true),
+                user_id: Some(501),
+                user: Some(s("user-1")),
+                command_line: Some(s(MACOS_COMMAND_LINE)),
+                args: vec![s("curl"), s("-u"), s(MACOS_ARGUMENT)],
+                args_truncated: Some(true),
+                current_directory: Some(s("/private/tmp")),
+                script_path: Some(s("/private/tmp/install.sh")),
+                tty: Some(s("/dev/ttys001")),
+                cdhash: Some("c1".repeat(20)),
+                sha256: Some("5a".repeat(32)),
+                quarantined: Some(false),
+                previous_process_key: Some(vec![0x01, 0xff]),
+                parent_process_key: Some(vec![0x02, 0xfe, 0x00]),
+                parent_process_id: Some(1999),
+                parent_image: Some(s("/bin/zsh")),
+                parent_command_line: Some(s(MACOS_PARENT_COMMAND_LINE)),
+                responsible_process_key: Some(vec![0x03]),
+                responsible_image: Some(s("/Applications/Terminal.app")),
+                endpoint: macos_header(29),
+            }),
+            RawEventBody::MacosProcessExit(MacosProcessExit {
+                action: s("exit"),
+                process_id: Some(2002),
+                image: Some(s("/usr/bin/false")),
+                signing_id: Some(s("com.example.2")),
+                team_id: Some(s("TEAM2")),
+                platform_binary: Some(true),
+                user_id: Some(502),
+                user: Some(s("user-2")),
+                exit_code: Some(-1),
+                signal: Some(9),
+                endpoint: macos_header(30),
+            }),
+            RawEventBody::MacosFile(MacosFile {
+                action: s("rename"),
+                process_id: Some(2003),
+                image: Some(s("/bin/mv")),
+                signing_id: Some(s("com.example.3")),
+                team_id: Some(s("TEAM3")),
+                platform_binary: Some(true),
+                user_id: Some(503),
+                user: Some(s("user-3")),
+                target_filename: Some(s("/private/tmp/new")),
+                previous_filename: Some(s("/private/tmp/old")),
+                endpoint: macos_header(31),
+            }),
+            RawEventBody::MacosNetwork(MacosNetwork {
+                action: s("disconnect"),
+                flow_id: Uuid::from_bytes([0x34; 16]),
+                process_id: Some(2004),
+                image: Some(s("/Applications/Browser.app")),
+                signing_id: Some(s("com.example.4")),
+                team_id: Some(s("TEAM4")),
+                platform_binary: Some(false),
+                user_id: Some(504),
+                user: Some(s("user-4")),
+                via_process_id: Some(3004),
+                via_image: Some(s("/usr/libexec/networkd")),
+                protocol: Some(17),
+                initiated: Some(true),
+                local_ip: Some(v4(41)),
+                local_port: Some(50_041),
+                remote_ip: Some(v6(42)),
+                remote_port: Some(53),
+                remote_hostname: Some(s("resolver.example")),
+                dns_query: Some(s("www.example")),
+                dns_count: Some(70_000),
+                ended_at: Some(1_700_000_000_000_000_042),
+                bytes_in: Some(0x1_0000_0001),
+                bytes_out: Some(0x1_0000_0002),
+                endpoint: macos_header(32),
+            }),
+            RawEventBody::MacosEvent(MacosEvent {
+                senta_kind: 1211,
+                event: s("log"),
+                process_id: Some(2005),
+                image: Some(s("/usr/libexec/logd")),
+                signing_id: Some(s("com.example.5")),
+                team_id: Some(s("TEAM5")),
+                platform_binary: Some(true),
+                user_id: Some(505),
+                user: Some(s("user-5")),
+                submitter_image: Some(s("/usr/libexec/submitter")),
+                fields: vec![
+                    LogField {
+                        name: s("message"),
+                        value: LogValue::Text(s("macos-field-1-secret")),
+                    },
+                    LogField {
+                        name: s("path"),
+                        value: LogValue::Text(s("macos-field-2-secret")),
+                    },
+                    LogField {
+                        name: s("message"),
+                        value: LogValue::Text(s("macos-field-3-secret")),
+                    },
+                ],
+                endpoint: macos_header(33),
+            }),
+        ]
+    }
+
+    /// Returns the five macOS bodies with only their required fields.
+    #[allow(clippy::too_many_lines)] // Every field of five structures.
+    fn macos_bodies_with_required_fields_only() -> Vec<RawEventBody> {
+        let header = |seed| EndpointHeader {
+            clock_offset: None,
+            default_route_ip: None,
+            process_key: None,
+            ..macos_header(seed)
+        };
+        vec![
+            RawEventBody::MacosProcessExec(MacosProcessExec {
+                action: s("fork"),
+                process_id: None,
+                image: None,
+                signing_id: None,
+                team_id: None,
+                platform_binary: None,
+                user_id: None,
+                user: None,
+                command_line: None,
+                args: Vec::new(),
+                args_truncated: None,
+                current_directory: None,
+                script_path: None,
+                tty: None,
+                cdhash: None,
+                sha256: None,
+                quarantined: None,
+                previous_process_key: None,
+                parent_process_key: None,
+                parent_process_id: None,
+                parent_image: None,
+                parent_command_line: None,
+                responsible_process_key: None,
+                responsible_image: None,
+                endpoint: header(34),
+            }),
+            RawEventBody::MacosProcessExit(MacosProcessExit {
+                action: s("exit"),
+                process_id: None,
+                image: None,
+                signing_id: None,
+                team_id: None,
+                platform_binary: None,
+                user_id: None,
+                user: None,
+                exit_code: None,
+                signal: None,
+                endpoint: header(35),
+            }),
+            RawEventBody::MacosFile(MacosFile {
+                action: s("create"),
+                process_id: None,
+                image: None,
+                signing_id: None,
+                team_id: None,
+                platform_binary: None,
+                user_id: None,
+                user: None,
+                target_filename: None,
+                previous_filename: None,
+                endpoint: header(36),
+            }),
+            RawEventBody::MacosNetwork(MacosNetwork {
+                action: s("connect"),
+                flow_id: Uuid::from_bytes([0x35; 16]),
+                process_id: None,
+                image: None,
+                signing_id: None,
+                team_id: None,
+                platform_binary: None,
+                user_id: None,
+                user: None,
+                via_process_id: None,
+                via_image: None,
+                protocol: None,
+                initiated: None,
+                local_ip: None,
+                local_port: None,
+                remote_ip: None,
+                remote_port: None,
+                remote_hostname: None,
+                dns_query: None,
+                dns_count: None,
+                ended_at: None,
+                bytes_in: None,
+                bytes_out: None,
+                endpoint: header(37),
+            }),
+            RawEventBody::MacosEvent(MacosEvent {
+                senta_kind: 1204,
+                event: s("mount"),
+                process_id: None,
+                image: None,
+                signing_id: None,
+                team_id: None,
+                platform_binary: None,
+                user_id: None,
+                user: None,
+                submitter_image: None,
+                fields: Vec::new(),
+                endpoint: header(38),
+            }),
+        ]
+    }
+
+    /// Returns the five macOS bodies with values this crate passes through
+    /// unchecked: unknown words and kinds, empty strings, lists and keys, and
+    /// the largest or smallest numbers.
+    #[allow(clippy::too_many_lines)] // Every field of five structures.
+    fn macos_bodies_with_unusual_values() -> Vec<RawEventBody> {
+        vec![
+            RawEventBody::MacosProcessExec(MacosProcessExec {
+                action: s("future-action"),
+                process_id: Some(u32::MAX),
+                image: Some(String::new()),
+                signing_id: Some(String::new()),
+                team_id: Some(String::new()),
+                platform_binary: Some(false),
+                user_id: Some(0),
+                user: Some(String::new()),
+                command_line: Some(String::new()),
+                args: vec![String::new(), String::new()],
+                args_truncated: Some(false),
+                current_directory: Some(String::new()),
+                script_path: Some(String::new()),
+                tty: Some(String::new()),
+                cdhash: Some(s("not a hash")),
+                sha256: Some(String::new()),
+                quarantined: Some(true),
+                previous_process_key: Some(Vec::new()),
+                parent_process_key: Some(vec![0xab; 300]),
+                parent_process_id: Some(0),
+                parent_image: Some(String::new()),
+                parent_command_line: Some(String::new()),
+                responsible_process_key: Some(Vec::new()),
+                responsible_image: Some(String::new()),
+                endpoint: macos_header(39),
+            }),
+            RawEventBody::MacosProcessExit(MacosProcessExit {
+                action: String::new(),
+                process_id: Some(u32::MAX),
+                image: Some(String::new()),
+                signing_id: Some(String::new()),
+                team_id: Some(String::new()),
+                platform_binary: Some(false),
+                user_id: Some(0),
+                user: Some(String::new()),
+                exit_code: Some(i32::MIN),
+                signal: Some(i32::MAX),
+                endpoint: macos_header(40),
+            }),
+            RawEventBody::MacosFile(MacosFile {
+                action: s("future-action"),
+                process_id: Some(u32::MAX),
+                image: Some(String::new()),
+                signing_id: Some(String::new()),
+                team_id: Some(String::new()),
+                platform_binary: Some(false),
+                user_id: Some(0),
+                user: Some(String::new()),
+                target_filename: Some(String::new()),
+                previous_filename: Some(String::new()),
+                endpoint: macos_header(41),
+            }),
+            RawEventBody::MacosNetwork(MacosNetwork {
+                action: s("future-action"),
+                flow_id: Uuid::nil(),
+                process_id: Some(u32::MAX),
+                image: Some(String::new()),
+                signing_id: Some(String::new()),
+                team_id: Some(String::new()),
+                platform_binary: Some(false),
+                user_id: Some(0),
+                user: Some(String::new()),
+                via_process_id: Some(0),
+                via_image: Some(String::new()),
+                protocol: Some(u8::MAX),
+                initiated: Some(false),
+                local_ip: Some(v6(43)),
+                local_port: Some(0),
+                remote_ip: Some(v4(44)),
+                remote_port: Some(u16::MAX),
+                remote_hostname: Some(String::new()),
+                dns_query: Some(String::new()),
+                dns_count: Some(u32::MAX),
+                ended_at: Some(i64::MIN),
+                bytes_in: Some(u64::MAX),
+                bytes_out: Some(0),
+                endpoint: macos_header(42),
+            }),
+            RawEventBody::MacosEvent(MacosEvent {
+                senta_kind: u16::MAX,
+                event: s("future-event"),
+                process_id: Some(u32::MAX),
+                image: Some(String::new()),
+                signing_id: Some(String::new()),
+                team_id: Some(String::new()),
+                platform_binary: Some(false),
+                user_id: Some(0),
+                user: Some(String::new()),
+                submitter_image: Some(String::new()),
+                fields: vec![LogField {
+                    name: String::new(),
+                    value: LogValue::Text(String::new()),
+                }],
+                endpoint: macos_header(43),
+            }),
+        ]
+    }
+
     /// Returns [`bodies`] followed by every body that [`without_endpoint`]
     /// changes, so that each Sysmon kind appears with its header `Some` and
-    /// `None`, plus the E1d bodies with their optional fields absent.
+    /// `None`, plus the E1d bodies with their optional fields absent and the
+    /// macOS bodies with only their required fields and with unusual values.
     pub(in crate::types) fn bodies_with_and_without_endpoint() -> Vec<RawEventBody> {
         let bodies = bodies();
         let stripped: Vec<_> = bodies
@@ -3384,6 +4075,8 @@ pub(super) mod tests {
             .into_iter()
             .chain(stripped)
             .chain(e1d_log_bodies_without_options())
+            .chain(macos_bodies_with_required_fields_only())
+            .chain(macos_bodies_with_unusual_values())
             .collect()
     }
 
@@ -3503,7 +4196,7 @@ pub(super) mod tests {
 
     #[allow(clippy::too_many_lines)] // One synthetic body per kind.
     pub(in crate::types) fn bodies() -> Vec<RawEventBody> {
-        vec![
+        let mut bodies = vec![
             RawEventBody::Conn(Conn {
                 orig_addr: v4(1),
                 orig_port: 46378,
@@ -4517,7 +5210,9 @@ pub(super) mod tests {
                 endpoint: endpoint_header(27),
             }),
             RawEventBody::EndpointVerdict(verdict()),
-        ]
+        ];
+        bodies.extend(macos_bodies());
+        bodies
     }
 
     #[test]
@@ -4549,6 +5244,12 @@ pub(super) mod tests {
             format!("{:?}", b"amsi-content-bytes-secret".to_vec()),
             format!("{:?}", "etw-text-secret"),
             format!("{:?}", b"etw-bytes-secret".to_vec()),
+            format!("{MACOS_COMMAND_LINE:?}"),
+            format!("{MACOS_ARGUMENT:?}"),
+            format!("{MACOS_PARENT_COMMAND_LINE:?}"),
+            format!("{:?}", "macos-field-1-secret"),
+            format!("{:?}", "macos-field-2-secret"),
+            format!("{:?}", "macos-field-3-secret"),
         ];
         for body in bodies_with_and_without_endpoint()
             .into_iter()
@@ -4585,6 +5286,8 @@ pub(super) mod tests {
                 RawEventBody::Etw(body) => {
                     (!body.properties.is_empty(), r#"provider: "etw-provider""#)
                 }
+                RawEventBody::MacosProcessExec(_) => (true, r#"action: ""#),
+                RawEventBody::MacosEvent(body) => (!body.fields.is_empty(), "senta_kind: "),
                 _ => (false, ""),
             };
             assert_eq!(rendered.contains(REDACTED), has_credentials, "{rendered}");
@@ -4775,8 +5478,8 @@ pub(super) mod tests {
     }
 }
 
-/// Maps giganto-client 0.41.0's host header, Sysmon, log, endpoint verdict,
-/// host state and network structs to their copies here; the module
+/// Maps giganto-client 0.42.0's host header, Sysmon, log, endpoint verdict,
+/// host state, network and macOS structs to their copies here; the module
 /// documentation says which release each copy follows. Every conversion
 /// destructures without `..` and every enum match has no wildcard, so a field
 /// or variant giganto-client adds, removes, renames or retypes fails to compile
@@ -4787,8 +5490,8 @@ pub(super) mod giganto_field_mapping {
     use std::fmt::Debug;
 
     use giganto_client::ingest::{
-        endpoint as g_endpoint, host_state as g_host_state, log as g_log, network as g_network,
-        sysmon as g_sysmon,
+        endpoint as g_endpoint, host_state as g_host_state, log as g_log, macos as g_macos,
+        network as g_network, sysmon as g_sysmon,
     };
     use serde::{Serialize, de::DeserializeOwned};
 
@@ -5917,6 +6620,75 @@ pub(super) mod giganto_field_mapping {
         }
     }
 
+    /// Defines `$name`, converting giganto-client's macOS struct `$to` to its
+    /// copy of the same name: the listed fields move as they are, `endpoint`
+    /// through [`header`].
+    macro_rules! macos {
+        ($name:ident: $to:ident { $($field:ident,)* }) => {
+            fn $name(value: g_macos::$to) -> $to {
+                let g_macos::$to {
+                    $($field,)*
+                    endpoint,
+                } = value;
+                $to {
+                    $($field,)*
+                    endpoint: header(endpoint),
+                }
+            }
+        };
+    }
+
+    macos!(macos_process_exec: MacosProcessExec {
+        action, process_id, image, signing_id, team_id, platform_binary, user_id, user,
+        command_line, args, args_truncated, current_directory, script_path, tty, cdhash,
+        sha256, quarantined, previous_process_key, parent_process_key, parent_process_id,
+        parent_image, parent_command_line, responsible_process_key, responsible_image,
+    });
+    macos!(macos_process_exit: MacosProcessExit {
+        action, process_id, image, signing_id, team_id, platform_binary, user_id, user,
+        exit_code, signal,
+    });
+    macos!(macos_file: MacosFile {
+        action, process_id, image, signing_id, team_id, platform_binary, user_id, user,
+        target_filename, previous_filename,
+    });
+    macos!(macos_network: MacosNetwork {
+        action, flow_id, process_id, image, signing_id, team_id, platform_binary, user_id, user,
+        via_process_id, via_image, protocol, initiated, local_ip, local_port, remote_ip,
+        remote_port, remote_hostname, dns_query, dns_count, ended_at, bytes_in, bytes_out,
+    });
+
+    fn macos_event(value: g_macos::MacosEvent) -> MacosEvent {
+        let g_macos::MacosEvent {
+            senta_kind,
+            event,
+            process_id,
+            image,
+            signing_id,
+            team_id,
+            platform_binary,
+            user_id,
+            user,
+            submitter_image,
+            fields,
+            endpoint,
+        } = value;
+        MacosEvent {
+            senta_kind,
+            event,
+            process_id,
+            image,
+            signing_id,
+            team_id,
+            platform_binary,
+            user_id,
+            user,
+            submitter_image,
+            fields: fields.into_iter().map(log_field).collect(),
+            endpoint: header(endpoint),
+        }
+    }
+
     /// Checks that `copy` maps from giganto-client's struct `G` field for
     /// field: the giganto-client value read from `copy`'s JSON serializes to
     /// the same JSON, so the two declare the same fields in the same order
@@ -6231,7 +7003,7 @@ pub(super) mod giganto_field_mapping {
     }
 
     #[test]
-    fn sysmon_and_log_bodies_map_every_field() {
+    fn endpoint_bodies_map_every_field() {
         let mut mapped = 0;
         for body in bodies_with_and_without_endpoint() {
             match &body {
@@ -6271,6 +7043,11 @@ pub(super) mod giganto_field_mapping {
                 RawEventBody::Amsi(copy) => assert_maps(copy, amsi),
                 RawEventBody::Etw(copy) => assert_maps(copy, etw),
                 RawEventBody::EndpointVerdict(copy) => assert_maps(copy, endpoint_verdict),
+                RawEventBody::MacosProcessExec(copy) => assert_maps(copy, macos_process_exec),
+                RawEventBody::MacosProcessExit(copy) => assert_maps(copy, macos_process_exit),
+                RawEventBody::MacosFile(copy) => assert_maps(copy, macos_file),
+                RawEventBody::MacosNetwork(copy) => assert_maps(copy, macos_network),
+                RawEventBody::MacosEvent(copy) => assert_maps(copy, macos_event),
 
                 RawEventBody::Conn(_)
                 | RawEventBody::Dns(_)
@@ -6300,8 +7077,9 @@ pub(super) mod giganto_field_mapping {
         }
         // 22 Sysmon bodies with and without headers, 3 logs, and 2 E1d
         // log bodies with all optional fields present and absent, plus the
-        // endpoint verdict body.
-        assert_eq!(mapped, 22 * 2 + 3 + 2 * 2 + 1);
+        // endpoint verdict body, and 5 macOS bodies filled, with only the
+        // required fields and with unusual values.
+        assert_eq!(mapped, 22 * 2 + 3 + 2 * 2 + 1 + 5 * 3);
     }
 
     #[test]
@@ -6421,7 +7199,7 @@ mod bincode_tests {
         assert_eq!(encode(&RawEventKind::HostState), [83]);
         assert_eq!(decode::<RawEventKind>(&[83]), RawEventKind::HostState);
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 52);
+        assert_eq!(kinds.len(), 57);
         for (kind, number) in NEW_KINDS {
             let bytes = encode(&number);
             assert_eq!(encode(&kind), bytes, "{kind:?}");
@@ -6502,6 +7280,11 @@ mod bincode_tests {
             RawEventBody::Amsi(_) => RawEventKind::Amsi,
             RawEventBody::Etw(_) => RawEventKind::Etw,
             RawEventBody::EndpointVerdict(_) => RawEventKind::EndpointVerdict,
+            RawEventBody::MacosProcessExec(_) => RawEventKind::MacosProcessExec,
+            RawEventBody::MacosProcessExit(_) => RawEventKind::MacosProcessExit,
+            RawEventBody::MacosFile(_) => RawEventKind::MacosFile,
+            RawEventBody::MacosNetwork(_) => RawEventKind::MacosNetwork,
+            RawEventBody::MacosEvent(_) => RawEventKind::MacosEvent,
         }
     }
 
@@ -6769,6 +7552,50 @@ mod bincode_tests {
             checked, 10,
             "each new body with and without optional fields"
         );
+    }
+
+    #[test]
+    fn macos_bodies_follow_tag_0_42_0_wire_layout() {
+        /// Checks the bytes of `body`, the variant numbered `index` holding
+        /// `copy`, against giganto-client's struct `G`.
+        fn check<G: Serialize + DeserializeOwned>(
+            body: &RawEventBody,
+            copy: &impl Serialize,
+            index: u8,
+        ) {
+            let upstream: G =
+                serde_json::from_str(&serde_json::to_string(copy).expect("serializes"))
+                    .expect("upstream reads the copy");
+            let payload = encode(&upstream);
+            assert_eq!(encode(copy), payload, "tag 0.42.0 field order");
+            assert_eq!(encode(&decode::<G>(&payload)), payload);
+            let mut expected = vec![index];
+            expected.extend(payload);
+            assert_eq!(encode(body), expected);
+            assert_eq!(&decode::<RawEventBody>(&expected), body);
+        }
+
+        use giganto_client::ingest::macos;
+
+        let mut checked = 0;
+        for body in bodies_with_and_without_endpoint() {
+            match &body {
+                RawEventBody::MacosProcessExec(copy) => {
+                    check::<macos::MacosProcessExec>(&body, copy, 51);
+                }
+                RawEventBody::MacosProcessExit(copy) => {
+                    check::<macos::MacosProcessExit>(&body, copy, 52);
+                }
+                RawEventBody::MacosFile(copy) => check::<macos::MacosFile>(&body, copy, 53),
+                RawEventBody::MacosNetwork(copy) => {
+                    check::<macos::MacosNetwork>(&body, copy, 54);
+                }
+                RawEventBody::MacosEvent(copy) => check::<macos::MacosEvent>(&body, copy, 55),
+                _ => continue,
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 15, "each macOS body in three forms");
     }
 
     #[test]

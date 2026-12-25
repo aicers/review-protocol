@@ -39,8 +39,8 @@ const LOOPBACK: SocketAddr =
 const TEST_TIMEOUT: Duration = Duration::from_secs(10);
 const FULL: &[u8] = include_bytes!("fixtures/current/handshake-tail.bin");
 const BASE: &[u8] = include_bytes!("fixtures/current/handshake-base.bin");
-const ACCEPTED: &[u8] = b"\0\0\0\x08\0\x060.75.0";
-const REJECTED: &[u8] = b"\0\0\0\x14\x01\x12>=0.49.0, <=0.75.0";
+const ACCEPTED: &[u8] = b"\0\0\0\x08\0\x060.76.0";
+const REJECTED: &[u8] = b"\0\0\0\x14\x01\x12>=0.49.0, <=0.76.0";
 
 struct Certificate {
     der: CertificateDer<'static>,
@@ -1003,14 +1003,14 @@ async fn wire_reply_snapshots_and_handshake_tail_boundaries() {
         assert!(matches!(result, Err(SessionError::Malformed { .. })));
         assert_eq!(bytes, [] as [u8; 0]);
     }
-    for version in [b"0.48.0", b"0.76.0", b"broken"] {
+    for version in [b"0.48.0", b"0.77.0", b"broken"] {
         let mut claims = FULL.to_vec();
         claims[13..19].copy_from_slice(version);
         let (_peer, result, reply) = handshake(&listener, &endpoint, &claims).await;
         assert!(matches!(
             result,
             Err(SessionError::IncompatibleProtocol { version: actual, required })
-                if actual.as_bytes() == version && required == ">=0.49.0, <=0.75.0"
+                if actual.as_bytes() == version && required == ">=0.49.0, <=0.76.0"
         ));
         assert_eq!(reply, REJECTED);
     }
