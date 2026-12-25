@@ -5,6 +5,13 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.58.0](https://github.com/aicers/review-protocol/compare/0.57.0...0.58.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] add raw event kinds and bodies for macOS process, file, network and other endpoint records ([#496](https://github.com/aicers/review-protocol/pull/496))
+- [**breaking**] add detection scenario list push and pull requests, a scenario status report and scenario match detections ([#495](https://github.com/aicers/review-protocol/pull/495))
+
 ## [0.57.0](https://github.com/aicers/review-protocol/compare/0.56.0...0.57.0) - 2026-12-25
 
 ### Added
