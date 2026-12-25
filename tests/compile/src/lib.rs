@@ -641,6 +641,31 @@ pub fn clustering_schema(
     review_protocol::types::Detail::ClusterNovelty(detail)
 }
 
+/// The neighbor discovery body and the range evidence need no optional feature.
+pub fn neighbor_discovery_schema(
+    mac: [u8; 6],
+    ip: std::net::IpAddr,
+) -> (
+    review_protocol::types::DaiObservationKind,
+    review_protocol::types::DaiObservationBody,
+    review_protocol::types::DaiRangeEvidence,
+) {
+    use review_protocol::types::{
+        DaiNeighborClaim, DaiObservationBody, DaiObservationKind, DaiRangeEvidence,
+    };
+    (
+        DaiObservationKind::NeighborDiscovery,
+        DaiObservationBody::NeighborDiscovery {
+            mac,
+            ip,
+            vlan: None,
+            claim: DaiNeighborClaim::Claimed,
+            router: false,
+        },
+        DaiRangeEvidence::RouterAdvertisement,
+    )
+}
+
 /// The site map and its lookups need no optional feature.
 pub fn site_lookup<'a>(
     map: &'a review_protocol::types::SiteMap,

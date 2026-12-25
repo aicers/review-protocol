@@ -373,8 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.69.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.69.0` adds packet storage rules, holds and packet extraction,
+//! The protocol is `0.70.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.70.0` adds the DAI kind 37 and its body,
+//! `DaiObservationBody::NeighborDiscovery`, with the `DaiNeighborClaim` it
+//! carries, and `DaiRangeEvidence::RouterAdvertisement`, each appended after
+//! the existing variants. Every existing payload keeps its bytes; an earlier
+//! peer cannot decode the new kind or variants.
+//! `0.69.0` adds packet storage rules, holds and packet extraction,
 //! agent requests 31 through 39 (`ServerHandle::set_packet_storage_rules`,
 //! `set_packet_holds`, `hold_packets`, `release_packet_hold`,
 //! `packet_storage_status`, `start_packet_extraction`,

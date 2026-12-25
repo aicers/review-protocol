@@ -5,10 +5,11 @@
 //! An agent reads sensor records, reduces them to observations per 5-minute
 //! slot and sends each slot with [`DaiObservationBatch`]. The manager keeps
 //! the read cursors ([`DaiCursors`]) and decides which devices own which IP
-//! addresses. Per sensor and per UTC day, the agent also counts the private
-//! and CGNAT addresses it saw outside the customer's registered networks and
-//! sends them with [`DaiRangeDay`], so the manager can propose unregistered
-//! internal ranges.
+//! addresses. Per sensor and per UTC day, the agent also sends range counts
+//! with [`DaiRangeDay`], so the manager can propose unregistered ranges. A
+//! day counts either the private and CGNAT addresses the sensor saw outside
+//! the customer's registered networks, or the IPv6 prefixes that routers
+//! advertised, public ones included; [`DaiRangeEvidence`] says which.
 //!
 //! Evidence from the records endpoints produce travels in messages of its
 //! own, such as [`DaiHostObservationBatch`](super::DaiHostObservationBatch)
@@ -111,7 +112,7 @@ pub struct DaiSensorConfig {
     /// All of the customer's registered networks, of any kind.
     pub registered: HostNetworkGroup,
     /// The new observation kinds enabled for the sensor's customer, in
-    /// ascending number order: 2, 6, 19, 20, 21, 27, 28, 29 and 31.
+    /// ascending number order: 2, 6, 19, 20, 21, 27, 28, 29, 31 and 37.
     /// The eight existing kinds are always on and never listed here, and
     /// neither are the kinds that do not come from a sensor: 13 through 16
     /// and 23.
@@ -376,6 +377,8 @@ pub enum DaiObservationKind {
     Dhcpv6Lease = 31,
     /// [`DaiObservationBody::IpActivity`].
     IpActivity = 34,
+    /// [`DaiObservationBody::NeighborDiscovery`].
+    NeighborDiscovery = 37,
 }
 
 /// What an observation saw.
@@ -680,6 +683,54 @@ pub enum DaiObservationBody {
         /// The innermost relay's link address, if present.
         link_addr: Option<IpAddr>,
     },
+    /// The MAC and IPv6 address of a neighbor solicitation (NS, `ICMPv6` type
+    /// 135) or neighbor advertisement (NA, type 136).
+    ///
+    /// [`DaiNeighborClaim`] says which records give an observation, and which
+    /// address of the record `ip` is.
+    NeighborDiscovery {
+        /// The Ethernet source MAC of the frame, not the link-layer address
+        /// option.
+        mac: [u8; 6],
+        /// The IPv6 address: the target address of an NA or of an NS from
+        /// `::`, the source address of any other NS.
+        ip: IpAddr,
+        /// The VLAN ID of the original network, as in
+        /// [`CaptureOrigin::vlan`](super::raw_event::CaptureOrigin::vlan).
+        vlan: Option<u16>,
+        /// How strongly the record ties `ip` to `mac`.
+        claim: DaiNeighborClaim,
+        /// The R (Router) flag of an NA; false for an NS.
+        router: bool,
+    },
+}
+
+/// How strongly a [`DaiObservationBody::NeighborDiscovery`] ties its `ip` to
+/// its `mac`.
+///
+/// NS is a neighbor solicitation (`ICMPv6` type 135) and NA a neighbor
+/// advertisement (type 136).
+///
+/// | Record | `ip` | `claim` | Meaning |
+/// | --- | --- | --- | --- |
+/// | NA with the O (Override) flag | target address | `Claimed` | The host says it uses the address |
+/// | NS from a unicast source | source address | `Claimed` | The host is asking from the address |
+/// | NA without the O flag and without a link-layer address option | target address | `Confirmed` | The host answers a peer that already knows it. A device answering for another one can send this too |
+/// | NS from `::` | target address | `Tentative` | The host checks whether the address is free before using it (duplicate address detection) |
+///
+/// An NA without the O flag that has a link-layer address option gives no
+/// observation, because it can be a proxy or anycast answer. Router
+/// solicitations, router advertisements and Redirect messages give none
+/// either. The sender applies these rules; this crate does not check them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DaiNeighborClaim {
+    /// The host says it uses the address, or asks from it.
+    Claimed,
+    /// The host answers a peer that already knows it. A device answering for
+    /// another one can send this too.
+    Confirmed,
+    /// The host checks whether the address is free before using it.
+    Tentative,
 }
 
 /// The DHCP client message.
@@ -832,11 +883,26 @@ pub enum DaiStoreAck {
 
 /// The evidence a range day is counted from.
 ///
-/// It has one variant now; later variants are appended.
+/// It decides what the fields of a [`DaiRangeDay`] and its [`DaiRangeBlock`]s
+/// mean:
+///
+/// | Field | `Sensor` | `RouterAdvertisement` |
+/// | --- | --- | --- |
+/// | [`DaiRangeBlock::block`] | An address block seen outside the customer's registered networks | The advertised prefix with its host bits cleared, IPv6 only, 48 to 64 bits long. It can be a public prefix |
+/// | [`DaiRangeBlock::distinct_addrs`] | The number of distinct addresses seen in the block | The number of distinct routers (MAC addresses) that advertised the prefix |
+/// | [`DaiRangeBlock::conns`] | The number of connections seen in the block | The number of router advertisements that carried the prefix |
+/// | [`DaiRangeBlock::saturated`] | Whether the distinct address count reached its limit | Always false |
+/// | [`DaiRangeDay::subnets`] | The subnets seen outside the customer's registered networks | Always empty |
+///
+/// The sender keeps to these meanings and limits; this crate does not check
+/// them. Later variants are appended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum DaiRangeEvidence {
-    /// The sensor's own records.
+    /// The private and CGNAT addresses in the sensor's own records.
     Sensor,
+    /// The prefixes that routers advertised in router advertisements
+    /// (`ICMPv6` type 134).
+    RouterAdvertisement,
 }
 
 /// A range day: one sensor, one UTC day, one kind of evidence.
@@ -880,7 +946,8 @@ pub enum DaiRangeGrant {
 
 /// The counts of one range day, the argument of `send_dai_range_day`.
 ///
-/// It always carries the whole day's `blocks` and `subnets`. The manager
+/// It always carries the whole day's `blocks` and `subnets`, whose meaning
+/// depends on the `evidence` of `unit`; see [`DaiRangeEvidence`]. The manager
 /// answers [`DaiStoreAck::Stored`] also for a result from a superseded
 /// lease, which it discards.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -901,22 +968,38 @@ pub struct DaiRangeDay {
     pub mark: Option<u64>,
     /// The `lease_token` of the grant.
     pub lease_token: u64,
-    /// The address blocks seen outside the customer's registered networks.
+    /// For [`DaiRangeEvidence::Sensor`], the address blocks seen outside the
+    /// customer's registered networks. For
+    /// [`DaiRangeEvidence::RouterAdvertisement`], the prefixes that routers
+    /// advertised.
     pub blocks: Vec<DaiRangeBlock>,
-    /// The subnets seen outside the customer's registered networks.
+    /// For [`DaiRangeEvidence::Sensor`], the subnets seen outside the
+    /// customer's registered networks. For
+    /// [`DaiRangeEvidence::RouterAdvertisement`], always empty.
     pub subnets: Vec<IpNet>,
 }
 
-/// The counts of one address block in a [`DaiRangeDay`].
+/// The counts of one address block or advertised prefix in a [`DaiRangeDay`].
+///
+/// The meaning of the fields depends on the day's [`DaiRangeEvidence`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaiRangeBlock {
-    /// The block.
+    /// For [`DaiRangeEvidence::Sensor`], the address block. For
+    /// [`DaiRangeEvidence::RouterAdvertisement`], the advertised prefix with
+    /// its host bits cleared, IPv6 only, 48 to 64 bits long. It can be a
+    /// public prefix.
     pub block: IpNet,
-    /// The number of distinct addresses seen in the block.
+    /// For [`DaiRangeEvidence::Sensor`], the number of distinct addresses
+    /// seen in the block. For [`DaiRangeEvidence::RouterAdvertisement`], the
+    /// number of distinct routers (MAC addresses) that advertised the prefix.
     pub distinct_addrs: u32,
-    /// The number of connections seen in the block.
+    /// For [`DaiRangeEvidence::Sensor`], the number of connections seen in
+    /// the block. For [`DaiRangeEvidence::RouterAdvertisement`], the number of
+    /// router advertisements that carried the prefix.
     pub conns: u64,
-    /// Whether the distinct address count reached its limit.
+    /// For [`DaiRangeEvidence::Sensor`], whether the distinct address count
+    /// reached its limit. For [`DaiRangeEvidence::RouterAdvertisement`],
+    /// always false.
     pub saturated: bool,
 }
 
@@ -988,7 +1071,7 @@ mod bincode_tests {
     };
 
     /// Every kind of a sensor's observation with its fixed number.
-    const KINDS: [(DaiObservationKind, u8); 17] = [
+    const KINDS: [(DaiObservationKind, u8); 18] = [
         (DaiObservationKind::DhcpLease, 1),
         (DaiObservationKind::DhcpFingerprint, 2),
         (DaiObservationKind::DhcpServer, 3),
@@ -1006,6 +1089,7 @@ mod bincode_tests {
         (DaiObservationKind::SsdpAdvert, 29),
         (DaiObservationKind::Dhcpv6Lease, 31),
         (DaiObservationKind::IpActivity, 34),
+        (DaiObservationKind::NeighborDiscovery, 37),
     ];
 
     /// The kinds that do not come from a sensor, with their fixed numbers.
@@ -1016,6 +1100,21 @@ mod bincode_tests {
         (DaiObservationKind::HostState, 16),
         (DaiObservationKind::EndpointReport, 23),
     ];
+
+    /// Returns every number that belongs to no kind, the reserved 36 included.
+    fn unassigned_numbers() -> Vec<u8> {
+        let numbers: Vec<u8> = (0..=u8::MAX)
+            .filter(|number| {
+                KINDS
+                    .iter()
+                    .chain(&HOST_KINDS)
+                    .all(|(_, assigned)| assigned != number)
+            })
+            .collect();
+        assert!(numbers.contains(&36));
+        assert!(numbers.contains(&38));
+        numbers
+    }
 
     fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
         bincode::serde::encode_to_vec(value, bincode::config::standard())
@@ -1045,7 +1144,7 @@ mod bincode_tests {
             assert_eq!(encode(&kind), [number], "{kind:?}");
             round_trip(&kind);
         }
-        for number in [0_u8, 9, 18, 30, 36, u8::MAX] {
+        for number in unassigned_numbers() {
             assert!(
                 bincode::serde::decode_from_slice::<DaiObservationKind, _>(
                     &[number],
@@ -1068,7 +1167,7 @@ mod bincode_tests {
                 kind
             );
         }
-        for number in [0_u8, 9, 18, 30, 36, u8::MAX] {
+        for number in unassigned_numbers() {
             assert!(serde_json::from_str::<DaiObservationKind>(&number.to_string()).is_err());
         }
     }
@@ -1131,6 +1230,9 @@ mod bincode_tests {
                 DaiObservationBody::NbnsLlmnrName { .. } => DaiObservationKind::NbnsLlmnrName,
                 DaiObservationBody::SsdpAdvert { .. } => DaiObservationKind::SsdpAdvert,
                 DaiObservationBody::Dhcpv6Lease { .. } => DaiObservationKind::Dhcpv6Lease,
+                DaiObservationBody::NeighborDiscovery { .. } => {
+                    DaiObservationKind::NeighborDiscovery
+                }
             })
             .collect();
         kinds.sort_unstable();
@@ -1140,7 +1242,7 @@ mod bincode_tests {
 
     #[test]
     fn body_variant_indices_are_pinned() {
-        let mut seen = [false; 17];
+        let mut seen = [false; 18];
         for observation in dai_observations() {
             let index: u8 = match observation.body {
                 DaiObservationBody::DhcpLease { .. } => 0,
@@ -1160,6 +1262,7 @@ mod bincode_tests {
                 DaiObservationBody::NbnsLlmnrName { .. } => 14,
                 DaiObservationBody::SsdpAdvert { .. } => 15,
                 DaiObservationBody::Dhcpv6Lease { .. } => 16,
+                DaiObservationBody::NeighborDiscovery { .. } => 17,
             };
             assert_eq!(encode(&observation.body).first(), Some(&index));
             seen[usize::from(index)] = true;
@@ -1170,7 +1273,7 @@ mod bincode_tests {
     #[test]
     fn enabled_kinds_change_config_encoding() {
         let config = dai_extractor_config();
-        assert_eq!(config.sensors.first().unwrap().kinds.len(), 9);
+        assert_eq!(config.sensors.first().unwrap().kinds.len(), 10);
         assert_eq!(
             config.sensors.get(1).unwrap().kinds,
             Vec::<DaiObservationKind>::new()
@@ -1414,5 +1517,138 @@ mod bincode_tests {
         };
         assert_eq!(encode(&unit), [1, b's', 1, 0]);
         assert_eq!(encode(&(unit, 300_u64)), [1, b's', 1, 0, 251, 44, 1]);
+    }
+
+    /// Asserts that `T` decodes from the indices `0..count` and from no other
+    /// one-byte index.
+    fn assert_only_indices_below<T: DeserializeOwned + Debug>(count: u8) {
+        // 251 and above introduce a longer integer in bincode.
+        for index in 0..=250 {
+            let decoded =
+                bincode::serde::decode_from_slice::<T, _>(&[index], bincode::config::standard());
+            assert_eq!(decoded.is_ok(), index < count, "{index}: {decoded:?}");
+        }
+    }
+
+    #[test]
+    fn range_evidence_indices_are_pinned() {
+        for (evidence, index) in [
+            (DaiRangeEvidence::Sensor, 0),
+            (DaiRangeEvidence::RouterAdvertisement, 1),
+        ] {
+            assert_eq!(encode(&evidence), [index]);
+            round_trip(&evidence);
+            json_round_trip(&evidence);
+        }
+        assert_only_indices_below::<DaiRangeEvidence>(2);
+    }
+
+    #[test]
+    fn neighbor_claim_indices_are_pinned() {
+        for (claim, index) in [
+            (DaiNeighborClaim::Claimed, 0),
+            (DaiNeighborClaim::Confirmed, 1),
+            (DaiNeighborClaim::Tentative, 2),
+        ] {
+            assert_eq!(encode(&claim), [index]);
+            round_trip(&claim);
+            json_round_trip(&claim);
+        }
+        assert_only_indices_below::<DaiNeighborClaim>(3);
+    }
+
+    /// The fields are encoded in the order of the identifier.
+    #[test]
+    fn neighbor_discovery_wire_bytes_are_pinned() {
+        let body = |vlan, claim, router| DaiObservationBody::NeighborDiscovery {
+            mac: [1, 2, 3, 4, 5, 6],
+            ip: "2001:db8::7".parse().unwrap(),
+            vlan,
+            claim,
+            router,
+        };
+        #[rustfmt::skip]
+        let earlier = [
+            17, // variant
+            1, 2, 3, 4, 5, 6, // mac
+            1, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, // IPv6 address
+        ];
+        assert_eq!(
+            encode(&body(None, DaiNeighborClaim::Tentative, false)),
+            [&earlier[..], &[0, 2, 0]].concat()
+        );
+        assert_eq!(
+            encode(&body(Some(300), DaiNeighborClaim::Confirmed, true)),
+            [&earlier[..], &[1, 0xfb, 0x2c, 0x01, 1, 1]].concat()
+        );
+        let mut unknown = encode(&body(None, DaiNeighborClaim::Tentative, false));
+        let claim = unknown.len() - 2;
+        *unknown.get_mut(claim).unwrap() = 3;
+        assert!(
+            bincode::serde::decode_from_slice::<DaiObservationBody, _>(
+                &unknown,
+                bincode::config::standard(),
+            )
+            .is_err()
+        );
+    }
+
+    /// The samples carry every combination of `claim`, `router` and `vlan`
+    /// presence, which the round trips above then cover.
+    #[test]
+    fn samples_cover_every_neighbor_discovery_form() {
+        let mut forms: Vec<_> = dai_observations()
+            .into_iter()
+            .filter_map(|observation| match observation.body {
+                DaiObservationBody::NeighborDiscovery {
+                    vlan,
+                    claim,
+                    router,
+                    ..
+                } => Some((claim, router, vlan.is_some())),
+                _ => None,
+            })
+            .collect();
+        forms.sort_unstable();
+        forms.dedup();
+        assert_eq!(forms.len(), 3 * 2 * 2);
+    }
+
+    #[test]
+    fn router_advertisement_range_messages_round_trip() {
+        let evidence = DaiRangeEvidence::RouterAdvertisement;
+        let day = dai_range_days()
+            .into_iter()
+            .find(|day| day.unit.evidence == evidence)
+            .expect("the samples have a router advertisement day");
+        assert_ne!(day.blocks, []);
+        round_trip(&day);
+        json_round_trip(&day);
+
+        let state = DaiRangeDayState {
+            sensor: "s".to_string(),
+            date: 20_527,
+            evidence,
+            mark: Some(1),
+            stored_version: None,
+        };
+        round_trip(&state);
+        json_round_trip(&state);
+
+        let late = DaiLateDay {
+            date: 20_527,
+            evidence,
+            delay_ns: 1,
+        };
+        round_trip(&late);
+        json_round_trip(&late);
+
+        let mark = DaiRangeMark {
+            date: 20_527,
+            evidence,
+            mark: 1,
+        };
+        round_trip(&mark);
+        json_round_trip(&mark);
     }
 }

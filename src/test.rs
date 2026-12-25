@@ -2462,6 +2462,7 @@ pub fn dai_extractor_config() -> crate::types::DaiExtractorConfig {
                     DaiObservationKind::NbnsLlmnrName,
                     DaiObservationKind::SsdpAdvert,
                     DaiObservationKind::Dhcpv6Lease,
+                    DaiObservationKind::NeighborDiscovery,
                 ],
                 channels: vec![
                     DaiChannel {
@@ -2536,6 +2537,13 @@ pub fn dai_cursors() -> crate::types::DaiCursors {
                 mark: None,
                 stored_version: None,
             },
+            DaiRangeDayState {
+                sensor: "sensor-a".to_string(),
+                date: 20_527,
+                evidence: DaiRangeEvidence::RouterAdvertisement,
+                mark: Some(15),
+                stored_version: Some(1),
+            },
         ],
     }
 }
@@ -2550,8 +2558,8 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
 
     use crate::types::{
         DaiAccountSource, DaiAcctStatus, DaiChannel, DaiDhcpClientMsg, DaiDhcpMsg, DaiDhcpv6Msg,
-        DaiDnsNameSource, DaiLocalNameSource, DaiObservation, DaiObservationBody, DaiSide,
-        DaiSoftwareSource,
+        DaiDnsNameSource, DaiLocalNameSource, DaiNeighborClaim, DaiObservation, DaiObservationBody,
+        DaiSide, DaiSoftwareSource,
     };
 
     const T: i64 = 1_773_586_804_120_000_000;
@@ -2818,6 +2826,23 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
             link_addr: prefix.then_some(v6),
         }));
     }
+    for claim in [
+        DaiNeighborClaim::Claimed,
+        DaiNeighborClaim::Confirmed,
+        DaiNeighborClaim::Tentative,
+    ] {
+        for router in [false, true] {
+            for vlan in [None, Some(42)] {
+                observations.push(merged(DaiObservationBody::NeighborDiscovery {
+                    mac,
+                    ip: v6,
+                    vlan,
+                    claim,
+                    router,
+                }));
+            }
+        }
+    }
     observations
 }
 
@@ -2922,8 +2947,9 @@ pub fn dai_range_grants() -> Vec<crate::types::DaiRangeGrant> {
     ]
 }
 
-/// Returns two range days: a recollection with a mark and IPv4 and IPv6
-/// blocks, and a first collection with no mark and nothing counted.
+/// Returns three range days: a recollection with a mark and IPv4 and IPv6
+/// blocks, a first collection with no mark and nothing counted, and a day
+/// counted from router advertisements.
 #[must_use]
 pub fn dai_range_days() -> Vec<crate::types::DaiRangeDay> {
     use crate::types::{DaiRangeBlock, DaiRangeDay};
@@ -2966,7 +2992,30 @@ pub fn dai_range_days() -> Vec<crate::types::DaiRangeDay> {
         subnets: Vec::new(),
         ..first.clone()
     };
-    vec![first, second]
+    let advertised = DaiRangeDay {
+        unit: crate::types::DaiRangeUnit {
+            evidence: crate::types::DaiRangeEvidence::RouterAdvertisement,
+            ..dai_range_unit()
+        },
+        mark: None,
+        blocks: vec![
+            DaiRangeBlock {
+                block: "2001:db8:1::/48".parse().unwrap(),
+                distinct_addrs: 1,
+                conns: 144,
+                saturated: false,
+            },
+            DaiRangeBlock {
+                block: "fd12:3456::/64".parse().unwrap(),
+                distinct_addrs: 2,
+                conns: 288,
+                saturated: false,
+            },
+        ],
+        subnets: Vec::new(),
+        ..first.clone()
+    };
+    vec![first, second, advertised]
 }
 
 /// Returns a late range report with late days and subnets.
@@ -2977,11 +3026,18 @@ pub fn dai_range_late() -> crate::types::DaiRangeLate {
     DaiRangeLate {
         restore_generation: 5,
         sensor: "sensor-a".to_string(),
-        late_days: vec![DaiLateDay {
-            date: 20_526,
-            evidence: DaiRangeEvidence::Sensor,
-            delay_ns: 7_200_000_000_000,
-        }],
+        late_days: vec![
+            DaiLateDay {
+                date: 20_526,
+                evidence: DaiRangeEvidence::Sensor,
+                delay_ns: 7_200_000_000_000,
+            },
+            DaiLateDay {
+                date: 20_526,
+                evidence: DaiRangeEvidence::RouterAdvertisement,
+                delay_ns: 3_600_000_000_000,
+            },
+        ],
         late_subnets: vec![DaiLateSubnet {
             date: 20_526,
             subnet: "192.168.77.0/24".parse().unwrap(),
@@ -2992,11 +3048,20 @@ pub fn dai_range_late() -> crate::types::DaiRangeLate {
 /// Returns the marks answered to [`dai_range_late`].
 #[must_use]
 pub fn dai_range_marks() -> Vec<crate::types::DaiRangeMark> {
-    vec![crate::types::DaiRangeMark {
-        date: 20_526,
-        evidence: crate::types::DaiRangeEvidence::Sensor,
-        mark: 14,
-    }]
+    use crate::types::{DaiRangeEvidence, DaiRangeMark};
+
+    vec![
+        DaiRangeMark {
+            date: 20_526,
+            evidence: DaiRangeEvidence::Sensor,
+            mark: 14,
+        },
+        DaiRangeMark {
+            date: 20_526,
+            evidence: DaiRangeEvidence::RouterAdvertisement,
+            mark: 16,
+        },
+    ]
 }
 
 /// The customer the DAI host evidence samples belong to.
