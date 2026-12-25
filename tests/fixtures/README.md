@@ -250,8 +250,8 @@ encoding of the six fields of the test `bodies()` list's `Http` body inserted
 after `state` (before the score and detail): the names `Host`, `Accept`,
 `Cookie`, `Accept`, then `text/html,application/xhtml+xml`, `keep-alive`,
 `gzip, deflate`, `en-US,en;q=0.9` and `no-cache, x-synthetic`. The bytes were
-composed this way, not encoded by the crate. Protocol 0.67.0 inserted more
-fields the same way; see below.
+composed this way, not encoded by the crate. Protocols 0.67.0 and 0.71.0
+inserted more fields the same way; see below.
 
 The signature requests 0.53.0 adds, agent request 27 and server requests 56
 and 57, are not part of the `current/server-*.bin` fixtures, which are
@@ -382,3 +382,29 @@ The other types 0.68.0 changes, `TimeSeriesGenerationPolicy`, `DaiSensorConfig`
 and `DaiObservation`, are in no file here, and neither are the site map requests
 it adds, agent request 30 and server request 66. Their unit and transport tests
 pin their bytes against literals. Every other file is unchanged.
+
+## Part numbers and omitted-entry counts in protocol 0.71.0
+
+Protocol 0.71.0 adds seven fields to six network raw event bodies, each
+directly before the body's `origin`: `part` to `Ftp` and `Nfs`,
+`omitted_contexts` and `omitted_requests` to `DceRpc`, `omitted_operations` to
+`Ldap`, `omitted_subscriptions` to `Mqtt` and `omitted_files` to `Http`. The
+fields are those giganto-client `0.41.0` adds to its records. No file was
+regenerated from the changed types.
+
+These files were edited by hand, with a script outside the crate that inserts
+the literal bytes of the new fields directly before the `origin` of each body.
+Every other byte is unchanged:
+
+- `current/http-detection-event.bin`: `fb 2c 01` for `omitted_files` 300.
+- `current/network-raw-event-bodies.bin`, 13 bytes in all:
+  - `Http`: `fb 2c 01` for `omitted_files` 300.
+  - `DceRpc`: `03` for `omitted_contexts` 3, then `fc 70 11 01 00` for
+    `omitted_requests` 70000. The two differ, so that swapped fields are
+    noticed.
+  - `Ftp`: `02` for `part` 2.
+  - `Mqtt`: `06` for `omitted_subscriptions` 6.
+  - `Ldap`: `08` for `omitted_operations` 8.
+  - `Nfs`: `04` for `part` 4.
+
+No other file holds one of these bodies, and every other file is unchanged.

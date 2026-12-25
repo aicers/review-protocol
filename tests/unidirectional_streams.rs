@@ -11,7 +11,10 @@ use review_protocol::{
     server::DetectionEventStreamHandler,
     session::{ServerIncoming, ServerRunError, ServerStream},
     test::{TEST_ENV, detection_events},
-    types::{CryptocurrencyMiningPoolDetail, Detail, DetectionEvent},
+    types::{
+        CryptocurrencyMiningPoolDetail, Detail, DetectionEvent, DetectionModel, EventCategory,
+        RawEventBody, RawEventKind, Target,
+    },
 };
 use tokio::{task::JoinSet, time::timeout};
 
@@ -100,6 +103,102 @@ async fn large_event_crosses_transport_frames() {
         coins: vec!["B".repeat(1024 * 1024)],
     });
     roundtrip(vec![event]).await;
+}
+
+/// Builds a detection event whose raw event is the body of `raw_event_kind`,
+/// with `fields` added to those every flow record has.
+fn raw_event(raw_event_kind: RawEventKind, fields: serde_json::Value) -> DetectionEvent {
+    let mut body = serde_json::json!({
+        "orig_addr": "192.0.2.1", "orig_port": 40000,
+        "resp_addr": "192.0.2.2", "resp_port": 50000,
+        "proto": 6, "start_time": 1_773_586_804_120_000_000_i64, "duration": 7,
+        "orig_pkts": 1, "resp_pkts": 2, "orig_l2_bytes": 3, "resp_l2_bytes": 4,
+        "origin": { "input_port": "0000:3b:00.0", "channel_vlan": 100, "vlan": 200 },
+    });
+    let serde_json::Value::Object(fields) = fields else {
+        panic!("the fields are an object");
+    };
+    body.as_object_mut().unwrap().extend(fields);
+    // The JSON tag of these bodies is the name of their kind.
+    let tag = format!("{raw_event_kind:?}");
+    let body: RawEventBody = serde_json::from_value(serde_json::json!({ tag: body })).unwrap();
+    let time = "2026-03-15T15:00:04.12Z".parse().unwrap();
+    DetectionEvent {
+        time,
+        sensor: Some("sensor-1".to_string()),
+        detection_model: DetectionModel::NonBrowser,
+        raw_event_kind,
+        category: Some(EventCategory::CommandAndControl),
+        target: Target::RawEvent { time, body },
+        score: 0.75,
+        detail: Detail::NonBrowser,
+        origin: None,
+        site: None,
+    }
+}
+
+#[tokio::test]
+async fn part_numbers_and_omitted_counts_cross_the_event_stream() {
+    let mut events = Vec::new();
+    // The unknown values, then filled ones.
+    for (part, first, second) in [
+        (1_u32, 0_u64, 0_u64),
+        (2, 3, 70_000),
+        (u32::MAX, u64::MAX, 1),
+    ] {
+        events.extend([
+            raw_event(
+                RawEventKind::Ftp,
+                serde_json::json!({
+                    "user": "", "password": "", "commands": [], "part": part,
+                }),
+            ),
+            raw_event(
+                RawEventKind::Nfs,
+                serde_json::json!({ "read_files": ["r"], "write_files": [], "part": part }),
+            ),
+            raw_event(
+                RawEventKind::DceRpc,
+                serde_json::json!({
+                    "context": [], "request": ["0:0"],
+                    "omitted_contexts": first, "omitted_requests": second,
+                }),
+            ),
+            raw_event(
+                RawEventKind::Ldap,
+                serde_json::json!({
+                    "message_id": 1, "version": 3, "opcode": ["bind"], "result": ["success"],
+                    "diagnostic_message": [""], "object": [""], "argument": [""], "times": [5],
+                    "omitted_operations": first,
+                }),
+            ),
+            raw_event(
+                RawEventKind::Mqtt,
+                serde_json::json!({
+                    "protocol": "MQTT", "version": 5, "client_id": "c", "connack_reason": 0,
+                    "subscribe": ["/topic"], "suback_reason": [0],
+                    "omitted_subscriptions": first,
+                }),
+            ),
+            raw_event(
+                RawEventKind::Http,
+                serde_json::json!({
+                    "method": "GET", "host": "example.com", "uri": "/", "referer": "",
+                    "version": "1.1", "user_agent": "", "request_len": 0, "response_len": 0,
+                    "status_code": 200, "status_msg": "OK", "username": "", "password": "",
+                    "cookie": "", "content_encoding": "", "content_type": "",
+                    "cache_control": "", "filenames": ["a"], "mime_types": ["text/plain"],
+                    "body": [], "state": "", "request_header_names": [], "accept": "",
+                    "connection": "", "accept_encoding": "", "accept_language": "",
+                    "pragma": "", "file_sha256": [""], "omitted_files": first,
+                }),
+            ),
+        ]);
+    }
+    for event in &events {
+        assert_eq!(event.validate(), Ok(()));
+    }
+    roundtrip(events).await;
 }
 
 #[tokio::test]

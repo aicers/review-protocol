@@ -373,8 +373,15 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.70.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.70.0` adds the DAI kind 37 and its body,
+//! The protocol is `0.71.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.71.0` changes six network raw event bodies, each before its
+//! `origin`: `Ftp` and `Nfs` gain a part number, `part`, and `DceRpc`
+//! (`omitted_contexts`, `omitted_requests`), `Ldap` (`omitted_operations`),
+//! `Mqtt` (`omitted_subscriptions`) and `Http` (`omitted_files`) gain counts of
+//! omitted list entries. The bytes of these bodies, and of the detection events
+//! that carry them, differ from `0.70.0`, with no fallback; every other payload
+//! keeps its bytes.
+//! `0.70.0` adds the DAI kind 37 and its body,
 //! `DaiObservationBody::NeighborDiscovery`, with the `DaiNeighborClaim` it
 //! carries, and `DaiRangeEvidence::RouterAdvertisement`, each appended after
 //! the existing variants. Every existing payload keeps its bytes; an earlier

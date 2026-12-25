@@ -6848,9 +6848,9 @@ mod bincode_tests {
 
     /// The raw event detection event [`released_raw_event`] builds for the
     /// `Http` body of `raw_event::tests::bodies()`, in the layout protocol
-    /// `0.68.0` gives the event: the `0.32.0` capture of that event with the
-    /// six request header fields, `file_sha256` and `origin` inserted after
-    /// `state`, and an absent event `origin` and `site` appended.
+    /// `0.71.0` gives the event: the `0.32.0` capture of that event with the
+    /// six request header fields, `file_sha256`, `omitted_files` and `origin`
+    /// inserted after `state`, and an absent event `origin` and `site` appended.
     const HTTP_EVENT: &[u8] =
         include_bytes!("../../tests/fixtures/current/http-detection-event.bin");
 
@@ -7062,6 +7062,8 @@ mod bincode_tests {
         tail.extend(encode(&http.accept_language));
         tail.extend(encode(&http.pragma));
         tail.extend(encode(&http.file_sha256));
+        // `omitted_files`, 300.
+        tail.extend([0xfb, 0x2c, 0x01]);
         tail.extend(encode(&(
             &http.origin.input_port,
             http.origin.channel_vlan,
