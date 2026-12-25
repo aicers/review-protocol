@@ -3012,9 +3012,12 @@ pub fn dai_observations() -> Vec<crate::types::DaiObservation> {
     observations
 }
 
-/// Returns two parts of an observation send: the first carries every
-/// observation of [`dai_observations`] and `Some` for every optional field,
-/// the second none and `None`.
+/// Returns two observation batches: the first carries every observation of
+/// [`dai_observations`], `Some` for every optional field and numbers of
+/// observations left out above 0, the second none, `None` and 0.
+///
+/// They cover the encoding and are not two parts of one send, whose metadata
+/// would be the same.
 #[must_use]
 pub fn dai_observation_batches() -> Vec<crate::types::DaiObservationBatch> {
     use crate::types::{DaiLateSlot, DaiObservationBatch, DaiObservationKind};
@@ -3040,6 +3043,8 @@ pub fn dai_observation_batches() -> Vec<crate::types::DaiObservationBatch> {
         reextract_mark: Some(11),
         lost_before: Some(1_773_500_000_000_000_000),
         counted_from: 1_773_586_800_000_000_000,
+        left_out: 300,
+        left_out_one_device: 7,
     };
     let second = DaiObservationBatch {
         part: 1,
@@ -3048,6 +3053,8 @@ pub fn dai_observation_batches() -> Vec<crate::types::DaiObservationBatch> {
         late_slots: Vec::new(),
         reextract_mark: None,
         lost_before: None,
+        left_out: 0,
+        left_out_one_device: 0,
         ..first.clone()
     };
     vec![first, second]

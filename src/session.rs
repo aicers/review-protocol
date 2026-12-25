@@ -373,8 +373,12 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.72.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.72.0` adds the device occupancy request, request 67
+//! The protocol is `0.73.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.73.0` adds the numbers of observations left out of a slot to
+//! `DaiObservationBatch`, as the trailing `left_out` and `left_out_one_device`.
+//! The bytes of that type differ from `0.72.0`, with no fallback; every other
+//! payload keeps its bytes.
+//! `0.72.0` adds the device occupancy request, request 67
 //! (`AgentHandle::get_device_occupancies`), with its types; a manager that
 //! predates it answers the request with the unknown-code answer.
 //! `WindowClusterShiftDetail`, `TimeOfWeekDeviationDetail` and

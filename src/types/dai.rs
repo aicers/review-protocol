@@ -207,9 +207,27 @@ pub struct DaiRangeDayState {
 /// `send_dai_observations`.
 ///
 /// One send of one slot has one random `send_id` and parts
-/// `0..part_count`. `last_record_time`, `late_slots`, `reextract_mark`,
-/// `lost_before` and `counted_from` are identical across the parts of a
-/// send.
+/// `0..part_count`. The metadata of a send, `last_record_time`, `late_slots`,
+/// `reextract_mark`, `lost_before`, `counted_from`, `left_out` and
+/// `left_out_one_device`, is identical across its parts. A part whose metadata
+/// disagrees with the earlier parts is answered with [`DaiStoreAck::Resync`].
+///
+/// # Observations left out
+///
+/// A sender can limit how many observations it holds for a slot. `left_out`
+/// and `left_out_one_device` say how many it left out of the slot. Both are 0
+/// if nothing was left out, which is the normal case. A send with a number
+/// above 0 is otherwise an ordinary one, and it completes the slot.
+///
+/// "Device" here is the value an observation is about, such as its MAC or IP
+/// address. It is not a device of the manager's inventory.
+///
+/// The numbers count how often an observation was left out: one that is left
+/// out twice counts twice. So only whether a number is 0 is exact.
+///
+/// A sender sends at most a fixed number of addresses for one MAC address in
+/// [`DaiObservationBody::NeighborDiscovery`]. An address beyond that number is
+/// not counted for that reason alone.
 ///
 /// # Receiver filtering
 ///
@@ -261,6 +279,15 @@ pub struct DaiObservationBatch {
     /// The later of `slot_start` and the read floor the agent used.
     /// Nanoseconds since the UNIX epoch.
     pub counted_from: i64,
+    /// How many observations the sender left out of the slot because of a
+    /// limit that applies to many devices or to the whole slot. The receiver
+    /// cannot tell which devices they were about.
+    pub left_out: u64,
+    /// How many observations the sender left out of the slot only because a
+    /// single device had more observations of the kind than the sender keeps
+    /// for one device. The observations of all other devices are complete as
+    /// far as this number goes.
+    pub left_out_one_device: u64,
 }
 
 /// A slot to be re-extracted, listed in [`DaiObservationBatch::late_slots`].
@@ -870,7 +897,9 @@ pub enum DaiStoreAck {
     ///
     /// The manager answers this when the restore generation, the sensor's
     /// config epoch or the network digest differs from its own, or when a
-    /// part's `part_count` or send metadata differs from the earlier parts of
+    /// part's `part_count` or send metadata (`last_record_time`,
+    /// `late_slots`, `reextract_mark`, `lost_before`, `counted_from`,
+    /// `left_out` or `left_out_one_device`) differs from the earlier parts of
     /// the same send; on such a part mismatch the send's earlier parts are
     /// also discarded.
     Resync {
@@ -1460,6 +1489,47 @@ mod bincode_tests {
             late_days: Vec::new(),
             late_subnets: Vec::new(),
         });
+    }
+
+    /// The two numbers of observations left out are the last two integers of a
+    /// batch, and everything before them keeps the layout it had without them.
+    #[test]
+    fn batch_ends_with_the_numbers_left_out() {
+        for sample in dai_observation_batches() {
+            for (left_out, left_out_one_device, tail) in [
+                (300, 7, &[251, 44, 1, 7][..]),
+                (300, 0, &[251, 44, 1, 0]),
+                (0, 7, &[0, 7]),
+                (0, 0, &[0, 0]),
+            ] {
+                let batch = DaiObservationBatch {
+                    left_out,
+                    left_out_one_device,
+                    ..sample.clone()
+                };
+                round_trip(&batch);
+                let mut expected = encode(&(
+                    batch.restore_generation,
+                    batch.config_epoch,
+                    batch.network_digest,
+                    &batch.sensor,
+                    batch.kind,
+                    batch.slot_start,
+                    batch.slot_len_secs,
+                    batch.send_id,
+                    batch.part,
+                    batch.part_count,
+                    &batch.observations,
+                    batch.last_record_time,
+                    &batch.late_slots,
+                    batch.reextract_mark,
+                    batch.lost_before,
+                    batch.counted_from,
+                ));
+                expected.extend_from_slice(tail);
+                assert_eq!(encode(&batch), expected);
+            }
+        }
     }
 
     #[test]
