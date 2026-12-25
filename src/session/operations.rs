@@ -32,12 +32,12 @@ use crate::types::node::{
     NodeTimeSyncRequest, NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
 };
 use crate::types::{
-    CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, EndpointSources,
-    EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, IndicatorLists,
-    NetworkListItem, PacketExtractionRequest, PacketHold, PacketHoldAnswer, PacketJobStatus,
-    PacketStorageRule, PacketStorageStatus, PacketUploadRequest, QuietEndpoints, ReportedRunState,
-    RoundFilterReport, SignatureRules, SignatureStatusReport, SiteMap, TrainModelRequest,
-    TrainingFilterReport,
+    CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, DeviceOccupancyAnswer,
+    DeviceOccupancyRequest, EndpointSources, EndpointSourcesRequest, EngineEndpoints,
+    EngineExclusionReport, IndicatorLists, NetworkListItem, PacketExtractionRequest, PacketHold,
+    PacketHoldAnswer, PacketJobStatus, PacketStorageRule, PacketStorageStatus, PacketUploadRequest,
+    QuietEndpoints, ReportedRunState, RoundFilterReport, SignatureRules, SignatureStatusReport,
+    SiteMap, TrainModelRequest, TrainingFilterReport,
 };
 #[cfg(feature = "server")]
 use crate::{
@@ -1161,6 +1161,8 @@ server_operations! {
             => |h, peer, ()| h.get_quiet_endpoints(peer).await,
         GetSiteMap(()) -> SiteMap
             => |h, peer, ()| h.get_site_map(peer).await,
+        GetDeviceOccupancies(DeviceOccupancyRequest) -> DeviceOccupancyAnswer
+            => |h, peer, request| h.get_device_occupancies(peer, &request).await,
         ReportSignatureStatus(SignatureStatusReport) -> ()
             => |h, peer, report| h.report_signature_status(peer, &report).await,
         GetConfig(()) -> String
@@ -3475,6 +3477,29 @@ impl super::AgentHandle {
     pub async fn get_site_map(&self) -> Result<SiteMap, SessionError> {
         self.0
             .unary(u32::from(crate::server::RequestCode::GetSiteMap), ())
+            .await
+    }
+
+    /// Sends the `get_device_occupancies` engine operation, asking which
+    /// devices used some IPs in the window of a time series policy, and what
+    /// else they used.
+    ///
+    /// Only the Semi-supervised Engine and the Unsupervised Engine may call
+    /// it. The limits of [`DeviceOccupancyRequest`] are not checked here: the
+    /// caller splits a larger request, and the manager refuses one that
+    /// exceeds them.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn get_device_occupancies(
+        &self,
+        request: &DeviceOccupancyRequest,
+    ) -> Result<DeviceOccupancyAnswer, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::GetDeviceOccupancies),
+                request,
+            )
             .await
     }
 

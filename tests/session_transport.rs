@@ -673,7 +673,7 @@ async fn connector_advertises_library_protocol() {
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.71.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.72.0")
     );
 }
 
@@ -833,7 +833,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.71.0".into())
+            Ok("0.72.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -3946,6 +3946,47 @@ async fn site_map_pull_round_trips() {
     );
 }
 
+/// The device occupancy request, request 67, reaches the manager's request
+/// stream with its argument, and the manager's answers and rejections reach the
+/// engine intact.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn device_occupancy_request_round_trips() {
+    use review_protocol::test::{device_occupancy_answers, device_occupancy_request};
+
+    let argument = device_occupancy_request();
+    let mut answers: Vec<Result<_, String>> =
+        device_occupancy_answers().into_iter().map(Ok).collect();
+    answers.push(Err("another customer's policy".to_string()));
+    let (_, mut incoming, engine, _) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for answer in &answers {
+                let result = engine.get_device_occupancies(&argument).await;
+                match answer {
+                    Ok(answer) => assert_eq!(&result.unwrap(), answer),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+        },
+        async {
+            for answer in &answers {
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::GetDeviceOccupancies { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(request, argument);
+                reply.respond(answer.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
 /// The engine endpoint and quiet endpoint pulls, requests 59 and 60, reach
 /// the manager's request stream, and the manager's answers, empty lists
 /// included, and rejections reach the engine intact.
@@ -4024,7 +4065,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         previous::ServerListenerOptions {
             transport: previous::ServerTransportOptions::default(),
             session: previous::SessionOptions::legacy_compatible(),
-            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.71.0").unwrap(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.72.0").unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -4041,7 +4082,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         async { listener.accept().await.unwrap().unwrap().handshake().await },
         connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
-    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.71.0");
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.72.0");
     assert!(client.is_ok());
 }
 
@@ -4104,8 +4145,8 @@ async fn explicit_test_versions_cover_window_boundaries() {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn current_version_meets_the_previous_one() {
-    const PREVIOUS: &str = "0.70.0";
-    const CURRENT: &str = "0.71.0";
+    const PREVIOUS: &str = "0.71.0";
+    const CURRENT: &str = "0.72.0";
 
     let current = |requirement| ProtocolWindow::new(requirement).unwrap();
     let previous =
@@ -4117,9 +4158,9 @@ async fn current_version_meets_the_previous_one() {
             PREVIOUS,
             None,
         ),
-        (current(">=0.71.0"), PREVIOUS, Some(">=0.71.0, <=0.71.0")),
-        (current(">=0.71.0"), CURRENT, None),
-        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.70.0")),
+        (current(">=0.72.0"), PREVIOUS, Some(">=0.72.0, <=0.72.0")),
+        (current(">=0.72.0"), CURRENT, None),
+        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.71.0")),
     ] {
         let (server_tls, client_tls) = tls();
         let listener = ServerListener::bind(

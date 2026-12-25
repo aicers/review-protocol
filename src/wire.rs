@@ -166,6 +166,7 @@ mod tests {
             (crate::server::RequestCode::ConfirmDaiHostSnapshots, 64_u32),
             (crate::server::RequestCode::SendDaiHostStatus, 65_u32),
             (crate::server::RequestCode::GetSiteMap, 66_u32),
+            (crate::server::RequestCode::GetDeviceOccupancies, 67_u32),
             (crate::server::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);

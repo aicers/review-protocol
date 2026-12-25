@@ -2255,3 +2255,75 @@ async fn runner_serves_site_map_pull() {
         );
     }
 }
+
+/// The runner authorizes request 67 under its own service id and serves it from
+/// the handler with its argument, or answers not supported.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn runner_serves_device_occupancy_request() {
+    use review_protocol::{
+        test::{device_occupancy_answers, device_occupancy_request},
+        types::{DeviceOccupancyAnswer, DeviceOccupancyRequest},
+    };
+    struct OccupancyHandler;
+    #[async_trait::async_trait]
+    impl Handler for OccupancyHandler {
+        async fn get_device_occupancies(
+            &self,
+            peer: &str,
+            request: &DeviceOccupancyRequest,
+        ) -> Result<DeviceOccupancyAnswer, String> {
+            assert_eq!(peer, "verified-peer");
+            assert_eq!(*request, device_occupancy_request());
+            Ok(device_occupancy_answers().remove(0))
+        }
+    }
+    struct DefaultHandler;
+    #[async_trait::async_trait]
+    impl Handler for DefaultHandler {}
+
+    for supported in [true, false] {
+        let (incoming, _, _, node) =
+            raw_sessions_at(SessionOptions::legacy_compatible(), "0.72.0").await;
+        let policy = Policy::default();
+        let trace = policy.trace.clone();
+        let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+        let (mut send, mut recv) =
+            open_requests(&node, &request_frame(67, &device_occupancy_request())).await;
+        send.finish().unwrap();
+        let stream = request_stream(&mut incoming).await;
+        let (outcome, responses) = tokio::join!(
+            async {
+                if supported {
+                    stream.run(Arc::new(OccupancyHandler)).await
+                } else {
+                    stream.run(Arc::new(DefaultHandler)).await
+                }
+            },
+            async {
+                let mut responses = Vec::new();
+                recv.read_to_end(&mut responses).await.unwrap();
+                responses
+            }
+        );
+        assert!(matches!(outcome, Ok(ServerRequestOutcome::Finished)));
+        let frames = response_frames(&responses);
+        let [answer] = frames.as_slice() else {
+            panic!("expected one response: {} frames", frames.len());
+        };
+        assert_eq!(
+            decode_response::<DeviceOccupancyAnswer>(answer),
+            if supported {
+                Ok(device_occupancy_answers().remove(0))
+            } else {
+                Err("not supported".into())
+            }
+        );
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [Observation::Authorization(
+                service_id::SERVER_DEVICE_OCCUPANCIES_GET
+            )]
+        );
+    }
+}

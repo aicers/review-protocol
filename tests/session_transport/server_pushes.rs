@@ -17,8 +17,8 @@ use review_protocol::{
     },
     types::{
         CounterpartScope, CustomerDataDeletionRequest, EndpointRole, GroupByUnit, HostNetworkGroup,
-        Measure, NetworkListItem, PolicySiteRow, RawEventKind, SiteMap, TimeSeriesGenerationPolicy,
-        TimeSeriesTypeRef, TrafficFilterRule,
+        Measure, NetworkListItem, PolicySiteRow, RawEventKind, SensorClosedPeriod, SiteMap,
+        TimeSeriesGenerationPolicy, TimeSeriesTypeRef, TrafficFilterRule,
     },
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -188,6 +188,11 @@ fn cases() -> Vec<(Push, u32, Vec<u8>)> {
                 }],
                 site_map: SiteMap {
                     default_site: Some("y".into()),
+                    closed_periods: vec![SensorClosedPeriod {
+                        sensor: "s1".into(),
+                        start: 1,
+                        end: 2,
+                    }],
                     ..SiteMap::default()
                 },
             }]),
@@ -210,6 +215,7 @@ fn cases() -> Vec<(Push, u32, Vec<u8>)> {
                 0, 0, 0, // empty internal networks
                 1, 2, 1, b'x', // one site row, from 1
                 1, 1, b'y', 0, 0, // site map with only a default site
+                1, 2, b's', b'1', 2, 4, // and one closed period, 1 to 2
             ],
         ),
         (
