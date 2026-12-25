@@ -7,11 +7,14 @@
 use std::io;
 
 use async_trait::async_trait;
+use uuid::Uuid;
 
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionRequest, HostNetworkGroup, IndicatorLists,
-    NetworkListItem, Process, QuietEndpoints, ResourceUsage, SignatureRules, SiteMap,
-    TimeSeriesGenerationPolicy, TrafficFilterRule, TrainModelRequest,
+    NetworkListItem, PacketExtractionRequest, PacketHold, PacketHoldAnswer, PacketJobStatus,
+    PacketStorageRule, PacketStorageStatus, PacketUploadRequest, Process, QuietEndpoints,
+    ResourceUsage, SignatureRules, SiteMap, TimeSeriesGenerationPolicy, TrafficFilterRule,
+    TrainModelRequest,
     node::{
         InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
         NodeHostnameResponse, NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest,
@@ -724,6 +727,130 @@ pub trait Handler: Send {
         return Err("not supported".to_string());
     }
 
+    // ── packet storage and extraction methods ──────────────────
+
+    /// Replaces the packet storage rules with the complete list the manager
+    /// sent. The list is never a difference, and an empty one makes every
+    /// frame follow the default of the sensor's role; see
+    /// [`PacketStorageRule`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor refuses the list.
+    async fn set_packet_storage_rules(
+        &mut self,
+        _rules: Vec<PacketStorageRule>,
+    ) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Replaces the packet holds with the complete list the manager sent.
+    ///
+    /// A hold that the sensor has and the list lacks is not released at once
+    /// but becomes an unlisted hold; see [`PacketHold`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor refuses the list.
+    async fn set_packet_holds(&mut self, _holds: Vec<PacketHold>) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Checks the limit for the bytes held, protects the range of the hold at
+    /// once and answers.
+    ///
+    /// Repeating a hold with the same ID does not add a second one. A hold
+    /// that would exceed the limit is answered with
+    /// [`PacketHoldAnswer::Refused`], not with an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor fails to make the hold.
+    async fn hold_packets(&mut self, _hold: PacketHold) -> Result<PacketHoldAnswer, String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Releases the packet hold with the given ID at once, an unlisted one
+    /// too. It succeeds when the sensor does not know the ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor fails to release the hold.
+    async fn release_packet_hold(&mut self, _id: Uuid) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Returns the state of the sensor's packet store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor fails to read the state.
+    async fn packet_storage_status(&mut self) -> Result<PacketStorageStatus, String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Accepts a sensor job that extracts stored packets into a file, and
+    /// runs it in the background.
+    ///
+    /// An ID that the sensor already has succeeds and starts nothing new.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor does not accept the job.
+    async fn start_packet_extraction(
+        &mut self,
+        _request: PacketExtractionRequest,
+    ) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Returns the status of the sensor job with the given ID.
+    ///
+    /// A job the sensor does not have is answered with
+    /// [`PacketJobStatus::Unknown`], and a failed one with
+    /// [`PacketJobStatus::Failed`], not with an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor fails to read the status.
+    async fn packet_extraction_status(&mut self, _job_id: Uuid) -> Result<PacketJobStatus, String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Accepts the upload of the file of a sensor job to an object store, and
+    /// runs it in the background.
+    ///
+    /// The request can come again for the parts that remain, and its URLs then
+    /// replace the earlier ones. [`PacketUploadRequest`] says how to use it and
+    /// which headers a part URL signs. A part URL lets anyone who has it
+    /// upload, so neither a log nor a returned error may contain one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor does not accept the upload.
+    async fn upload_packets(&mut self, _request: PacketUploadRequest) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
+    /// Stops the sensor job with the given ID if it runs, and deletes its file
+    /// on the sensor. It succeeds when the sensor does not know the ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor fails to stop the job or delete its file.
+    async fn cancel_packet_extraction(&mut self, _job_id: Uuid) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
     // ── grouped node handler methods ───────────────────────────
     //
     // One method per node feature family. Default implementations
@@ -1123,6 +1250,24 @@ mod tests {
         assert_eq!(RequestCode::from_primitive(30), RequestCode::SiteMap);
     }
 
+    #[test]
+    fn packet_request_codes() {
+        for (code, number) in [
+            (RequestCode::SetPacketStorageRules, 31),
+            (RequestCode::SetPacketHolds, 32),
+            (RequestCode::HoldPackets, 33),
+            (RequestCode::ReleasePacketHold, 34),
+            (RequestCode::PacketStorageStatus, 35),
+            (RequestCode::StartPacketExtraction, 36),
+            (RequestCode::PacketExtractionStatus, 37),
+            (RequestCode::UploadPackets, 38),
+            (RequestCode::CancelPacketExtraction, 39),
+        ] {
+            assert_eq!(u32::from(code), number);
+            assert_eq!(RequestCode::from_primitive(number), code);
+        }
+    }
+
     /// Verify that every node feature-family request code maps to a
     /// stable numeric value and round-trips through `FromPrimitive`.
     #[test]
@@ -1151,7 +1296,7 @@ mod tests {
     /// (non-node) codes and that unknown values still map to `Unknown`.
     #[test]
     fn node_request_codes_no_collision() {
-        // All existing non-node codes live in 0..=30; node codes
+        // All existing non-node codes live in 0..=39; node codes
         // start at 100. Verify that the gap maps to Unknown.
         assert_eq!(
             RequestCode::from_primitive(27),
@@ -1161,7 +1306,11 @@ mod tests {
         assert_eq!(RequestCode::from_primitive(28), RequestCode::IndicatorLists);
         assert_eq!(RequestCode::from_primitive(29), RequestCode::QuietEndpoints);
         assert_eq!(RequestCode::from_primitive(30), RequestCode::SiteMap);
-        assert_eq!(RequestCode::from_primitive(31), RequestCode::Unknown);
+        assert_eq!(
+            RequestCode::from_primitive(39),
+            RequestCode::CancelPacketExtraction
+        );
+        assert_eq!(RequestCode::from_primitive(40), RequestCode::Unknown);
         // The gaps below the highest non-node code stay unknown.
         assert_eq!(RequestCode::from_primitive(3), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(11), RequestCode::Unknown);
@@ -1327,6 +1476,49 @@ mod tests {
                     .unwrap_err(),
                 "not supported"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn packet_methods_default_not_supported() {
+        struct DefaultHandler;
+        #[async_trait::async_trait]
+        impl super::Handler for DefaultHandler {}
+
+        let hold = crate::test::packet_holds().remove(0).remove(0);
+        let extraction = crate::test::packet_extraction_requests().remove(0);
+        let upload = crate::test::packet_upload_requests().remove(0);
+        let mut handler = DefaultHandler;
+        let id = hold.id;
+        let errors = [
+            super::Handler::set_packet_storage_rules(&mut handler, Vec::new())
+                .await
+                .err(),
+            super::Handler::set_packet_holds(&mut handler, Vec::new())
+                .await
+                .err(),
+            super::Handler::hold_packets(&mut handler, hold).await.err(),
+            super::Handler::release_packet_hold(&mut handler, id)
+                .await
+                .err(),
+            super::Handler::packet_storage_status(&mut handler)
+                .await
+                .err(),
+            super::Handler::start_packet_extraction(&mut handler, extraction)
+                .await
+                .err(),
+            super::Handler::packet_extraction_status(&mut handler, id)
+                .await
+                .err(),
+            super::Handler::upload_packets(&mut handler, upload)
+                .await
+                .err(),
+            super::Handler::cancel_packet_extraction(&mut handler, id)
+                .await
+                .err(),
+        ];
+        for error in errors {
+            assert_eq!(error.as_deref(), Some("not supported"));
         }
     }
 

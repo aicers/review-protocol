@@ -24,6 +24,7 @@ mod community_id;
 mod dai;
 mod dai_host;
 mod detection;
+mod packet;
 pub mod raw_event;
 mod site;
 
@@ -61,6 +62,14 @@ pub use self::detection::{
     TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
     UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowClusterNoveltyDetail,
     WindowClusterShiftDetail, WindowOutlierDetail, WindowOutlierViolation,
+};
+pub use self::packet::{
+    PacketAddrRange, PacketAvailability, PacketChannel, PacketChannelCoverage, PacketConditions,
+    PacketCoverage, PacketExtractionRequest, PacketExtractionResult, PacketFile, PacketFilePart,
+    PacketHold, PacketHoldAnswer, PacketJob, PacketJobFailure, PacketJobStatus, PacketLosses,
+    PacketPartUrl, PacketPortRange, PacketQueueReason, PacketRangeConditions, PacketSegment,
+    PacketSegmentState, PacketSession, PacketSessionVlans, PacketStorageRule, PacketStorageStatus,
+    PacketTimeRange, PacketUploadRequest, PacketUploadUrl, UnlistedPacketHold,
 };
 pub use self::site::{
     ChannelSite, PolicySiteRow, PolicySites, SensorSiteRow, SensorSites, SiteMap,

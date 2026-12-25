@@ -10,6 +10,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use uuid::Uuid;
 
 #[cfg(feature = "client")]
 use super::exchange::{Decoding, unary_as};
@@ -33,8 +34,10 @@ use crate::types::node::{
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, EndpointSources,
     EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, IndicatorLists,
-    NetworkListItem, QuietEndpoints, ReportedRunState, RoundFilterReport, SignatureRules,
-    SignatureStatusReport, SiteMap, TrainModelRequest, TrainingFilterReport,
+    NetworkListItem, PacketExtractionRequest, PacketHold, PacketHoldAnswer, PacketJobStatus,
+    PacketStorageRule, PacketStorageStatus, PacketUploadRequest, QuietEndpoints, ReportedRunState,
+    RoundFilterReport, SignatureRules, SignatureStatusReport, SiteMap, TrainModelRequest,
+    TrainingFilterReport,
 };
 #[cfg(feature = "server")]
 use crate::{
@@ -464,6 +467,15 @@ fn agent_serves(code: u32) -> bool {
             | C::IndicatorLists
             | C::QuietEndpoints
             | C::SiteMap
+            | C::SetPacketStorageRules
+            | C::SetPacketHolds
+            | C::HoldPackets
+            | C::ReleasePacketHold
+            | C::PacketStorageStatus
+            | C::StartPacketExtraction
+            | C::PacketExtractionStatus
+            | C::UploadPackets
+            | C::CancelPacketExtraction
     )
 }
 
@@ -1441,6 +1453,8 @@ impl AgentRequestStream {
     /// Returns classified transport, malformed request, or limit errors and aborts the stream.
     /// If drain interrupts a partial request, this and subsequent reads return
     /// [`SessionError::ReceiveDrained`].
+    // One arm per command, each a plain conversion.
+    #[allow(clippy::too_many_lines)]
     pub async fn next(&mut self) -> Result<Option<AgentRequest<'_>>, SessionError> {
         let Some(command) = self.next_with(agent_serves).await? else {
             return Ok(None);
@@ -1469,6 +1483,39 @@ impl AgentRequestStream {
             }
             AgentCommand::SiteMap { request, reply } => {
                 Ok(Some(AgentRequest::SiteMap { request, reply }))
+            }
+            AgentCommand::SetPacketStorageRules { request, reply } => {
+                Ok(Some(AgentRequest::SetPacketStorageRules { request, reply }))
+            }
+            AgentCommand::SetPacketHolds { request, reply } => {
+                Ok(Some(AgentRequest::SetPacketHolds { request, reply }))
+            }
+            AgentCommand::HoldPackets { request, reply } => {
+                Ok(Some(AgentRequest::HoldPackets { request, reply }))
+            }
+            AgentCommand::ReleasePacketHold { request, reply } => {
+                Ok(Some(AgentRequest::ReleasePacketHold { request, reply }))
+            }
+            AgentCommand::PacketStorageStatus { request, reply } => {
+                Ok(Some(AgentRequest::PacketStorageStatus { request, reply }))
+            }
+            AgentCommand::StartPacketExtraction { request, reply } => {
+                Ok(Some(AgentRequest::StartPacketExtraction { request, reply }))
+            }
+            AgentCommand::PacketExtractionStatus { request, reply } => {
+                Ok(Some(AgentRequest::PacketExtractionStatus {
+                    request,
+                    reply,
+                }))
+            }
+            AgentCommand::UploadPackets { request, reply } => {
+                Ok(Some(AgentRequest::UploadPackets { request, reply }))
+            }
+            AgentCommand::CancelPacketExtraction { request, reply } => {
+                Ok(Some(AgentRequest::CancelPacketExtraction {
+                    request,
+                    reply,
+                }))
             }
             AgentCommand::Service { request, reply } => {
                 Ok(Some(AgentRequest::Service { request, reply }))
@@ -1763,6 +1810,98 @@ impl AgentRequestStream {
                     },
                 }
             }
+            code if code == u32::from(crate::client::RequestCode::SetPacketStorageRules) => {
+                let request: Vec<PacketStorageRule> =
+                    exchange.arguments(code, frame, limit).await?;
+                AgentCommand::SetPacketStorageRules {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::SetPacketHolds) => {
+                let request: Vec<PacketHold> = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::SetPacketHolds {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::HoldPackets) => {
+                let request: PacketHold = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::HoldPackets {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<PacketHoldAnswer>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::ReleasePacketHold) => {
+                let request: Uuid = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::ReleasePacketHold {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::PacketStorageStatus) => {
+                let request: () = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::PacketStorageStatus {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<PacketStorageStatus>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::StartPacketExtraction) => {
+                let request: PacketExtractionRequest =
+                    exchange.arguments(code, frame, limit).await?;
+                AgentCommand::StartPacketExtraction {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::PacketExtractionStatus) => {
+                let request: Uuid = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::PacketExtractionStatus {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<PacketJobStatus>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::UploadPackets) => {
+                let request: PacketUploadRequest = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::UploadPackets {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::CancelPacketExtraction) => {
+                let request: Uuid = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::CancelPacketExtraction {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
             code if code == u32::from(crate::client::RequestCode::DnsStart) => {
                 let request: () = exchange.arguments(code, frame, limit).await?;
                 AgentCommand::DnsStart {
@@ -2049,6 +2188,69 @@ pub enum AgentRequest<'a> {
     SiteMap {
         /// The peer-supplied complete site map.
         request: SiteMap,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The complete list of packet storage rules, which replaces the sensor's own.
+    SetPacketStorageRules {
+        /// The peer-supplied complete rule list.
+        request: Vec<PacketStorageRule>,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The complete list of packet holds, which replaces the sensor's own.
+    SetPacketHolds {
+        /// The peer-supplied complete hold list.
+        request: Vec<PacketHold>,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// One packet hold, which the sensor accepts or refuses.
+    HoldPackets {
+        /// The peer-supplied hold.
+        request: PacketHold,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, PacketHoldAnswer>,
+    },
+    /// The release of the packet hold with the given ID.
+    ReleasePacketHold {
+        /// The peer-supplied ID of the hold.
+        request: Uuid,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The query of the sensor's packet storage status.
+    PacketStorageStatus {
+        /// The peer-supplied arguments.
+        request: (),
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, PacketStorageStatus>,
+    },
+    /// The start of a packet extraction.
+    StartPacketExtraction {
+        /// The peer-supplied sensor job ID, conditions and limits.
+        request: PacketExtractionRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The query of the status of the sensor job with the given ID.
+    PacketExtractionStatus {
+        /// The peer-supplied sensor job ID.
+        request: Uuid,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, PacketJobStatus>,
+    },
+    /// The upload of the file of a sensor job.
+    UploadPackets {
+        /// The peer-supplied sensor job ID, store addresses and part URLs.
+        request: PacketUploadRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The cancellation of the sensor job with the given ID, whose file is deleted.
+    CancelPacketExtraction {
+        /// The peer-supplied sensor job ID.
+        request: Uuid,
         /// The response capability borrowing this request stream.
         reply: Reply<'a, ()>,
     },
@@ -2385,6 +2587,78 @@ pub enum AgentCommand<'a> {
         reply: Reply<'a, ()>,
     },
 
+    /// The complete list of packet storage rules, which replaces the sensor's own.
+    SetPacketStorageRules {
+        /// The peer-supplied complete rule list.
+        request: Vec<PacketStorageRule>,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
+    /// The complete list of packet holds, which replaces the sensor's own.
+    SetPacketHolds {
+        /// The peer-supplied complete hold list.
+        request: Vec<PacketHold>,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
+    /// One packet hold, which the sensor accepts or refuses.
+    HoldPackets {
+        /// The peer-supplied hold.
+        request: PacketHold,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, PacketHoldAnswer>,
+    },
+
+    /// The release of the packet hold with the given ID.
+    ReleasePacketHold {
+        /// The peer-supplied ID of the hold.
+        request: Uuid,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
+    /// The query of the sensor's packet storage status.
+    PacketStorageStatus {
+        /// The peer-supplied arguments.
+        request: (),
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, PacketStorageStatus>,
+    },
+
+    /// The start of a packet extraction.
+    StartPacketExtraction {
+        /// The peer-supplied sensor job ID, conditions and limits.
+        request: PacketExtractionRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
+    /// The query of the status of the sensor job with the given ID.
+    PacketExtractionStatus {
+        /// The peer-supplied sensor job ID.
+        request: Uuid,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, PacketJobStatus>,
+    },
+
+    /// The upload of the file of a sensor job.
+    UploadPackets {
+        /// The peer-supplied sensor job ID, store addresses and part URLs.
+        request: PacketUploadRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
+    /// The cancellation of the sensor job with the given ID, whose file is deleted.
+    CancelPacketExtraction {
+        /// The peer-supplied sensor job ID.
+        request: Uuid,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
     /// The node service family.
     Service {
         /// The peer-supplied arguments.
@@ -2507,6 +2781,15 @@ impl AgentCommand<'_> {
             Self::IndicatorLists { .. } => crate::service_id::COMMON_INDICATOR_LISTS,
             Self::QuietEndpoints { .. } => crate::service_id::COMMON_QUIET_ENDPOINTS,
             Self::SiteMap { .. } => crate::service_id::COMMON_SITE_MAP,
+            Self::SetPacketStorageRules { .. } => crate::service_id::PACKET_SET_STORAGE_RULES,
+            Self::SetPacketHolds { .. } => crate::service_id::PACKET_SET_HOLDS,
+            Self::HoldPackets { .. } => crate::service_id::PACKET_HOLD,
+            Self::ReleasePacketHold { .. } => crate::service_id::PACKET_RELEASE_HOLD,
+            Self::PacketStorageStatus { .. } => crate::service_id::PACKET_STORAGE_STATUS,
+            Self::StartPacketExtraction { .. } => crate::service_id::PACKET_START_EXTRACTION,
+            Self::PacketExtractionStatus { .. } => crate::service_id::PACKET_EXTRACTION_STATUS,
+            Self::UploadPackets { .. } => crate::service_id::PACKET_UPLOAD,
+            Self::CancelPacketExtraction { .. } => crate::service_id::PACKET_CANCEL_EXTRACTION,
             Self::UpdateConfig { .. } => crate::service_id::COMMON_UPDATE_CONFIG,
             Self::TrainModel { .. } => crate::service_id::ENGINE_TRAIN_MODEL,
             Self::CloneModel { .. } => crate::service_id::ENGINE_CLONE_MODEL,
@@ -3473,6 +3756,140 @@ impl super::ServerHandle {
         self.push(crate::client::RequestCode::SiteMap, map).await
     }
 
+    /// Replaces the sensor's packet storage rules with the complete list
+    /// `rules`. An empty list makes every frame follow the default of the
+    /// sensor's role; see [`PacketStorageRule`].
+    ///
+    /// `Ok(())` means the sensor accepted the list.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn set_packet_storage_rules(
+        &self,
+        rules: &[PacketStorageRule],
+    ) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::SetPacketStorageRules, rules)
+            .await
+    }
+
+    /// Replaces the sensor's packet holds with the complete list `holds`.
+    ///
+    /// A hold that the sensor has and `holds` lacks is not released at once
+    /// but becomes an unlisted hold; see [`PacketHold`]. To end a hold on
+    /// purpose, send [`release_packet_hold`](Self::release_packet_hold).
+    ///
+    /// `Ok(())` means the sensor accepted the list.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn set_packet_holds(&self, holds: &[PacketHold]) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::SetPacketHolds, holds)
+            .await
+    }
+
+    /// Asks the sensor for one packet hold.
+    ///
+    /// The sensor checks its limit, protects the range at once and answers.
+    /// Repeating a hold with the same ID does not add a second one. A hold
+    /// refused because of the limit is the answer
+    /// [`PacketHoldAnswer::Refused`] and not an error.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn hold_packets(&self, hold: &PacketHold) -> Result<PacketHoldAnswer, SessionError> {
+        self.0
+            .unary(u32::from(crate::client::RequestCode::HoldPackets), hold)
+            .await
+    }
+
+    /// Releases the packet hold `id` at once, an unlisted one too. It succeeds
+    /// when the sensor does not know the ID.
+    ///
+    /// Send it whenever a hold ends on purpose; a list without the hold does
+    /// not release it at once.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn release_packet_hold(&self, id: Uuid) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::ReleasePacketHold, id)
+            .await
+    }
+
+    /// Queries the state of the sensor's packet store.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn packet_storage_status(&self) -> Result<PacketStorageStatus, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::client::RequestCode::PacketStorageStatus),
+                (),
+            )
+            .await
+    }
+
+    /// Starts a sensor job that extracts stored packets into a file on the
+    /// sensor.
+    ///
+    /// `Ok(())` means the job was accepted and runs in the background; follow
+    /// it with [`packet_extraction_status`](Self::packet_extraction_status).
+    /// Sending an ID that the sensor already has succeeds and starts nothing
+    /// new.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn start_packet_extraction(
+        &self,
+        request: &PacketExtractionRequest,
+    ) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::StartPacketExtraction, request)
+            .await
+    }
+
+    /// Queries the status of the sensor job `job_id`.
+    ///
+    /// A job the sensor does not have is the answer
+    /// [`PacketJobStatus::Unknown`], and a failed one is
+    /// [`PacketJobStatus::Failed`]; neither is an error.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn packet_extraction_status(
+        &self,
+        job_id: Uuid,
+    ) -> Result<PacketJobStatus, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::client::RequestCode::PacketExtractionStatus),
+                job_id,
+            )
+            .await
+    }
+
+    /// Asks the sensor to upload the file of a sensor job to an object store.
+    ///
+    /// `Ok(())` means the upload was accepted and runs in the background. The
+    /// request can be sent again for the parts that remain, and its URLs then
+    /// replace the earlier ones. [`PacketUploadRequest`] says how the sensor
+    /// uses it and which headers a part URL signs.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn upload_packets(&self, request: &PacketUploadRequest) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::UploadPackets, request)
+            .await
+    }
+
+    /// Stops the sensor job `job_id` if it runs and deletes its file on the
+    /// sensor. It succeeds when the sensor does not know the ID.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn cancel_packet_extraction(&self, job_id: Uuid) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::CancelPacketExtraction, job_id)
+            .await
+    }
+
     /// Pushes the exclusion list to the agent.
     ///
     /// Every item is sent in the order given, without sorting, merging or
@@ -4056,8 +4473,9 @@ mod tests {
     ///
     /// - the `ServerHandle` method that sends it: the ten configuration and list
     ///   pushes, the four engine commands, the signature rule, indicator list,
-    ///   quiet endpoint and site map pushes, and the twelve `node_*` families
-    ///   (`NodePackage` also covers `node_package_install`);
+    ///   quiet endpoint and site map pushes, the nine packet requests, and the
+    ///   twelve `node_*` families (`NodePackage` also covers
+    ///   `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
     ///   intentionally not provided on `ServerHandle`, because transport
@@ -4085,6 +4503,15 @@ mod tests {
             RequestCode::IndicatorLists => handle!(send_indicator_lists),
             RequestCode::QuietEndpoints => handle!(send_quiet_endpoints),
             RequestCode::SiteMap => handle!(send_site_map),
+            RequestCode::SetPacketStorageRules => handle!(set_packet_storage_rules),
+            RequestCode::SetPacketHolds => handle!(set_packet_holds),
+            RequestCode::HoldPackets => handle!(hold_packets),
+            RequestCode::ReleasePacketHold => handle!(release_packet_hold),
+            RequestCode::PacketStorageStatus => handle!(packet_storage_status),
+            RequestCode::StartPacketExtraction => handle!(start_packet_extraction),
+            RequestCode::PacketExtractionStatus => handle!(packet_extraction_status),
+            RequestCode::UploadPackets => handle!(upload_packets),
+            RequestCode::CancelPacketExtraction => handle!(cancel_packet_extraction),
             RequestCode::NodeService => handle!(node_service),
             RequestCode::NodeNetworkInterface => handle!(node_network_interface),
             RequestCode::NodeHostname => handle!(node_hostname),
@@ -4134,7 +4561,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 30, "{methods:?}");
+        assert_eq!(methods.len(), 39, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -4402,6 +4829,33 @@ impl AgentRequestStream {
                 }
                 AgentCommand::SiteMap { request, reply } => {
                     dispatch!(reply, handler.site_map(request))
+                }
+                AgentCommand::SetPacketStorageRules { request, reply } => {
+                    dispatch!(reply, handler.set_packet_storage_rules(request))
+                }
+                AgentCommand::SetPacketHolds { request, reply } => {
+                    dispatch!(reply, handler.set_packet_holds(request))
+                }
+                AgentCommand::HoldPackets { request, reply } => {
+                    dispatch!(reply, handler.hold_packets(request))
+                }
+                AgentCommand::ReleasePacketHold { request, reply } => {
+                    dispatch!(reply, handler.release_packet_hold(request))
+                }
+                AgentCommand::PacketStorageStatus { request: (), reply } => {
+                    dispatch!(reply, handler.packet_storage_status())
+                }
+                AgentCommand::StartPacketExtraction { request, reply } => {
+                    dispatch!(reply, handler.start_packet_extraction(request))
+                }
+                AgentCommand::PacketExtractionStatus { request, reply } => {
+                    dispatch!(reply, handler.packet_extraction_status(request))
+                }
+                AgentCommand::UploadPackets { request, reply } => {
+                    dispatch!(reply, handler.upload_packets(request))
+                }
+                AgentCommand::CancelPacketExtraction { request, reply } => {
+                    dispatch!(reply, handler.cancel_packet_extraction(request))
                 }
                 AgentCommand::UpdateConfig { reply, .. } => {
                     dispatch!(reply, handler.update_config())

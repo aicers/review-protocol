@@ -341,6 +341,30 @@ pub const COMMON_QUIET_ENDPOINTS: ServiceId = ServiceId::new("common", "quiet_en
 pub const COMMON_SITE_MAP: ServiceId = ServiceId::new("common", "site_map");
 pub const COMMON_SIGNATURE_RULES: ServiceId = ServiceId::new("common", "signature_rules");
 
+// ── packet ─────────────────────────────────────────────────────
+//
+// Packet storage rules, holds and packet extraction, which the Central
+// Manager sends a sensor.
+
+/// The complete packet storage rule list push, request 31.
+pub const PACKET_SET_STORAGE_RULES: ServiceId = ServiceId::new("packet", "set_storage_rules");
+/// The complete packet hold list push, request 32.
+pub const PACKET_SET_HOLDS: ServiceId = ServiceId::new("packet", "set_holds");
+/// The request for one packet hold, request 33.
+pub const PACKET_HOLD: ServiceId = ServiceId::new("packet", "hold");
+/// The release of one packet hold, request 34.
+pub const PACKET_RELEASE_HOLD: ServiceId = ServiceId::new("packet", "release_hold");
+/// The query of the packet storage status, request 35.
+pub const PACKET_STORAGE_STATUS: ServiceId = ServiceId::new("packet", "storage_status");
+/// The start of a packet extraction, request 36.
+pub const PACKET_START_EXTRACTION: ServiceId = ServiceId::new("packet", "start_extraction");
+/// The query of the status of a sensor job, request 37.
+pub const PACKET_EXTRACTION_STATUS: ServiceId = ServiceId::new("packet", "extraction_status");
+/// The upload of the file of a sensor job, request 38.
+pub const PACKET_UPLOAD: ServiceId = ServiceId::new("packet", "upload");
+/// The cancellation of a sensor job, whose file is deleted, request 39.
+pub const PACKET_CANCEL_EXTRACTION: ServiceId = ServiceId::new("packet", "cancel_extraction");
+
 // ── engine ─────────────────────────────────────────────────────
 //
 // Requests the Central Manager sends an Unsupervised Engine.
@@ -726,6 +750,15 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::IndicatorLists => Some(COMMON_INDICATOR_LISTS),
         ClientRequestCode::QuietEndpoints => Some(COMMON_QUIET_ENDPOINTS),
         ClientRequestCode::SiteMap => Some(COMMON_SITE_MAP),
+        ClientRequestCode::SetPacketStorageRules => Some(PACKET_SET_STORAGE_RULES),
+        ClientRequestCode::SetPacketHolds => Some(PACKET_SET_HOLDS),
+        ClientRequestCode::HoldPackets => Some(PACKET_HOLD),
+        ClientRequestCode::ReleasePacketHold => Some(PACKET_RELEASE_HOLD),
+        ClientRequestCode::PacketStorageStatus => Some(PACKET_STORAGE_STATUS),
+        ClientRequestCode::StartPacketExtraction => Some(PACKET_START_EXTRACTION),
+        ClientRequestCode::PacketExtractionStatus => Some(PACKET_EXTRACTION_STATUS),
+        ClientRequestCode::UploadPackets => Some(PACKET_UPLOAD),
+        ClientRequestCode::CancelPacketExtraction => Some(PACKET_CANCEL_EXTRACTION),
 
         // Node feature-family codes.  These map to the family
         // level; the specific method is determined by deserializing
@@ -934,6 +967,16 @@ pub fn all() -> &'static [ServiceId] {
         COMMON_INDICATOR_LISTS,
         COMMON_QUIET_ENDPOINTS,
         COMMON_SITE_MAP,
+        // packet
+        PACKET_SET_STORAGE_RULES,
+        PACKET_SET_HOLDS,
+        PACKET_HOLD,
+        PACKET_RELEASE_HOLD,
+        PACKET_STORAGE_STATUS,
+        PACKET_START_EXTRACTION,
+        PACKET_EXTRACTION_STATUS,
+        PACKET_UPLOAD,
+        PACKET_CANCEL_EXTRACTION,
         // engine
         ENGINE_TRAIN_MODEL,
         ENGINE_CLONE_MODEL,
@@ -1221,6 +1264,15 @@ mod tests {
             ClientRequestCode::IndicatorLists,
             ClientRequestCode::QuietEndpoints,
             ClientRequestCode::SiteMap,
+            ClientRequestCode::SetPacketStorageRules,
+            ClientRequestCode::SetPacketHolds,
+            ClientRequestCode::HoldPackets,
+            ClientRequestCode::ReleasePacketHold,
+            ClientRequestCode::PacketStorageStatus,
+            ClientRequestCode::StartPacketExtraction,
+            ClientRequestCode::PacketExtractionStatus,
+            ClientRequestCode::UploadPackets,
+            ClientRequestCode::CancelPacketExtraction,
         ];
         for &code in codes {
             assert!(
@@ -1709,6 +1761,30 @@ mod tests {
         );
         assert_eq!(SERVER_SITE_MAP_GET.to_string(), "server.site_map.get");
         for id in [COMMON_SITE_MAP, SERVER_SITE_MAP_GET] {
+            assert!(all().contains(&id), "{id}");
+        }
+    }
+
+    /// Agent requests 31 through 39 map to their own service IDs, whose strings
+    /// are pinned, and `all()` lists them.
+    #[test]
+    fn packet_request_codes_map_to_their_ids() {
+        for (number, id, text) in [
+            (31, PACKET_SET_STORAGE_RULES, "packet.set_storage_rules"),
+            (32, PACKET_SET_HOLDS, "packet.set_holds"),
+            (33, PACKET_HOLD, "packet.hold"),
+            (34, PACKET_RELEASE_HOLD, "packet.release_hold"),
+            (35, PACKET_STORAGE_STATUS, "packet.storage_status"),
+            (36, PACKET_START_EXTRACTION, "packet.start_extraction"),
+            (37, PACKET_EXTRACTION_STATUS, "packet.extraction_status"),
+            (38, PACKET_UPLOAD, "packet.upload"),
+            (39, PACKET_CANCEL_EXTRACTION, "packet.cancel_extraction"),
+        ] {
+            assert_eq!(
+                from_client_request_code(ClientRequestCode::from(number)),
+                Some(id)
+            );
+            assert_eq!(id.to_string(), text);
             assert!(all().contains(&id), "{id}");
         }
     }
