@@ -221,8 +221,11 @@ pub trait Handler {
     /// slot from agent `peer`.
     ///
     /// The batch is taken by value, so it can be handed to another task
-    /// without a copy. See [`DaiObservationBatch`] for the rules the manager
-    /// applies to it and [`DaiStoreAck`] for the answers.
+    /// without a copy. The metadata of a send, `last_record_time`,
+    /// `late_slots`, `reextract_mark`, `lost_before`, `counted_from`,
+    /// `left_out` and `left_out_one_device`, is the same in all its parts. See
+    /// [`DaiObservationBatch`] for the rules the manager applies to a batch and
+    /// [`DaiStoreAck`] for the answers.
     ///
     /// # Errors
     ///
