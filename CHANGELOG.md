@@ -5,6 +5,13 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.57.0](https://github.com/aicers/review-protocol/compare/0.56.0...0.57.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] add customer networks to time-series policies, network series IDs and network subjects in time-of-week deviation detections ([#493](https://github.com/aicers/review-protocol/pull/493))
+- [**breaking**] add the numbers of observations left out of a slot to the DAI observation batch ([#491](https://github.com/aicers/review-protocol/pull/491))
+
 ## [0.56.0](https://github.com/aicers/review-protocol/compare/0.55.0...0.56.0) - 2026-12-25
 
 ### Added
