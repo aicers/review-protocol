@@ -32,10 +32,10 @@ pub use self::community_id::community_id;
 pub use self::dai::{
     DaiAccountSource, DaiAcctStatus, DaiChannel, DaiCursorEntry, DaiCursors, DaiDhcpClientMsg,
     DaiDhcpMsg, DaiDhcpv6Msg, DaiDnsNameSource, DaiExtractorConfig, DaiLateDay, DaiLateSlot,
-    DaiLateSubnet, DaiLocalNameSource, DaiObservation, DaiObservationBatch, DaiObservationBody,
-    DaiObservationKind, DaiRangeBlock, DaiRangeDay, DaiRangeDayState, DaiRangeEvidence,
-    DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit, DaiReextractMark, DaiSensorConfig,
-    DaiSide, DaiSoftwareSource, DaiStoreAck,
+    DaiLateSubnet, DaiLocalNameSource, DaiNeighborClaim, DaiObservation, DaiObservationBatch,
+    DaiObservationBody, DaiObservationKind, DaiRangeBlock, DaiRangeDay, DaiRangeDayState,
+    DaiRangeEvidence, DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit, DaiReextractMark,
+    DaiSensorConfig, DaiSide, DaiSoftwareSource, DaiStoreAck,
 };
 pub use self::dai_host::{
     DaiHostConfig, DaiHostConfirmation, DaiHostConfirmationAck, DaiHostGroupRow,
