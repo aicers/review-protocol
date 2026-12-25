@@ -63,6 +63,7 @@ fn time_series_generation_policy() -> TimeSeriesGenerationPolicy {
             policies: Vec::new(),
             ..crate::test::site_maps().remove(0)
         },
+        owned_networks: Vec::new(),
     }
 }
 

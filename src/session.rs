@@ -373,8 +373,17 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.73.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.73.0` adds the numbers of observations left out of a slot to
+//! The protocol is `0.74.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.74.0` adds time series of customer networks:
+//! `TimeSeriesGenerationPolicy` gains a trailing `owned_networks`, a list of
+//! `PolicyNetwork`; `encode_network_series` and `decode_network_series` build
+//! and read the network's part of a time series ID;
+//! `TimeOfWeekDeviationDetail` gains a trailing `range_changed`; and rule 16 of
+//! `validate` accepts a `TimeOfWeekDeviation` whose primary subject is a
+//! network. The bytes of those two types, and of the detection events that
+//! carry the detail, differ from `0.73.0`, with no fallback; every other
+//! payload keeps its bytes.
+//! `0.73.0` adds the numbers of observations left out of a slot to
 //! `DaiObservationBatch`, as the trailing `left_out` and `left_out_one_device`.
 //! The bytes of that type differ from `0.72.0`, with no fallback; every other
 //! payload keeps its bytes.

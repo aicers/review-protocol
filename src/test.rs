@@ -459,8 +459,10 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// tag and one without; `origin` is `None` in every other event. Protocol
 /// `0.68.0` gives the tagged one a `site`, which is `None` in every other
 /// event. Protocol `0.72.0` gives the `TimeOfWeekDeviation` event a
-/// `device_history`, which is `None` in the other two events whose detail has
-/// the field.
+/// `device_history`, which is `None` in the other events whose detail has the
+/// field. Protocol `0.74.0` adds, after the four time-series events, a
+/// `TimeOfWeekDeviation` event about a customer network, whose name is
+/// percent-encoded in its time series ID.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1152,6 +1154,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     events.extend(clustering_detection_events());
     events.extend(endpoint_detection_events());
     events.extend(time_series_detection_events());
+    events.push(network_detection_event());
     let from_one_channel = events
         .iter()
         .find(|event| matches!(event.detail, Detail::WatchlistMatch(_)))
@@ -1166,6 +1169,75 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         ..from_one_channel.clone()
     }));
     events
+}
+
+/// Returns a `TimeOfWeekDeviation` event about a customer network, built per
+/// the model's producer contract as an engine sends it: the day total of a
+/// series that counts sessions decided the score, and no slot deviated.
+fn network_detection_event() -> crate::types::DetectionEvent {
+    use crate::types::{
+        DayTotal, Detail, DetectionEvent, DetectionModel, DeviationBasis, DeviationHistory,
+        PrimarySubject, RawEventKind, Target, ThreatRole, TimeOfWeekDeviationDetail, TimeWindow,
+        encode_network_series,
+    };
+
+    const NETWORK: &str = "본사 1층/A(동)";
+    /// The start of the window, a UTC midnight.
+    const WINDOW_START: i128 = 1_773_619_200_000_000_000;
+    /// The size of a window: one day.
+    const WINDOW: i128 = 86_400_000_000_000;
+
+    let at = |nanos: i128| {
+        jiff::Timestamp::from_nanosecond(nanos).expect("the test timestamps are in range")
+    };
+    let score = 21.5;
+    let day_total = DayTotal {
+        value: 9_000.0,
+        usual_max: 4_000.0,
+        usual_mean: 3_000.0,
+        score: Some(score),
+    };
+    DetectionEvent {
+        time: at(WINDOW_START),
+        sensor: Some("sensor-1".to_string()),
+        detection_model: DetectionModel::TimeOfWeekDeviation,
+        raw_event_kind: RawEventKind::Conn,
+        category: None,
+        target: Target::Subject {
+            primary: PrimarySubject::Network {
+                customer: 2,
+                name: NETWORK.to_string(),
+                role: ThreatRole::Actor,
+            },
+            related_ips: Vec::new(),
+            window: TimeWindow {
+                start: at(WINDOW_START),
+                end: at(WINDOW_START + WINDOW - 1),
+            },
+        },
+        score,
+        detail: Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+            time_series_id: format!("13/{}", encode_network_series(NETWORK)),
+            window_start: at(WINDOW_START),
+            basis: DeviationBasis::DayTotal,
+            history: DeviationHistory::SameWeekday,
+            history_windows: 4,
+            value: day_total.value,
+            usual_max: day_total.usual_max,
+            usual_mean: day_total.usual_mean,
+            usual_std_dev: 250.0,
+            slots: Vec::new(),
+            slot_count: 0,
+            day_total: Some(day_total),
+            co_deviating_hosts: 1,
+            truncated: 0,
+            pcap_truncated: None,
+            device_history: None,
+            range_changed: None,
+        }),
+        origin: None,
+        site: None,
+    }
 }
 
 /// Returns one detection event per time-series detection model, in model
@@ -1320,6 +1392,7 @@ fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
             other_ip_count: 2,
             shared_adapter: false,
         }),
+        range_changed: None,
     };
     let deviation_score = 45.0;
 
@@ -4047,6 +4120,7 @@ impl crate::server::Handler for TestServerHandler {
             internal_networks: HostNetworkGroup::default(),
             site_rows: Vec::new(),
             site_map: crate::types::SiteMap::default(),
+            owned_networks: Vec::new(),
         }])
     }
 

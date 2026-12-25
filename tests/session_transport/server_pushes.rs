@@ -195,6 +195,7 @@ fn cases() -> Vec<(Push, u32, Vec<u8>)> {
                     }],
                     ..SiteMap::default()
                 },
+                owned_networks: Vec::new(),
             }]),
             9,
             vec![
@@ -216,6 +217,7 @@ fn cases() -> Vec<(Push, u32, Vec<u8>)> {
                 1, 2, 1, b'x', // one site row, from 1
                 1, 1, b'y', 0, 0, // site map with only a default site
                 1, 2, b's', b'1', 2, 4, // and one closed period, 1 to 2
+                0, // no owned networks
             ],
         ),
         (

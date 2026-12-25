@@ -24,6 +24,7 @@ mod community_id;
 mod dai;
 mod dai_host;
 mod detection;
+mod network_series;
 mod occupancy;
 mod packet;
 pub mod raw_event;
@@ -64,6 +65,7 @@ pub use self::detection::{
     UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowClusterNoveltyDetail,
     WindowClusterShiftDetail, WindowOutlierDetail, WindowOutlierViolation,
 };
+pub use self::network_series::{decode_network_series, encode_network_series};
 pub use self::occupancy::{
     DeviceOccupancies, DeviceOccupancyAnswer, DeviceOccupancyRequest, MAX_DEVICE_OCCUPANCIES,
     MAX_OCCUPANCY_HISTORY_NANOS, MAX_OCCUPANCY_IPS, Occupancy, OccupancyWindow,
@@ -917,11 +919,20 @@ pub struct NetworkListItem {
 /// A time-series generation policy: what a generator counts, how it splits
 /// the counts into series, and how it slots and windows them.
 ///
-/// One policy produces one series per internal IP of the endpoint named by
-/// [`group_by`](Self::group_by), or a single series when that is `None`.
+/// One policy produces one series per unit of the endpoint named by
+/// [`group_by`](Self::group_by), or a single series when that is `None`. The
+/// unit is [`group_by_unit`](Self::group_by_unit):
+///
+/// - [`GroupByUnit::Ip`], an **IP policy**: one series per internal IP, with
+///   the ID `<policy id>/<IP>`.
+/// - [`GroupByUnit::OwnedNetwork`], a **network policy**: one series per
+///   customer network in [`owned_networks`](Self::owned_networks), with the ID
+///   `<policy id>/net:<encoded name>`, whose part after the `/`
+///   [`encode_network_series`] returns.
+///
 /// Every field but [`internal_networks`](Self::internal_networks),
-/// [`site_rows`](Self::site_rows) and [`site_map`](Self::site_map) belongs to
-/// the generation spec.
+/// [`site_rows`](Self::site_rows), [`site_map`](Self::site_map) and
+/// [`owned_networks`](Self::owned_networks) belongs to the generation spec.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeSeriesGenerationPolicy {
     /// The policy's id.
@@ -931,8 +942,8 @@ pub struct TimeSeriesGenerationPolicy {
     pub raw_event_kind: RawEventKind,
     /// The value counted per slot.
     pub measure: Measure,
-    /// The endpoint whose IP splits the series. `None` means one series for
-    /// the whole policy.
+    /// The endpoint whose IP decides which series a record counts in. `None`
+    /// means one series for the whole policy.
     pub group_by: Option<EndpointRole>,
     /// The unit [`group_by`](Self::group_by) splits by.
     pub group_by_unit: GroupByUnit,
@@ -958,6 +969,14 @@ pub struct TimeSeriesGenerationPolicy {
     /// policy.
     pub time_series_type: Option<TimeSeriesTypeRef>,
     /// The customer's internal ranges, Intranet and Gateway merged.
+    ///
+    /// It decides whether an IP is internal, for a network policy too: an
+    /// address in one of the [`owned_networks`](Self::owned_networks) that
+    /// belongs to a narrower Extranet network is not in it and is not counted.
+    ///
+    /// It belongs together with `owned_networks`. A receiver that gets a
+    /// changed policy message switches both at the same window boundary, even
+    /// if only one of them changed.
     ///
     /// The Central Manager fills it when it sends the policy. It is not part
     /// of the generation spec.
@@ -990,6 +1009,39 @@ pub struct TimeSeriesGenerationPolicy {
     /// The Central Manager fills it when it sends the policy. It is not part
     /// of the generation spec.
     pub site_map: SiteMap,
+    /// The networks a network policy counts by: all Intranet and Gateway
+    /// networks of the policy's customer, each with its name and ranges as
+    /// stored. Empty for an IP policy.
+    ///
+    /// Names are nonempty and unique within the list. Networks may overlap: a
+    /// record that passes the policy's filters, and whose IP on the
+    /// [`group_by`](Self::group_by) side is inside
+    /// [`internal_networks`](Self::internal_networks), counts once in every
+    /// listed network that contains that IP. This crate does not check the
+    /// list.
+    ///
+    /// It belongs together with `internal_networks`, which still decides
+    /// whether the IP is internal. A receiver that gets a changed policy
+    /// message switches both at the same window boundary, even if only one of
+    /// them changed.
+    ///
+    /// The Central Manager fills it when it sends the policy. It is not part
+    /// of the generation spec.
+    pub owned_networks: Vec<PolicyNetwork>,
+}
+
+/// A customer network in
+/// [`TimeSeriesGenerationPolicy::owned_networks`]: a named set of ranges that
+/// the customer registered as Intranet or Gateway.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyNetwork {
+    /// The network's name as stored. It is never empty.
+    ///
+    /// [`encode_network_series`] turns it into the network's part of a time
+    /// series ID.
+    pub name: String,
+    /// The network's hosts, networks and ranges as stored.
+    pub group: HostNetworkGroup,
 }
 
 impl TimeSeriesGenerationPolicy {
@@ -1032,10 +1084,12 @@ pub enum ConnField {
 /// The unit a [`TimeSeriesGenerationPolicy`] splits its series by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GroupByUnit {
-    /// Splits by single IP.
+    /// Splits by single IP: one series per internal IP.
     Ip,
-    /// Reserved for a later per-network unit. The Central Manager does not
-    /// accept it yet.
+    /// Splits by customer network: one series per network in the policy's
+    /// [`owned_networks`](TimeSeriesGenerationPolicy::owned_networks), which
+    /// states how records count. Of the detection models, only
+    /// [`DetectionModel::TimeOfWeekDeviation`] judges these series.
     OwnedNetwork,
 }
 
@@ -6886,6 +6940,7 @@ mod tests {
             .map(|(i, measure)| {
                 let id = u32::try_from(i).expect("fewer measures than u32::MAX");
                 let custom = i % 2 == 0;
+                let group_by_unit = units[i % units.len()];
                 TimeSeriesGenerationPolicy {
                     id,
                     raw_event_kind: if custom {
@@ -6895,7 +6950,7 @@ mod tests {
                     },
                     measure,
                     group_by: group_bys[i % group_bys.len()],
-                    group_by_unit: units[i % units.len()],
+                    group_by_unit,
                     counterpart_scope: scopes[i % scopes.len()],
                     slot_size: Duration::from_mins(10),
                     window_size: Duration::from_hours(24),
@@ -6925,9 +6980,26 @@ mod tests {
                     } else {
                         SiteMap::default()
                     },
+                    owned_networks: match group_by_unit {
+                        GroupByUnit::Ip => Vec::new(),
+                        GroupByUnit::OwnedNetwork => overlapping_networks(),
+                    },
                 }
             })
             .collect()
+    }
+
+    /// Returns two networks of a network policy, the second inside the first.
+    fn overlapping_networks() -> Vec<super::PolicyNetwork> {
+        [("본사", "10.0.0.0/8"), ("lab", "10.1.0.0/16")]
+            .map(|(name, network)| super::PolicyNetwork {
+                name: name.to_string(),
+                group: super::HostNetworkGroup {
+                    networks: vec![network.parse().unwrap()],
+                    ..super::HostNetworkGroup::default()
+                },
+            })
+            .into()
     }
 
     /// Returns the rows of a policy that moves from site `x` to site `y` at
@@ -6994,11 +7066,11 @@ mod tests {
         }
     }
 
-    /// The new fields are the last bytes of a policy, in declaration order,
-    /// after the bytes of the earlier layout.
+    /// The site fields and then the networks are the last bytes of a policy, in
+    /// declaration order, after the bytes of the earlier layouts.
     #[cfg(any(feature = "client", feature = "server"))]
     #[test]
-    fn time_series_generation_policy_ends_with_its_site_fields() {
+    fn time_series_generation_policy_ends_with_its_site_fields_and_networks() {
         #[rustfmt::skip]
         let filled = [
             2, // two site rows
@@ -7012,6 +7084,14 @@ mod tests {
             1, 7, b's', b'e', b'n', b's', b'o', b'r', b'1', // one closed period
             0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // from i64::MIN
             0xfb, 0x2c, 0x01, // to 150, zigzag 300
+        ];
+        #[rustfmt::skip]
+        let networks = [
+            2, // two networks
+            6, 0xeb, 0xb3, 0xb8, 0xec, 0x82, 0xac, // the name, not encoded
+            0, 1, 0, 10, 0, 0, 0, 8, 0, // no hosts, 10.0.0.0/8, no ranges
+            3, b'l', b'a', b'b',
+            0, 1, 0, 10, 1, 0, 0, 16, 0, // no hosts, 10.1.0.0/16, no ranges
         ];
         let config = bincode::config::standard();
         for policy in time_series_generation_policies() {
@@ -7044,6 +7124,10 @@ mod tests {
                 expected.extend([0, 0, 0, 0, 0]);
             } else {
                 expected.extend(filled);
+            }
+            match policy.group_by_unit {
+                super::GroupByUnit::Ip => expected.push(0),
+                super::GroupByUnit::OwnedNetwork => expected.extend(networks),
             }
             let encoded = bincode::serde::encode_to_vec(&policy, config).unwrap();
             assert_eq!(encoded, expected);
