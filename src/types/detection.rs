@@ -22,6 +22,13 @@ pub const MAX_RELATED_IPS: usize = 64;
 /// 14).
 pub const MAX_REPRESENTATIVES: usize = 20;
 
+/// The maximum number of IPs in [`DeviceHistory::other_ips`]
+/// ([`DetectionEvent::validate`] rule 16).
+///
+/// A producer that finds more drops the rest;
+/// [`DeviceHistory::other_ip_count`] is their number before the cut.
+pub const MAX_OTHER_IPS: usize = 16;
+
 /// The maximum number of slots in [`WindowOutlierDetail::top_slots`],
 /// [`WindowClusterNoveltyDetail::top_slots`] and
 /// [`WindowClusterShiftDetail::top_slots`].
@@ -473,33 +480,49 @@ pub enum DetectionModel {
     /// host's usual cluster.
     ///
     /// The time series, slots and windows are those of
-    /// [`WindowOutlier`](Self::WindowOutlier). Every producer follows this
-    /// contract:
+    /// [`WindowOutlier`](Self::WindowOutlier). A **host** is an IP, or a
+    /// device in a detection judged by device, one with a
+    /// [`device_history`](WindowClusterShiftDetail::device_history). Every
+    /// producer follows this contract, and [`DeviceHistory`] defines the terms
+    /// for a detection judged by device:
     ///
     /// - One detection event per window whose membership left the host's
     ///   usual cluster, carrying a [`Detail::WindowClusterShift`]. The
     ///   detections a per-round, per-policy output cap cuts are counted in
     ///   [`truncated`](WindowClusterShiftDetail::truncated).
-    /// - `time` is the window's start, `category` is `None`, and
-    ///   `raw_event_kind` is the kind the time series counts.
+    /// - Judged by IP, a window is compared with the earlier windows of the same
+    ///   IP. Judged by device, only the windows of the device's representative
+    ///   IPs are judged, one chosen for IPv4 and one for IPv6, each against the
+    ///   windows of the IPs of the same address family chosen on earlier days.
+    /// - `time` is the window's start, or, judged by device, the start of the
+    ///   cut time window. `category` is `None`, and `raw_event_kind` is the
+    ///   kind the time series counts.
     /// - `sensor` is filled by `REview` on receipt from the series' policy:
     ///   its single sensor, otherwise `None`. Engines send the same value.
     /// - The target is [`Target::Subject`] with `primary`
     ///   [`PrimarySubject::Host`] `{ ip, role }` and no `related_ips`. `ip`
-    ///   is the IP part of `time_series_id`, and `role` is the threat role of
-    ///   the series' time-series type.
-    /// - `window` is as for `WindowOutlier`: it runs from the start of the
-    ///   earliest slot in [`top_slots`](WindowClusterShiftDetail::top_slots)
-    ///   to the end of the latest one, and is the whole window when
-    ///   `top_slots` is empty.
+    ///   is the IP part of `time_series_id`, the representative IP when judged
+    ///   by device, and `role` is the threat role of the series' time-series
+    ///   type.
+    /// - Judged by IP, `window` is as for `WindowOutlier`: it runs from the
+    ///   start of the earliest slot in
+    ///   [`top_slots`](WindowClusterShiftDetail::top_slots) to the end of the
+    ///   latest one, and is the whole window when `top_slots` is empty. Judged
+    ///   by device, it is that time window cut to the device's occupancies of
+    ///   the representative IP, so a slot of `top_slots` can lie outside it.
     /// - `score` is [`distance`](WindowClusterShiftDetail::distance).
     WindowClusterShift = 42,
-    /// A host whose per-IP time series deviates from its usual values for
-    /// the time of the week.
+    /// A host whose values deviate from its usual values for the time of the
+    /// week.
     ///
     /// The time series, slots and windows are those of
-    /// [`WindowOutlier`](Self::WindowOutlier). Every producer follows this
-    /// contract:
+    /// [`WindowOutlier`](Self::WindowOutlier). A **host** is an IP, or a
+    /// device in a detection judged by device, one with a
+    /// [`device_history`](TimeOfWeekDeviationDetail::device_history). The
+    /// values are those of the IP's time series, or those of the device, summed
+    /// over the time series of its IPs that are in the sum. Every producer
+    /// follows this contract, and [`DeviceHistory`] defines the terms for a
+    /// detection judged by device:
     ///
     /// - At most one detection event per policy, host and window, carrying a
     ///   [`Detail::TimeOfWeekDeviation`]. The detections a per-window,
@@ -511,8 +534,9 @@ pub enum DetectionModel {
     ///   its single sensor, otherwise `None`. Engines send the same value.
     /// - The target is [`Target::Subject`] with `primary`
     ///   [`PrimarySubject::Host`] `{ ip, role }` and no `related_ips`. `ip`
-    ///   is the IP part of `time_series_id`, and `role` is the threat role of
-    ///   the series' time-series type.
+    ///   is the IP part of `time_series_id`, the representative IP when judged
+    ///   by device, and `role` is the threat role of the series' time-series
+    ///   type.
     /// - A slot's score, and the day total's, is −log10 of a
     ///   negative-binomial tail probability, capped at 300. `score` is the
     ///   larger of the top slot's score and
@@ -521,16 +545,25 @@ pub enum DetectionModel {
     ///   which.
     /// - For [`DeviationBasis::Slot`], `time` is the start of the
     ///   highest-scoring slot, ties going to the larger value, then the
-    ///   earlier slot, and `window` is the run of consecutive deviating slots
-    ///   containing that slot. For [`DeviationBasis::DayTotal`], `time` is
-    ///   the window start and `window` is the whole window.
+    ///   earlier slot. For [`DeviationBasis::DayTotal`], `time` is the window
+    ///   start, or, judged by device, the start of the first slot in the cut
+    ///   time window where the representative IP has a value above 0.
+    /// - Judged by IP, `window` is the run of consecutive deviating slots
+    ///   containing the highest-scoring slot for [`DeviationBasis::Slot`], and
+    ///   the whole window for [`DeviationBasis::DayTotal`]. Judged by device,
+    ///   it is that time window cut to the device's occupancies of the
+    ///   representative IP.
     TimeOfWeekDeviation = 43,
-    /// A host active in a window of its per-IP time series after 14 idle
-    /// completed windows.
+    /// A host active in a window after 14 idle completed windows.
     ///
     /// The time series, slots and windows are those of
-    /// [`WindowOutlier`](Self::WindowOutlier). Every producer follows this
-    /// contract:
+    /// [`WindowOutlier`](Self::WindowOutlier). A **host** is an IP, or a
+    /// device in a detection judged by device, one with a
+    /// [`device_history`](TimeSeriesFirstSeenDetail::device_history). The
+    /// values are those of the IP's time series, or those of the device, summed
+    /// over the time series of its IPs. Every producer follows this contract,
+    /// and [`DeviceHistory`] defines the terms for a detection judged by
+    /// device:
     ///
     /// - One detection event per host first active in a window after 14
     ///   idle completed windows, carrying a [`Detail::TimeSeriesFirstSeen`].
@@ -542,11 +575,18 @@ pub enum DetectionModel {
     ///   its single sensor, otherwise `None`. Engines send the same value.
     /// - The target is [`Target::Subject`] with `primary`
     ///   [`PrimarySubject::Host`] `{ ip, role }` and no `related_ips`. `ip`
-    ///   is the IP part of `time_series_id`, and `role` is the threat role of
-    ///   the series' time-series type.
-    /// - `time` is the start of the first slot with a value > 0, and
-    ///   `window` runs from that slot's start to the end of the last slot
+    ///   is the IP part of `time_series_id`, the representative IP when judged
+    ///   by device, and `role` is the threat role of the series' time-series
+    ///   type.
+    /// - Judged by IP, `time` is the start of the first slot with a value > 0,
+    ///   and `window` runs from that slot's start to the end of the last slot
     ///   with a value > 0.
+    /// - Judged by device, `window` is that time window, taken from the
+    ///   device's values, cut to the device's occupancies of the
+    ///   representative IP. `time` is the start of the first slot in the cut
+    ///   time window where the representative IP has a value above 0.
+    ///   [`first_slot`](TimeSeriesFirstSeenDetail::first_slot) can come from
+    ///   another IP and be earlier than `time`.
     /// - `score` is [`idle_days`](TimeSeriesFirstSeenDetail::idle_days): 14
     ///   to 34, or 14 when the host has no window in the last 35 days.
     TimeSeriesFirstSeen = 44,
@@ -1953,12 +1993,19 @@ pub struct WindowClusterNoveltyDetail {
 }
 
 /// The detail of a [`DetectionModel::WindowClusterShift`] detection.
+///
+/// With a [`device_history`](Self::device_history), the host is a device, and
+/// the window is that of the device's representative IP (see
+/// [`DeviceHistory`]). The history windows are then those of the IPs of the
+/// same address family chosen on earlier days, which can differ from the IP in
+/// [`time_series_id`](Self::time_series_id).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WindowClusterShiftDetail {
     /// The time series the window belongs to, `<policy id>/<IP>`, with the IP
     /// in the form Rust's [`IpAddr`] `Display` prints.
     pub time_series_id: String,
-    /// The start of the window that left the usual cluster.
+    /// The start of the window that left the usual cluster. It is the start of
+    /// the window also when the detection's time window is cut.
     #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
     pub window_start: jiff::Timestamp,
     /// The host's usual cluster.
@@ -1983,15 +2030,25 @@ pub struct WindowClusterShiftDetail {
     /// requested as PCAP because of the PCAP request cap; `None` when the
     /// session lookup failed.
     pub pcap_truncated: Option<u64>,
+    /// What a detection judged by device says about the device. `None` for a
+    /// detection judged by IP, so always for a customer with DAI off.
+    pub device_history: Option<DeviceHistory>,
 }
 
 /// The detail of a [`DetectionModel::TimeOfWeekDeviation`] detection.
+///
+/// With a [`device_history`](Self::device_history), the host is a device, and
+/// every value, usual value and slot is that of the device, summed over the
+/// IPs whose values are in the sum (see [`DeviceHistory`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeOfWeekDeviationDetail {
-    /// The time series the window belongs to, `<policy id>/<IP>`, with the IP
-    /// in the form Rust's [`IpAddr`] `Display` prints.
+    /// The time series of the primary subject's IP, `<policy id>/<IP>`, with
+    /// the IP in the form Rust's [`IpAddr`] `Display` prints. With a
+    /// `device_history`, it names the representative IP only, while the values
+    /// are the device's.
     pub time_series_id: String,
-    /// The start of the window that deviates.
+    /// The start of the window that deviates. It is the start of the window
+    /// also when the detection's time window is cut.
     #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
     pub window_start: jiff::Timestamp,
     /// Which judgement decided the score; [`value`](Self::value) and the
@@ -2019,7 +2076,8 @@ pub struct TimeOfWeekDeviationDetail {
     pub day_total: Option<DayTotal>,
     /// The number of other hosts that qualified in the same slot
     /// ([`DeviationBasis::Slot`]) or on the same day total
-    /// ([`DeviationBasis::DayTotal`]), counted before the output cap.
+    /// ([`DeviationBasis::DayTotal`]), counted before the output cap. With
+    /// a `device_history`, a host is a device, or an IP without a known device.
     pub co_deviating_hosts: u64,
     /// The number of [`DetectionModel::TimeOfWeekDeviation`] detections of
     /// this window and this policy that the per-window, per-policy output cap
@@ -2028,7 +2086,14 @@ pub struct TimeOfWeekDeviationDetail {
     /// The number of sessions in the detection's time window that were not
     /// requested as PCAP because of the PCAP request cap; `None` when the
     /// session lookup failed.
+    ///
+    /// With a `device_history`, the sessions counted are those of all the
+    /// summed IPs inside the device's occupancies, over the time window before
+    /// the cut.
     pub pcap_truncated: Option<u64>,
+    /// What a detection judged by device says about the device. `None` for a
+    /// detection judged by IP, so always for a customer with DAI off.
+    pub device_history: Option<DeviceHistory>,
 }
 
 /// The judgement that decided a [`TimeOfWeekDeviationDetail`]'s score.
@@ -2052,6 +2117,10 @@ pub enum DeviationHistory {
 
 /// A slot of a [`TimeOfWeekDeviationDetail`]'s window that deviates from its
 /// usual values.
+///
+/// The values are those of the IP, or, with a
+/// [`device_history`](TimeOfWeekDeviationDetail::device_history), those of the
+/// device, summed over the summed IPs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviatingSlot {
     /// The slot's start.
@@ -2065,7 +2134,9 @@ pub struct DeviatingSlot {
     pub score: f64,
 }
 
-/// The day total of a [`TimeOfWeekDeviationDetail`]'s window.
+/// The day total of a [`TimeOfWeekDeviationDetail`]'s window: that of the IP,
+/// or, with a [`device_history`](TimeOfWeekDeviationDetail::device_history),
+/// that of the device, summed over the summed IPs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DayTotal {
     /// The window's total.
@@ -2079,12 +2150,19 @@ pub struct DayTotal {
 }
 
 /// The detail of a [`DetectionModel::TimeSeriesFirstSeen`] detection.
+///
+/// With a [`device_history`](Self::device_history), the host is a device, and
+/// the values, slots and idle days are those of the device, summed over its
+/// IPs (see [`DeviceHistory`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeSeriesFirstSeenDetail {
-    /// The time series the window belongs to, `<policy id>/<IP>`, with the IP
-    /// in the form Rust's [`IpAddr`] `Display` prints.
+    /// The time series of the primary subject's IP, `<policy id>/<IP>`, with
+    /// the IP in the form Rust's [`IpAddr`] `Display` prints. With a
+    /// `device_history`, it names the representative IP only, while the values
+    /// are the device's.
     pub time_series_id: String,
-    /// The start of the window the host is active in.
+    /// The start of the window the host is active in. It is the start of the
+    /// window also when the detection's time window is cut.
     #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
     pub window_start: jiff::Timestamp,
     /// The start of the last earlier window with a row for the host; `None`
@@ -2097,15 +2175,18 @@ pub struct TimeSeriesFirstSeenDetail {
     /// The number of days the host was idle: 14 to 34, or 14 when
     /// [`last_seen`](Self::last_seen) is `None`.
     pub idle_days: u32,
-    /// The start of the first slot with a value > 0.
+    /// The start of the host's first slot with a value > 0. With a
+    /// `device_history`, it can come from another IP than the representative
+    /// one and be earlier than the detection's `time`.
     #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
     pub first_slot: jiff::Timestamp,
-    /// The number of slots with a value > 0.
+    /// The number of the host's slots with a value > 0.
     pub active_slots: u32,
-    /// The window's total.
+    /// The host's total in the window.
     pub value: f64,
     /// The number of qualifying hosts of this policy in the window, this one
-    /// included, counted before the output cap.
+    /// included, counted before the output cap. With a `device_history`, a host
+    /// is a device, or an IP without a known device.
     pub new_hosts: u64,
     /// The number of [`DetectionModel::TimeSeriesFirstSeen`] detections of
     /// this window and this policy that the per-window, per-policy output cap
@@ -2114,7 +2195,126 @@ pub struct TimeSeriesFirstSeenDetail {
     /// The number of sessions in the detection's time window that were not
     /// requested as PCAP because of the PCAP request cap; `None` when the
     /// session lookup failed.
+    ///
+    /// With a `device_history`, the sessions counted are those of all the
+    /// device's IPs inside its occupancies, over the time window before the
+    /// cut.
     pub pcap_truncated: Option<u64>,
+    /// What a detection judged by device says about the device. `None` for a
+    /// detection judged by IP, so always for a customer with DAI off.
+    pub device_history: Option<DeviceHistory>,
+}
+
+/// What a time-series detection judged by device says about the device.
+///
+/// A [`WindowClusterShiftDetail`], [`TimeOfWeekDeviationDetail`] or
+/// [`TimeSeriesFirstSeenDetail`] carries it when the engine compared the
+/// window with the history of the device that used the IP, and not with that of
+/// the IP. A detection judged by IP carries none, so none does for a customer
+/// with DAI (device and account identification) off.
+///
+/// It only explains the detection. It is what the manager answered to the
+/// [`DeviceOccupancyRequest`](super::DeviceOccupancyRequest) when the engine
+/// judged, so a later lookup can differ. Receivers show it and never use it to
+/// choose the subject, to group, to match lists or to respond. It carries no
+/// device ID or name.
+///
+/// [`DetectionEvent::validate`] checks only the number of
+/// [`other_ips`](Self::other_ips) (rule 16).
+///
+/// # Producer contract
+///
+/// For a detection judged by device, the producer contracts of
+/// [`WindowClusterShift`](DetectionModel::WindowClusterShift),
+/// [`TimeOfWeekDeviation`](DetectionModel::TimeOfWeekDeviation) and
+/// [`TimeSeriesFirstSeen`](DetectionModel::TimeSeriesFirstSeen) use these
+/// terms. For one judged by IP, nothing here applies. An **occupancy**, a time
+/// range in which the device used one IP, and its `bound` and `shared_adapter`
+/// marks are those of [`Occupancy`](super::Occupancy).
+///
+/// **Host.** A host in the counts
+/// ([`co_deviating_hosts`](TimeOfWeekDeviationDetail::co_deviating_hosts),
+/// [`new_hosts`](TimeSeriesFirstSeenDetail::new_hosts)) and in "one detection
+/// per host" is a device, or an IP without a known device.
+///
+/// **Representative IP.** The primary subject and `time_series_id` name one IP
+/// of the device.
+///
+/// - `WindowClusterShift`: of the device's IPs, the one with the largest day
+///   total, chosen for IPv4 and IPv6 separately, ties in IP order. IPs that
+///   another device also occupied that day, and IPs on the engine exclusion
+///   list, are left out. Only the windows of chosen IPs are judged, each
+///   against the IPs of the same address family chosen on earlier days. The
+///   other fields are those of the chosen IP's window.
+/// - `TimeOfWeekDeviation` and `TimeSeriesFirstSeen`: the IP with the largest
+///   value in what decided the score, ties in IP order. That is the slot for
+///   [`DeviationBasis::Slot`], and otherwise the day's total inside the
+///   device's occupancies. For `TimeOfWeekDeviation`, only the IPs whose values
+///   are in the sum are candidates; an IP left out of the sum is never the
+///   subject. If any candidate has such a value in slots that lie wholly in
+///   `bound` time, only those are considered.
+///
+/// **Values.** In `TimeOfWeekDeviation` and `TimeSeriesFirstSeen`, `value`,
+/// `usual_*`, `slots`, `slot_count`, `day_total`, `first_slot`,
+/// `active_slots`, `last_seen` and `idle_days` are those of the device, summed
+/// over its IPs (for `TimeOfWeekDeviation`, over the summed ones).
+/// `first_slot` can come from another IP and be earlier than `time`.
+///
+/// **Time window.** The target's `window` is the one the model defines for a
+/// detection judged by IP, the original time window, cut to the device's
+/// occupancies of the representative IP.
+///
+/// - Only slots wholly inside an occupancy stay, and the end is the last
+///   slot's start + slot size − 1 ns, as for every time window of these
+///   models.
+/// - The cut uses the `bound` occupancies if the representative IP was chosen
+///   by `bound` time, or, for `WindowClusterShift`, if a slot of the original
+///   time window lies wholly in one of them. Otherwise it uses all of the
+///   device's occupancies of that IP. Adjoining occupancies among those used
+///   are one piece, so a change of `shared_adapter` alone never shortens the
+///   time window.
+/// - If several pieces remain, it is the one with the scoring slot
+///   ([`DeviationBasis::Slot`]), the one with the largest total of the
+///   representative IP ([`DeviationBasis::DayTotal`], `TimeSeriesFirstSeen`),
+///   or the one that overlaps the original time window longest
+///   (`WindowClusterShift`). Ties go to the earliest.
+/// - If none remains for `WindowClusterShift`, it is the longest piece within
+///   the window, counted in whole slots, the earliest of equal ones. If no
+///   piece holds a whole slot, the original time window stays.
+///
+/// **`time`.** For [`DeviationBasis::Slot`], the start of the scoring slot. For
+/// [`DeviationBasis::DayTotal`] and `TimeSeriesFirstSeen`, the start of the
+/// first slot in the cut time window where the representative IP has a value
+/// above 0. For `WindowClusterShift`, the start of the cut time window.
+/// `window_start` stays the start of the window.
+///
+/// **`pcap_truncated`.** For the two models that sum, `TimeOfWeekDeviation` and
+/// `TimeSeriesFirstSeen`, the sessions counted are those of all the device's
+/// IPs (for `TimeOfWeekDeviation`, of the summed IPs) inside its occupancies,
+/// over the time window before the cut.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceHistory {
+    /// Other IPs that had a value above 0 in the window inside an occupancy of
+    /// the same device.
+    ///
+    /// Largest total first, ties in IP order, at most [`MAX_OTHER_IPS`]. For
+    /// `TimeOfWeekDeviation`, only IPs whose values are in the sum. IPs on the
+    /// engine exclusion list are left out.
+    pub other_ips: Vec<IpAddr>,
+    /// The number of other IPs before the cut to [`MAX_OTHER_IPS`].
+    pub other_ip_count: u64,
+    /// Whether any occupancy whose values were used, in the window or in the
+    /// history it was compared with, is marked
+    /// [`shared_adapter`](super::Occupancy::shared_adapter) and has a slot with
+    /// a value above 0.
+    ///
+    /// **Exception:** the history of `WindowClusterShift` is judged by the day,
+    /// because only day totals are kept. It counts if, on a past day used in
+    /// the comparison, the chosen IP's day total is above 0 and an occupancy of
+    /// the device on that IP that overlaps the day is marked. Occupancies on
+    /// the device's other IPs do not count. The window itself is judged by its
+    /// slots, as in the other two models.
+    pub shared_adapter: bool,
 }
 
 /// Deserializes an optional integer number of nanoseconds from the Unix
@@ -2207,9 +2407,14 @@ impl DetectionEvent {
     ///     12; a `TimeOfWeekDeviation` has a nonempty `slots` or a
     ///     `day_total` whose `score` is `Some`; and `time_series_id` contains
     ///     `/`, the part after the first `/` parses as an [`IpAddr`], and,
-    ///     when the primary subject is a host, that address equals the host's
-    ///     `ip`. The part before `/` is not checked. Rule 15 does not cover
-    ///     these four details, so this rule reports their target checks too.
+    ///     when the primary subject is a [`PrimarySubject::Host`], that address
+    ///     equals the subject's `ip`. The part before `/` is not checked. In a
+    ///     detection judged by device, one with a `device_history`, both name
+    ///     the device's representative IP, while the values can be those of
+    ///     several IPs (see [`DeviceHistory`]). A `device_history` has at most
+    ///     [`MAX_OTHER_IPS`] `other_ips`; nothing else about it is checked.
+    ///     Rule 15 does not cover these four details, so this rule reports
+    ///     their target checks too.
     ///
     /// It accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
     /// subjects: whether to take those depends on the connection and request,
@@ -2421,6 +2626,12 @@ fn validate_time_series_detail(
         Detail::TimeSeriesFirstSeen(detail) => (&detail.time_series_id, 0, 0),
         _ => return Ok(()),
     };
+    let device_history = match detail {
+        Detail::WindowClusterShift(detail) => detail.device_history.as_ref(),
+        Detail::TimeOfWeekDeviation(detail) => detail.device_history.as_ref(),
+        Detail::TimeSeriesFirstSeen(detail) => detail.device_history.as_ref(),
+        _ => None,
+    };
     let detection_model = detail.detection_model();
     let Target::Subject { primary, .. } = target else {
         return Err(TimeSeriesDetailViolation::NotSubjectTarget { detection_model });
@@ -2436,6 +2647,13 @@ fn validate_time_series_detail(
     }
     if slots > MAX_DEVIATING_SLOTS {
         return Err(TimeSeriesDetailViolation::TooManySlots { count: slots });
+    }
+    if let Some(history) = device_history
+        && history.other_ips.len() > MAX_OTHER_IPS
+    {
+        return Err(TimeSeriesDetailViolation::TooManyOtherIps {
+            count: history.other_ips.len(),
+        });
     }
     if let Detail::TimeOfWeekDeviation(detail) = detail
         && detail.slots.is_empty()
@@ -2751,6 +2969,12 @@ pub enum TimeSeriesDetailViolation {
         /// The number of entries in `slots`.
         count: usize,
     },
+    /// `other_ips` of a [`DeviceHistory`] has more than [`MAX_OTHER_IPS`]
+    /// entries.
+    TooManyOtherIps {
+        /// The number of entries in `other_ips`.
+        count: usize,
+    },
     /// A [`Detail::TimeOfWeekDeviation`] has no deviating slot and no day
     /// total with a score.
     NoDeviation,
@@ -2791,6 +3015,9 @@ impl fmt::Display for TimeSeriesDetailViolation {
                 f,
                 "{count} deviating slots exceed the maximum of {MAX_DEVIATING_SLOTS}"
             ),
+            Self::TooManyOtherIps { count } => {
+                write!(f, "{count} other IPs exceed the maximum of {MAX_OTHER_IPS}")
+            }
             Self::NoDeviation => f.write_str(
                 "a TimeOfWeekDeviation detail requires a deviating slot or a scored day total",
             ),
@@ -4611,7 +4838,7 @@ mod tests {
     }
 
     /// A [`WindowClusterShiftDetail`] of the series of [`host`]'s IP, with
-    /// three top slots and every `Option` `Some`.
+    /// three top slots and every `Option` but `device_history` `Some`.
     pub(super) fn window_cluster_shift() -> WindowClusterShiftDetail {
         WindowClusterShiftDetail {
             time_series_id: "7/192.0.2.9".to_string(),
@@ -4628,6 +4855,7 @@ mod tests {
             ],
             truncated: 3,
             pcap_truncated: Some(250),
+            device_history: None,
         }
     }
 
@@ -4643,7 +4871,7 @@ mod tests {
 
     /// A [`TimeOfWeekDeviationDetail`] of the series of [`host`]'s IP on its
     /// top slot, with two deviating slots, a scored day total and every
-    /// `Option` `Some`.
+    /// `Option` but `device_history` `Some`.
     pub(super) fn time_of_week_deviation() -> TimeOfWeekDeviationDetail {
         TimeOfWeekDeviationDetail {
             time_series_id: "7/192.0.2.9".to_string(),
@@ -4669,11 +4897,12 @@ mod tests {
             co_deviating_hosts: 7,
             truncated: 3,
             pcap_truncated: Some(250),
+            device_history: None,
         }
     }
 
     /// A [`TimeSeriesFirstSeenDetail`] of the series of [`host`]'s IP, with
-    /// every `Option` `Some`.
+    /// every `Option` but `device_history` `Some`.
     pub(super) fn time_series_first_seen() -> TimeSeriesFirstSeenDetail {
         TimeSeriesFirstSeenDetail {
             time_series_id: "7/192.0.2.9".to_string(),
@@ -4686,11 +4915,42 @@ mod tests {
             new_hosts: 2,
             truncated: 3,
             pcap_truncated: Some(250),
+            device_history: None,
         }
     }
 
+    /// A [`DeviceHistory`] with `count` other IPs, cut from one more.
+    pub(super) fn device_history(count: u8) -> DeviceHistory {
+        DeviceHistory {
+            other_ips: (0..count)
+                .map(|last| IpAddr::V4(Ipv4Addr::new(198, 51, 100, last)))
+                .collect(),
+            other_ip_count: u64::from(count) + 1,
+            shared_adapter: true,
+        }
+    }
+
+    /// Returns the three details that carry a `device_history`, each with
+    /// `history` as its value.
+    pub(super) fn details_with_device_history(history: Option<&DeviceHistory>) -> [Detail; 3] {
+        [
+            Detail::WindowClusterShift(WindowClusterShiftDetail {
+                device_history: history.cloned(),
+                ..window_cluster_shift()
+            }),
+            Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+                device_history: history.cloned(),
+                ..time_of_week_deviation()
+            }),
+            Detail::TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail {
+                device_history: history.cloned(),
+                ..time_series_first_seen()
+            }),
+        ]
+    }
+
     /// Returns one detail per time-series detection model, in model order,
-    /// each with every `Option` `Some`.
+    /// each with every `Option` but `device_history` `Some`.
     pub(super) fn time_series_details() -> [Detail; 4] {
         [
             Detail::WindowClusterNovelty(window_cluster_novelty()),
@@ -4701,8 +4961,9 @@ mod tests {
     }
 
     /// Returns [`time_series_details`] and, for each, variants with every
-    /// `Option` `None` and with each list at its bounds, all valid under rule
-    /// 16 on [`event_with`]'s target.
+    /// `Option` `None`, with each list at its bounds and with a
+    /// `device_history` where the detail has one, all valid under rule 16 on
+    /// [`event_with`]'s target.
     pub(super) fn time_series_detail_variants() -> Vec<Detail> {
         let mut variants = time_series_details().to_vec();
         variants.push(Detail::WindowClusterNovelty(WindowClusterNoveltyDetail {
@@ -4756,6 +5017,10 @@ mod tests {
             pcap_truncated: None,
             ..time_series_first_seen()
         }));
+        // A device with no, one and the most other IPs.
+        for count in [0, 1, 16] {
+            variants.extend(details_with_device_history(Some(&device_history(count))));
+        }
         variants
     }
 
@@ -4827,7 +5092,7 @@ mod tests {
                     top_slots: Vec::new(),
                     ..window_cluster_shift()
                 }),
-                r#"{"WindowClusterShift":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"usual_cluster_id":5,"usual_windows":12,"history_windows":14,"current_cluster_id":8,"distance":2.5,"top_slots":[],"truncated":3,"pcap_truncated":250}}"#,
+                r#"{"WindowClusterShift":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"usual_cluster_id":5,"usual_windows":12,"history_windows":14,"current_cluster_id":8,"distance":2.5,"top_slots":[],"truncated":3,"pcap_truncated":250,"device_history":null}}"#,
             ),
             (
                 Detail::WindowClusterShift(WindowClusterShiftDetail {
@@ -4836,11 +5101,11 @@ mod tests {
                     pcap_truncated: None,
                     ..window_cluster_shift()
                 }),
-                r#"{"WindowClusterShift":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"usual_cluster_id":5,"usual_windows":12,"history_windows":14,"current_cluster_id":null,"distance":2.5,"top_slots":[],"truncated":3,"pcap_truncated":null}}"#,
+                r#"{"WindowClusterShift":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"usual_cluster_id":5,"usual_windows":12,"history_windows":14,"current_cluster_id":null,"distance":2.5,"top_slots":[],"truncated":3,"pcap_truncated":null,"device_history":null}}"#,
             ),
             (
                 Detail::TimeOfWeekDeviation(time_of_week_deviation()),
-                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[{"slot_start":1773586804120000000,"value":40.0,"usual_max":2.0,"score":12.5},{"slot_start":1773586864120000000,"value":30.0,"usual_max":2.0,"score":8.0}],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":6.0},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250}}"#,
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[{"slot_start":1773586804120000000,"value":40.0,"usual_max":2.0,"score":12.5},{"slot_start":1773586864120000000,"value":30.0,"usual_max":2.0,"score":8.0}],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":6.0},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250,"device_history":null}}"#,
             ),
             (
                 Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
@@ -4856,7 +5121,7 @@ mod tests {
                     pcap_truncated: None,
                     ..time_of_week_deviation()
                 }),
-                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"DayTotal","history":"WeekdayOrWeekend","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":null},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":null}}"#,
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"DayTotal","history":"WeekdayOrWeekend","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":null},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":null,"device_history":null}}"#,
             ),
             (
                 Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
@@ -4864,11 +5129,11 @@ mod tests {
                     day_total: None,
                     ..time_of_week_deviation()
                 }),
-                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":null,"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250}}"#,
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":null,"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250,"device_history":null}}"#,
             ),
             (
                 Detail::TimeSeriesFirstSeen(time_series_first_seen()),
-                r#"{"TimeSeriesFirstSeen":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"last_seen":1771858804120000000,"idle_days":19,"first_slot":1773586864120000000,"active_slots":4,"value":12.0,"new_hosts":2,"truncated":3,"pcap_truncated":250}}"#,
+                r#"{"TimeSeriesFirstSeen":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"last_seen":1771858804120000000,"idle_days":19,"first_slot":1773586864120000000,"active_slots":4,"value":12.0,"new_hosts":2,"truncated":3,"pcap_truncated":250,"device_history":null}}"#,
             ),
             (
                 Detail::TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail {
@@ -4876,13 +5141,51 @@ mod tests {
                     pcap_truncated: None,
                     ..time_series_first_seen()
                 }),
-                r#"{"TimeSeriesFirstSeen":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"last_seen":null,"idle_days":19,"first_slot":1773586864120000000,"active_slots":4,"value":12.0,"new_hosts":2,"truncated":3,"pcap_truncated":null}}"#,
+                r#"{"TimeSeriesFirstSeen":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"last_seen":null,"idle_days":19,"first_slot":1773586864120000000,"active_slots":4,"value":12.0,"new_hosts":2,"truncated":3,"pcap_truncated":null,"device_history":null}}"#,
             ),
         ] {
             assert_eq!(serde_json::to_string(&detail).expect("serializes"), json);
             assert_eq!(
                 serde_json::from_str::<Detail>(json).expect("deserializes"),
                 detail
+            );
+        }
+    }
+
+    /// The device history is the last field of the three details, in JSON as in
+    /// the declaration, and JSON without the field reads as `None`.
+    #[test]
+    fn device_history_is_the_last_json_field_and_defaults_to_none() {
+        let history = DeviceHistory {
+            other_ips: vec![
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x10)),
+            ],
+            other_ip_count: 20,
+            shared_adapter: true,
+        };
+        let present = concat!(
+            r#","device_history":{"other_ips":["192.0.2.7","2001:db8::10"],"#,
+            r#""other_ip_count":20,"shared_adapter":true}}}"#
+        );
+        let absent = r#","device_history":null}}"#;
+        for (with, without) in details_with_device_history(Some(&history))
+            .into_iter()
+            .zip(details_with_device_history(None))
+        {
+            let json = serde_json::to_string(&with).expect("serializes");
+            let earlier = json.strip_suffix(present).expect("ends with the history");
+            assert_eq!(
+                serde_json::from_str::<Detail>(&json).expect("deserializes"),
+                with
+            );
+            assert_eq!(
+                serde_json::to_string(&without).expect("serializes"),
+                format!("{earlier}{absent}")
+            );
+            assert_eq!(
+                serde_json::from_str::<Detail>(&format!("{earlier}}}}}")).expect("deserializes"),
+                without
             );
         }
     }
@@ -5113,6 +5416,31 @@ mod tests {
     }
 
     #[test]
+    fn validate_bounds_the_other_ips_of_a_device_history() {
+        for detail in details_with_device_history(Some(&device_history(16))) {
+            assert_eq!(event_with(detail).validate(), Ok(()));
+        }
+        for detail in details_with_device_history(Some(&device_history(17))) {
+            assert_eq!(
+                assert_rule(&event_with(detail), 16),
+                DetectionEventError::InvalidTimeSeriesDetail(
+                    TimeSeriesDetailViolation::TooManyOtherIps { count: 17 }
+                )
+            );
+        }
+        // Nothing else is checked: neither the count, nor the order, nor
+        // whether an IP is repeated or the subject's own.
+        let unchecked = DeviceHistory {
+            other_ips: vec![IpAddr::V4(Ipv4Addr::new(192, 0, 2, 9)); 2],
+            other_ip_count: 0,
+            shared_adapter: false,
+        };
+        for detail in details_with_device_history(Some(&unchecked)) {
+            assert_eq!(event_with(detail).validate(), Ok(()));
+        }
+    }
+
+    #[test]
     fn validate_describes_each_rule_16_violation() {
         for (violation, message) in [
             (
@@ -5140,6 +5468,10 @@ mod tests {
             (
                 TimeSeriesDetailViolation::TooManySlots { count: 13 },
                 "13 deviating slots exceed the maximum of 12",
+            ),
+            (
+                TimeSeriesDetailViolation::TooManyOtherIps { count: 17 },
+                "17 other IPs exceed the maximum of 16",
             ),
             (
                 TimeSeriesDetailViolation::NoDeviation,
@@ -8206,11 +8538,11 @@ mod bincode_tests {
         shift.extend([5, 12, 14, 1, 8]);
         shift.extend(f(2.5));
         shift.extend(top_slots());
-        shift.extend([3, 1, 250]);
+        shift.extend([3, 1, 250, 0]);
         let mut shift_none = id(42);
         shift_none.extend([5, 12, 14, 0]);
         shift_none.extend(f(2.5));
-        shift_none.extend([0, 3, 0]);
+        shift_none.extend([0, 3, 0, 0]);
 
         let deviation_head = |basis: u8, history: u8| {
             let mut bytes = id(43);
@@ -8235,15 +8567,15 @@ mod bincode_tests {
         deviation.extend(f(300.0));
         deviation.push(1);
         deviation.extend(f(6.0));
-        deviation.extend([7, 3, 1, 250]);
+        deviation.extend([7, 3, 1, 250, 0]);
         let mut deviation_unscored = deviation_head(1, 1);
         deviation_unscored.extend([0, 5, 1]);
         deviation_unscored.extend(f(900.0));
         deviation_unscored.extend(f(400.0));
         deviation_unscored.extend(f(300.0));
-        deviation_unscored.extend([0, 7, 3, 0]);
+        deviation_unscored.extend([0, 7, 3, 0, 0]);
         let mut deviation_without_total = deviation_head(0, 0);
-        deviation_without_total.extend([0, 5, 0, 7, 3, 1, 250]);
+        deviation_without_total.extend([0, 5, 0, 7, 3, 1, 250, 0]);
 
         let mut first_seen = id(44);
         first_seen.push(1);
@@ -8252,13 +8584,13 @@ mod bincode_tests {
         first_seen.extend(encode(&(NANOS + 60_000_000_000)));
         first_seen.push(4);
         first_seen.extend(f(12.0));
-        first_seen.extend([2, 3, 1, 250]);
+        first_seen.extend([2, 3, 1, 250, 0]);
         let mut first_seen_none = id(44);
         first_seen_none.extend([0, 19]);
         first_seen_none.extend(encode(&(NANOS + 60_000_000_000)));
         first_seen_none.push(4);
         first_seen_none.extend(f(12.0));
-        first_seen_none.extend([2, 3, 0]);
+        first_seen_none.extend([2, 3, 0, 0]);
 
         let mut unscored = time_of_week_deviation();
         unscored.basis = DeviationBasis::DayTotal;
@@ -8319,6 +8651,37 @@ mod bincode_tests {
         ] {
             assert_eq!(encode(&detail), bytes, "{detail:?}");
             assert_eq!(decode::<Detail>(&bytes), detail);
+        }
+    }
+
+    /// The device history is the last bytes of the three details, after the
+    /// bytes of the earlier layout.
+    #[test]
+    fn device_history_is_the_last_field_of_three_details() {
+        use super::tests::details_with_device_history;
+        let history = DeviceHistory {
+            other_ips: vec![
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 8)),
+            ],
+            other_ip_count: 300,
+            shared_adapter: true,
+        };
+        #[rustfmt::skip]
+        let history_bytes = [
+            1, 2, // Some, two other IPs
+            0, 192, 0, 2, 7, 0, 192, 0, 2, 8,
+            0xfb, 0x2c, 0x01, 1, // 300, shared adapter
+        ];
+        for (with, without) in details_with_device_history(Some(&history))
+            .into_iter()
+            .zip(details_with_device_history(None))
+        {
+            let mut bytes = encode(&without);
+            assert_eq!(bytes.pop(), Some(0));
+            bytes.extend(history_bytes);
+            assert_eq!(encode(&with), bytes, "{with:?}");
+            assert_eq!(decode::<Detail>(&bytes), with);
         }
     }
 

@@ -503,6 +503,15 @@ pub const SERVER_RECORD_FILTER_REPORT_ROUND: ServiceId =
 /// The complete site map pull, request 66.
 pub const SERVER_SITE_MAP_GET: ServiceId = ServiceId::new("server.site_map", "get");
 
+// ── server.device_occupancies ─────────────────────────────────
+//
+// Which device used which IP when, which an engine asks to judge time series
+// by device.
+
+/// The device occupancy request, request 67.
+pub const SERVER_DEVICE_OCCUPANCIES_GET: ServiceId =
+    ServiceId::new("server.device_occupancies", "get");
+
 // ── server.dai ────────────────────────────────────────────────
 //
 // Device identification: observations and range days an agent sends, and the
@@ -850,6 +859,7 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::GetEngineEndpoints => Some(SERVER_ENGINE_ENDPOINTS_GET),
         ServerRequestCode::GetQuietEndpoints => Some(SERVER_QUIET_ENDPOINTS_GET),
         ServerRequestCode::GetSiteMap => Some(SERVER_SITE_MAP_GET),
+        ServerRequestCode::GetDeviceOccupancies => Some(SERVER_DEVICE_OCCUPANCIES_GET),
         ServerRequestCode::ReportSignatureStatus => Some(SERVER_SIGNATURE_RULES_REPORT_STATUS),
         ServerRequestCode::GetEndpointSources => Some(SERVER_ENDPOINT_SOURCES_GET),
         ServerRequestCode::ReportTrainingFilter => Some(SERVER_RECORD_FILTER_REPORT_TRAINING),
@@ -1005,6 +1015,8 @@ pub fn all() -> &'static [ServiceId] {
         SERVER_QUIET_ENDPOINTS_GET,
         // server.site_map
         SERVER_SITE_MAP_GET,
+        // server.device_occupancies
+        SERVER_DEVICE_OCCUPANCIES_GET,
         // server.dai
         SERVER_DAI_GET_EXTRACTOR_CONFIG,
         SERVER_DAI_GET_CURSORS,
@@ -1341,6 +1353,7 @@ mod tests {
             ServerRequestCode::GetEngineEndpoints,
             ServerRequestCode::GetQuietEndpoints,
             ServerRequestCode::GetSiteMap,
+            ServerRequestCode::GetDeviceOccupancies,
             ServerRequestCode::ReportSignatureStatus,
         ];
         for &code in codes {
@@ -1763,6 +1776,20 @@ mod tests {
         for id in [COMMON_SITE_MAP, SERVER_SITE_MAP_GET] {
             assert!(all().contains(&id), "{id}");
         }
+    }
+
+    /// Request 67 maps to its own service ID, and `all()` lists it.
+    #[test]
+    fn device_occupancy_request_maps_to_its_service_id() {
+        assert_eq!(
+            from_server_request_code(ServerRequestCode::from(67)),
+            Some(SERVER_DEVICE_OCCUPANCIES_GET)
+        );
+        assert_eq!(
+            SERVER_DEVICE_OCCUPANCIES_GET.to_string(),
+            "server.device_occupancies.get"
+        );
+        assert!(all().contains(&SERVER_DEVICE_OCCUPANCIES_GET));
     }
 
     /// Agent requests 31 through 39 map to their own service IDs, whose strings

@@ -26,6 +26,12 @@ use crate::types::{
     TimeSeriesGenerationPolicy,
 };
 
+/// The start of the window of [`device_occupancy_request`], a UTC midnight, in
+/// nanoseconds since the UNIX epoch.
+const OCCUPANCY_WINDOW_START: i64 = 1_773_619_200_000_000_000;
+/// The length of a day in nanoseconds.
+const DAY: i64 = 86_400_000_000_000;
+
 /// Constructs a server window with an explicit ceiling for compatibility tests.
 ///
 /// # Errors
@@ -452,7 +458,9 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// events that name the capture channel in `origin`, one with a channel VLAN
 /// tag and one without; `origin` is `None` in every other event. Protocol
 /// `0.68.0` gives the tagged one a `site`, which is `None` in every other
-/// event.
+/// event. Protocol `0.72.0` gives the `TimeOfWeekDeviation` event a
+/// `device_history`, which is `None` in the other two events whose detail has
+/// the field.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1164,12 +1172,12 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
 /// order, each built per its model's producer contract.
 #[allow(clippy::too_many_lines)] // One synthetic event per time-series detection model.
 fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
-    use std::net::Ipv4Addr;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     use crate::types::{
         DayTotal, Detail, DetectionEvent, DeviatingSlot, DeviationBasis, DeviationHistory,
-        EndpointRole, PrimarySubject, RawEventKind, RelatedIp, SlotDeviation, Target, ThreatRole,
-        TimeOfWeekDeviationDetail, TimeSeriesFirstSeenDetail, TimeWindow,
+        DeviceHistory, EndpointRole, PrimarySubject, RawEventKind, RelatedIp, SlotDeviation,
+        Target, ThreatRole, TimeOfWeekDeviationDetail, TimeSeriesFirstSeenDetail, TimeWindow,
         WindowClusterNoveltyDetail, WindowClusterShiftDetail,
     };
 
@@ -1263,11 +1271,13 @@ fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
         ],
         truncated: 0,
         pcap_truncated: None,
+        device_history: None,
     };
     let shift_score = shift.distance;
 
     // Two consecutive deviating slots, 100 and 101; the day total of this
-    // `sum_orig_bytes` series did not qualify.
+    // `sum_orig_bytes` series did not qualify. Judged by device: the values are
+    // summed over 192.0.2.83, its representative IP, and two other IPs.
     let deviation = TimeOfWeekDeviationDetail {
         time_series_id: series(83),
         window_start: at(WINDOW_START),
@@ -1302,6 +1312,14 @@ fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
         co_deviating_hosts: 1,
         truncated: 0,
         pcap_truncated: Some(3),
+        device_history: Some(DeviceHistory {
+            other_ips: vec![
+                host(85),
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0x85)),
+            ],
+            other_ip_count: 2,
+            shared_adapter: false,
+        }),
     };
     let deviation_score = 45.0;
 
@@ -1318,6 +1336,7 @@ fn time_series_detection_events() -> Vec<crate::types::DetectionEvent> {
         new_hosts: 2,
         truncated: 0,
         pcap_truncated: None,
+        device_history: None,
     };
     let first_seen_score = f64::from(first_seen.idle_days);
 
@@ -2125,12 +2144,14 @@ pub fn quiet_endpoints() -> Vec<crate::types::QuietEndpoints> {
 
 /// Returns site maps, as the Central Manager pushes them with agent request
 /// `SiteMap` or answers server request `GetSiteMap` with them: one with a
-/// default site, assigned channels, a scheduled row and policies, and the
-/// empty one of an engine that belongs to no customer.
+/// default site, assigned channels, a scheduled row, policies and closed
+/// periods, one of a sensor the customer has lost among them, and the empty
+/// one of an engine that belongs to no customer.
 #[must_use]
 pub fn site_maps() -> Vec<crate::types::SiteMap> {
     use crate::types::{
-        ChannelSite, PolicySiteRow, PolicySites, SensorSiteRow, SensorSites, SiteMap,
+        ChannelSite, PolicySiteRow, PolicySites, SensorClosedPeriod, SensorSiteRow, SensorSites,
+        SiteMap,
     };
 
     const CHANGE: i64 = 1_773_586_800_000_000_000;
@@ -2186,8 +2207,153 @@ pub fn site_maps() -> Vec<crate::types::SiteMap> {
                     },
                 ],
             }],
+            closed_periods: vec![
+                SensorClosedPeriod {
+                    sensor: "sensor-b".to_string(),
+                    start: i64::MIN,
+                    end: CHANGE,
+                },
+                SensorClosedPeriod {
+                    sensor: "sensor-lost".to_string(),
+                    start: CHANGE,
+                    end: i64::MAX,
+                },
+            ],
         },
         SiteMap::default(),
+    ]
+}
+
+/// Returns a device occupancy request, as an engine sends it with server
+/// request `GetDeviceOccupancies`: 1,000 IPs, the most one request asks for,
+/// and the longest history before a window of one day.
+#[must_use]
+pub fn device_occupancy_request() -> crate::types::DeviceOccupancyRequest {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use crate::types::{
+        DeviceOccupancyRequest, MAX_OCCUPANCY_HISTORY_NANOS, MAX_OCCUPANCY_IPS, OccupancyWindow,
+    };
+
+    let mut ips: Vec<_> = (0..=u8::MAX)
+        .flat_map(|third| (0..=u8::MAX).map(move |last| Ipv4Addr::new(10, 0, third, last)))
+        .map(IpAddr::V4)
+        .take(MAX_OCCUPANCY_IPS - 1)
+        .collect();
+    ips.push(IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)));
+    DeviceOccupancyRequest {
+        policy: 12,
+        ips,
+        window: OccupancyWindow {
+            start: OCCUPANCY_WINDOW_START,
+            end: OCCUPANCY_WINDOW_START + DAY,
+        },
+        history_from: OCCUPANCY_WINDOW_START - MAX_OCCUPANCY_HISTORY_NANOS,
+    }
+}
+
+/// Returns device occupancy answers, as the Central Manager answers server
+/// request `GetDeviceOccupancies` with them: one with three devices that
+/// together have every optional field present and absent, and the last one with
+/// its occupancies cut to the most an entry carries; one for a customer with
+/// DAI off; and one with DAI on, unsettled evidence and no device.
+#[must_use]
+pub fn device_occupancy_answers() -> Vec<crate::types::DeviceOccupancyAnswer> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use uuid::Uuid;
+
+    use crate::types::{
+        DeviceOccupancies, DeviceOccupancyAnswer, MAX_DEVICE_OCCUPANCIES, Occupancy,
+    };
+
+    const HOUR: i64 = DAY / 24;
+
+    let v4 = |last| IpAddr::V4(Ipv4Addr::new(10, 0, 0, last));
+    let v6 = |last| IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, last));
+    let occupancy = |ip, start, end| Occupancy {
+        ip,
+        start,
+        end,
+        bound: false,
+        mixed: Vec::new(),
+        shared_adapter: false,
+    };
+    vec![
+        DeviceOccupancyAnswer {
+            enabled: true,
+            settled: true,
+            devices: vec![
+                DeviceOccupancies {
+                    device: Uuid::from_u128(1),
+                    ipv6_since: Some(OCCUPANCY_WINDOW_START - DAY),
+                    fixed_ipv6: vec![v6(1), v6(2)],
+                    occupancies: vec![
+                        // Split at the window start, where `bound` changes.
+                        Occupancy {
+                            mixed: vec![OCCUPANCY_WINDOW_START - DAY],
+                            ..occupancy(
+                                v4(1),
+                                OCCUPANCY_WINDOW_START - DAY + HOUR,
+                                OCCUPANCY_WINDOW_START,
+                            )
+                        },
+                        Occupancy {
+                            bound: true,
+                            ..occupancy(
+                                v4(1),
+                                OCCUPANCY_WINDOW_START,
+                                OCCUPANCY_WINDOW_START + 9 * HOUR,
+                            )
+                        },
+                        Occupancy {
+                            bound: true,
+                            shared_adapter: true,
+                            ..occupancy(
+                                v6(1),
+                                OCCUPANCY_WINDOW_START + 9 * HOUR,
+                                OCCUPANCY_WINDOW_START + DAY,
+                            )
+                        },
+                    ],
+                    truncated: false,
+                },
+                DeviceOccupancies {
+                    device: Uuid::from_u128(2),
+                    ipv6_since: None,
+                    fixed_ipv6: Vec::new(),
+                    occupancies: vec![occupancy(
+                        v4(2),
+                        OCCUPANCY_WINDOW_START,
+                        OCCUPANCY_WINDOW_START + HOUR,
+                    )],
+                    truncated: false,
+                },
+                DeviceOccupancies {
+                    device: Uuid::max(),
+                    ipv6_since: None,
+                    fixed_ipv6: Vec::new(),
+                    occupancies: (1_i64..)
+                        .map(|back| {
+                            let start = OCCUPANCY_WINDOW_START + DAY - back * HOUR;
+                            occupancy(v4(3), start, start + HOUR / 2)
+                        })
+                        .take(MAX_DEVICE_OCCUPANCIES)
+                        .collect(),
+                    truncated: true,
+                },
+            ],
+        },
+        DeviceOccupancyAnswer {
+            enabled: false,
+            settled: false,
+            devices: Vec::new(),
+        },
+        DeviceOccupancyAnswer {
+            enabled: true,
+            settled: false,
+            devices: Vec::new(),
+        },
     ]
 }
 

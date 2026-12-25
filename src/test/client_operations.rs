@@ -392,6 +392,58 @@ async fn get_site_map_default_is_not_supported() {
     .await;
 }
 
+/// Answers request 67 with the test answer at the given index, or a refusal.
+struct DeviceOccupancyHandler(Option<usize>);
+
+#[async_trait::async_trait]
+impl crate::server::Handler for DeviceOccupancyHandler {
+    async fn get_device_occupancies(
+        &self,
+        peer: &str,
+        request: &crate::types::DeviceOccupancyRequest,
+    ) -> Result<crate::types::DeviceOccupancyAnswer, String> {
+        assert_eq!(peer, "test-peer");
+        assert_eq!(*request, crate::test::device_occupancy_request());
+        self.0
+            .and_then(|index| crate::test::device_occupancy_answers().get(index).cloned())
+            .ok_or_else(|| "policy refused".to_string())
+    }
+}
+
+/// Request 67 reaches the handler as sent, and its answers, with several
+/// devices, with DAI off and with no device, and a refusal reach the engine
+/// through the runner.
+#[tokio::test]
+async fn get_device_occupancies_returns_handler_reply() {
+    let request = crate::test::device_occupancy_request();
+    for (index, answer) in crate::test::device_occupancy_answers()
+        .into_iter()
+        .enumerate()
+    {
+        let request = &request;
+        run_test_with(DeviceOccupancyHandler(Some(index)), |conn| async move {
+            assert_eq!(conn.get_device_occupancies(request).await.unwrap(), answer);
+        })
+        .await;
+    }
+    run_test_with(DeviceOccupancyHandler(None), |conn| async move {
+        assert_eq!(
+            rejection(conn.get_device_occupancies(&request).await.unwrap_err()),
+            "policy refused"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn get_device_occupancies_default_is_not_supported() {
+    run_test_with(DefaultHandler, |conn| async move {
+        let request = crate::test::device_occupancy_request();
+        assert_not_supported(conn.get_device_occupancies(&request).await);
+    })
+    .await;
+}
+
 /// Requests 59 and 60 deliver each list, empty ones included, and a
 /// refusal, through the runner to the engine.
 #[tokio::test]

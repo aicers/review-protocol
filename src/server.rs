@@ -181,6 +181,10 @@ pub(crate) enum RequestCode {
     /// Pulls the complete current site map of the customer the calling agent's
     /// node belongs to. See [`crate::types::SiteMap`].
     GetSiteMap = 66,
+    /// Asks which devices used some IPs in the window of a time series policy,
+    /// and what else they used.
+    /// See [`crate::types::DeviceOccupancyRequest`].
+    GetDeviceOccupancies = 67,
 
     /// Unknown request
     #[num_enum(default)]
@@ -261,7 +265,16 @@ mod request_code_tests {
     fn site_map_request_code() {
         assert_eq!(u32::from(RequestCode::GetSiteMap), 66);
         assert_eq!(RequestCode::from_primitive(66), RequestCode::GetSiteMap);
-        assert_eq!(RequestCode::from_primitive(67), RequestCode::Unknown);
+    }
+
+    #[test]
+    fn device_occupancy_request_code() {
+        assert_eq!(u32::from(RequestCode::GetDeviceOccupancies), 67);
+        assert_eq!(
+            RequestCode::from_primitive(67),
+            RequestCode::GetDeviceOccupancies
+        );
+        assert_eq!(RequestCode::from_primitive(68), RequestCode::Unknown);
     }
 
     #[test]

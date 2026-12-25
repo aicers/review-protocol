@@ -373,8 +373,18 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.71.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.71.0` changes six network raw event bodies, each before its
+//! The protocol is `0.72.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.72.0` adds the device occupancy request, request 67
+//! (`AgentHandle::get_device_occupancies`), with its types; a manager that
+//! predates it answers the request with the unknown-code answer.
+//! `WindowClusterShiftDetail`, `TimeOfWeekDeviationDetail` and
+//! `TimeSeriesFirstSeenDetail` gain a trailing `device_history`
+//! (`DeviceHistory`), whose `other_ips` rule 16 of `validate` bounds, and
+//! `SiteMap` gains a trailing `closed_periods` with its lookup,
+//! `SiteMap::is_closed`. The bytes of those four types, and of the detection
+//! events and the `TimeSeriesGenerationPolicy` that carry them, differ from
+//! `0.71.0`, with no fallback; every other payload keeps its bytes.
+//! `0.71.0` changes six network raw event bodies, each before its
 //! `origin`: `Ftp` and `Nfs` gain a part number, `part`, and `DceRpc`
 //! (`omitted_contexts`, `omitted_requests`), `Ldap` (`omitted_operations`),
 //! `Mqtt` (`omitted_subscriptions`) and `Http` (`omitted_files`) gain counts of

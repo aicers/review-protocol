@@ -24,6 +24,7 @@ mod community_id;
 mod dai;
 mod dai_host;
 mod detection;
+mod occupancy;
 mod packet;
 pub mod raw_event;
 mod site;
@@ -50,11 +51,11 @@ pub use self::detection::{
     ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,
     ClusterShape, CryptocurrencyMiningPoolDetail, CustomerFirstSeenBinaryDetail, DayTotal,
     DefenderAlertDetail, Detail, DetectionEvent, DetectionEventError, DetectionModel,
-    DetectionOrigin, DeviatingSlot, DeviationBasis, DeviationHistory, EndpointRole,
+    DetectionOrigin, DeviatingSlot, DeviationBasis, DeviationHistory, DeviceHistory, EndpointRole,
     EndpointTelemetryGapDetail, EndpointVerdictDetail, EndpointVerdictRuleDetail,
     ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, HostLogonBruteForceDetail,
     HostStateChange, HostStateChangeDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail,
-    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_RELATED_IPS,
+    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_OTHER_IPS, MAX_RELATED_IPS,
     MAX_REPRESENTATIVES, MultiHostPortScanDetail, PasswordSprayDetail, PasswordSpraySuccess,
     PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail,
     RepeatedOutlierDetail, RepresentativeEvent, RogueDhcpServerDetail, SignatureMatchDetail,
@@ -62,6 +63,10 @@ pub use self::detection::{
     TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
     UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowClusterNoveltyDetail,
     WindowClusterShiftDetail, WindowOutlierDetail, WindowOutlierViolation,
+};
+pub use self::occupancy::{
+    DeviceOccupancies, DeviceOccupancyAnswer, DeviceOccupancyRequest, MAX_DEVICE_OCCUPANCIES,
+    MAX_OCCUPANCY_HISTORY_NANOS, MAX_OCCUPANCY_IPS, Occupancy, OccupancyWindow,
 };
 pub use self::packet::{
     PacketAddrRange, PacketAvailability, PacketChannel, PacketChannelCoverage, PacketConditions,
@@ -72,7 +77,8 @@ pub use self::packet::{
     PacketTimeRange, PacketUploadRequest, PacketUploadUrl, UnlistedPacketHold,
 };
 pub use self::site::{
-    ChannelSite, PolicySiteRow, PolicySites, SensorSiteRow, SensorSites, SiteMap,
+    ChannelSite, PolicySiteRow, PolicySites, SensorClosedPeriod, SensorSiteRow, SensorSites,
+    SiteMap,
 };
 
 /// A request to delete data belonging to a customer from a service.
@@ -959,16 +965,27 @@ pub struct TimeSeriesGenerationPolicy {
     /// The policy's own site over time, under the row rules of [`SiteMap`].
     /// [`site_at`](Self::site_at) looks a time up in them.
     ///
-    /// Empty rows, sent with an empty [`site_map`](Self::site_map), mean that
-    /// the sender gives no site. The receiver then counts the records of every
-    /// site.
+    /// Empty rows, sent with a [`site_map`](Self::site_map) that has no default
+    /// site and no sensors, mean that the sender gives no site. The receiver
+    /// then counts the records of every site. The
+    /// [`closed_periods`](SiteMap::closed_periods) of that map apply also then:
+    /// the receiver leaves out every record for which [`SiteMap::is_closed`]
+    /// returns true.
     ///
     /// The Central Manager fills it when it sends the policy. It is not part
     /// of the generation spec.
     pub site_rows: Vec<PolicySiteRow>,
     /// The site map of the policy's customer, limited to
     /// [`sensors`](Self::sensors) and with `policies` empty. It tells the site
-    /// of each record.
+    /// of each record, and which records to leave out because their sensor did
+    /// not belong to the customer.
+    ///
+    /// Its [`closed_periods`](SiteMap::closed_periods) hold only the periods of
+    /// the policy's sensors. They never name a sensor the customer has lost,
+    /// because a policy with one is not sent. They apply also when
+    /// [`site_rows`](Self::site_rows) is empty. The limited history of the
+    /// map's rows does not apply to them. [`SiteMap`] states the whole
+    /// contract.
     ///
     /// The Central Manager fills it when it sends the policy. It is not part
     /// of the generation spec.
@@ -6925,7 +6942,7 @@ mod tests {
     }
 
     /// Returns a site map as a policy message carries it: one sensor with one
-    /// assigned channel, and no policies.
+    /// assigned channel and a closed period, and no policies.
     fn policy_site_map() -> super::SiteMap {
         super::SiteMap {
             default_site: Some("x".to_string()),
@@ -6942,6 +6959,11 @@ mod tests {
                 }],
             }],
             policies: Vec::new(),
+            closed_periods: vec![super::SensorClosedPeriod {
+                sensor: "sensor1".to_string(),
+                start: i64::MIN,
+                end: 150,
+            }],
         }
     }
 
@@ -6956,6 +6978,7 @@ mod tests {
                     id: policy.id,
                     rows: policy.site_rows.clone(),
                 }],
+                closed_periods: Vec::new(),
             };
             let expected = |site| (!policy.site_rows.is_empty()).then_some(site);
             for (time, site) in [
@@ -6986,6 +7009,9 @@ mod tests {
             1, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, b'x', // one row
             1, 1, b'p', 1, 100, 1, b'y', // one channel
             0, // no policies
+            1, 7, b's', b'e', b'n', b's', b'o', b'r', b'1', // one closed period
+            0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // from i64::MIN
+            0xfb, 0x2c, 0x01, // to 150, zigzag 300
         ];
         let config = bincode::config::standard();
         for policy in time_series_generation_policies() {
@@ -7015,7 +7041,7 @@ mod tests {
             .unwrap();
             let mut expected = earlier;
             if policy.site_rows.is_empty() {
-                expected.extend([0, 0, 0, 0]);
+                expected.extend([0, 0, 0, 0, 0]);
             } else {
                 expected.extend(filled);
             }

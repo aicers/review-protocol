@@ -1,10 +1,11 @@
 //! The site map: which site each sensor, capture channel and time series
-//! policy of a customer belongs to over time, and the lookup every consumer
-//! uses.
+//! policy of a customer belongs to over time, when a sensor did not belong to
+//! the customer, and the lookups every consumer uses.
 
 use serde::{Deserialize, Serialize};
 
-/// The site assignments of one customer over time.
+/// The site assignments of one customer over time, and the times in which its
+/// sensors were not its own.
 ///
 /// A customer can have several networks that use the same private address
 /// range. A **site**, named by an opaque string token, tells them apart. A
@@ -12,6 +13,10 @@ use serde::{Deserialize, Serialize};
 /// (sensor, `input_port`, `channel_vlan`), can be assigned to another one.
 /// [`site_of`](Self::site_of) answers the site of a record, and
 /// [`policy_site_of`](Self::policy_site_of) that of a time series policy.
+///
+/// A sensor can also move from one customer to another, and its old records
+/// stay in storage. [`is_closed`](Self::is_closed) answers whether a record is
+/// from a time in which its sensor did not belong to the customer.
 ///
 /// Every time is an `i64` count of nanoseconds since the UNIX epoch.
 ///
@@ -23,9 +28,12 @@ use serde::{Deserialize, Serialize};
 /// - A row holds the whole assignment of the sensor, or the site of the
 ///   policy, from its `from` on, until the next row's `from`. A row may lie in
 ///   the future.
-/// - The map covers a limited history, the last 30 days for now, plus all
-///   scheduled rows. The history starts at one cutoff time, the same for every
-///   sensor and policy in the map.
+/// - The rows of [`sensors`](Self::sensors) and
+///   [`policies`](Self::policies) cover a limited history, the last 30 days
+///   for now, plus all scheduled rows. The history starts at one cutoff time,
+///   the same for every sensor and policy in the map. It does not apply to
+///   [`closed_periods`](Self::closed_periods), which are never dropped for
+///   their age.
 /// - The first row of every sensor and policy is a base row whose `from` is
 ///   [`i64::MIN`]. It holds the value that was in effect at the cutoff, not
 ///   the first value ever assigned; for a sensor with no assignment by then,
@@ -34,21 +42,73 @@ use serde::{Deserialize, Serialize};
 /// - A record older than the cutoff therefore gets the site of the base row,
 ///   which may differ from its site at that time.
 /// - Lists are sorted ascending: sensors by name, policies by `id`, rows by
-///   `from`, and channels by (`input_port`, `channel_vlan`), as the `Ord` of
-///   these types orders them: strings by their bytes, and an untagged channel
-///   (`None`) before the tagged ones of its port. The same content is
-///   therefore always the same value.
+///   `from`, channels by (`input_port`, `channel_vlan`), and closed periods by
+///   `sensor`, then `start`, as the `Ord` of these types orders them: strings
+///   by their bytes, and an untagged channel (`None`) before the tagged ones of
+///   its port. The same content is therefore always the same value.
 /// - An engine that belongs to no customer gets an empty map, the
-///   [`Default`]: no default site, no sensors and no policies.
+///   [`Default`]: no default site, no sensors, no policies and no closed
+///   periods.
+///
+/// # Closed periods
+///
+/// A **closed period** is time in which the sensor did not belong to the map's
+/// customer, but to another customer or to one whose data has been deleted.
+/// The manager lists them in [`closed_periods`](Self::closed_periods) by these
+/// rules:
+///
+/// - Time before a sensor was registered belongs to its first customer. It is
+///   not listed for that customer, and is listed with `start` = [`i64::MIN`]
+///   for a later one. Once the first customer's data has been deleted, it is
+///   closed for everyone.
+/// - A period that has not ended has `end` = [`i64::MAX`], not the time of
+///   reading.
+/// - The list is sorted by `sensor`, then `start`, and the periods of one
+///   sensor do not overlap. An empty list means that nothing is left out.
+/// - The 30-day history of the rows does not apply to this list. Periods are
+///   never dropped for their age.
+/// - The list also names sensors that the customer had and has lost. These are
+///   not in `sensors`. **Whether a sensor belongs to the customer is decided by
+///   `sensors` alone**; a name in `closed_periods` is no reason to subscribe to
+///   a sensor or accept its records.
+///
+/// Receivers use the list as follows:
+///
+/// - The Semi-supervised Engine (Hog) and the Time Series Generator (crusher)
+///   leave out every record for which [`is_closed`](Self::is_closed) returns
+///   true.
+/// - The periods of a lost sensor are only for the custom detection scenarios
+///   of the Semi-supervised Engine, a later feature: they take back what they
+///   counted from the time of the move on. The engine's other models do not
+///   use them.
+/// - The Unsupervised Engine (`REconverge`) uses the list for one thing only.
+///   When it reads the sessions of a policy's sensors again to request packets
+///   for a detection, it leaves out every session for which `is_closed`, asked
+///   from the session's start to the time of its record, returns true. It
+///   neither requests such a session nor counts it in `pcap_truncated`. It uses
+///   only the periods of sensors that the policy still has, never those of a
+///   lost sensor. Without a map it leaves out nothing.
+///
+/// In the [`site_map`](super::TimeSeriesGenerationPolicy::site_map) of a
+/// [`TimeSeriesGenerationPolicy`](super::TimeSeriesGenerationPolicy), the list
+/// holds only the periods of the policy's sensors. It never names a lost
+/// sensor, because a policy with one is not sent. The list also applies when
+/// the policy's `site_rows` is empty and the records of every site count.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SiteMap {
     /// The customer's default site. Absent only when the customer has no
     /// stored site.
     pub default_site: Option<String>,
-    /// The site assignments of the sensors, sorted by `sensor`.
+    /// The site assignments of the customer's sensors, sorted by `sensor`. This
+    /// list alone decides whether a sensor belongs to the customer.
     pub sensors: Vec<SensorSites>,
     /// The sites of the time series policies, sorted by `id`.
     pub policies: Vec<PolicySites>,
+    /// The times in which a sensor did not belong to the customer, sorted by
+    /// `sensor`, then `start`. It can name sensors that are not in
+    /// [`sensors`](Self::sensors), and the 30-day history does not apply to it
+    /// (see [`SiteMap`], "Closed periods").
+    pub closed_periods: Vec<SensorClosedPeriod>,
 }
 
 /// The site assignments of one sensor in a [`SiteMap`].
@@ -107,6 +167,21 @@ pub struct PolicySiteRow {
     pub site: String,
 }
 
+/// A time in which a sensor did not belong to the customer of a [`SiteMap`],
+/// but to another customer or to one whose data has been deleted.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SensorClosedPeriod {
+    /// The sensor name. The sensor need not be in [`SiteMap::sensors`].
+    pub sensor: String,
+    /// The start of the period, in nanoseconds since the UNIX epoch.
+    /// [`i64::MIN`] when the time before the sensor was registered is closed
+    /// too.
+    pub start: i64,
+    /// The first time after the period, in nanoseconds since the UNIX epoch.
+    /// [`i64::MAX`] when the period has not ended.
+    pub end: i64,
+}
+
 impl SiteMap {
     /// Returns the site of a record of `sensor` captured on the channel
     /// (`input_port`, `channel_vlan`), or `None` when the site is unknown.
@@ -120,8 +195,11 @@ impl SiteMap {
     ///    one are different channels. This step is skipped when `input_port` is
     ///    empty, as for imported data;
     /// 2. the `site` of that row;
-    /// 3. `default_site`, for a sensor that is not in the map or has no row in
-    ///    effect.
+    /// 3. `default_site`, for a sensor that is not in `sensors` or has no row
+    ///    in effect.
+    ///
+    /// It does not tell whether the sensor belonged to the customer at `time`;
+    /// [`is_closed`](Self::is_closed) does.
     ///
     /// It does not allocate, and it relies on the list order the sender
     /// contract of [`SiteMap`] gives.
@@ -175,6 +253,30 @@ impl SiteMap {
             .ok()?;
         policy_site_at(&self.policies.get(index)?.rows, time)
     }
+
+    /// Returns whether any closed period of `sensor` overlaps the record that
+    /// began at `start` and has the key time `end`, both in nanoseconds since
+    /// the UNIX epoch.
+    ///
+    /// Both of these times belong to the record, while a period excludes its
+    /// `end`: a record that ends exactly at the start of a period overlaps it,
+    /// and one that begins exactly at the end of a period does not. A sensor
+    /// without a closed period gives `false`.
+    ///
+    /// It does not allocate, and it relies on the list order the sender
+    /// contract of [`SiteMap`] gives.
+    #[must_use]
+    pub fn is_closed(&self, sensor: &str, start: i64, end: i64) -> bool {
+        // The periods of one sensor are sorted and do not overlap, so of those
+        // that start by `end`, the last one also ends last.
+        let count = self
+            .closed_periods
+            .partition_point(|period| (period.sensor.as_str(), period.start) <= (sensor, end));
+        count
+            .checked_sub(1)
+            .and_then(|index| self.closed_periods.get(index))
+            .is_some_and(|period| period.sensor == sensor && start < period.end)
+    }
 }
 
 /// Returns the site `rows` give a time series policy at `time`, or `None` when
@@ -222,6 +324,14 @@ mod tests {
         }
     }
 
+    fn period(sensor: &str, start: i64, end: i64) -> SensorClosedPeriod {
+        SensorClosedPeriod {
+            sensor: sensor.to_string(),
+            start,
+            end,
+        }
+    }
+
     fn map() -> SiteMap {
         SiteMap {
             default_site: Some("default".to_string()),
@@ -264,6 +374,10 @@ mod tests {
                     id: 9,
                     rows: vec![policy_row(i64::MIN, "nine")],
                 },
+            ],
+            closed_periods: vec![
+                period("sensor-b", i64::MIN, CHANGE),
+                period("sensor-lost", CHANGE, i64::MAX),
             ],
         }
     }
@@ -318,7 +432,93 @@ mod tests {
             assert_eq!(map.site_of("sensor-a", PORT, Some(100), time), None);
             assert_eq!(map.site_of("", "", None, time), None);
             assert_eq!(map.policy_site_of(7, time), None);
+            assert!(!map.is_closed("sensor-a", time, time));
         }
+        assert_eq!(map.closed_periods, Vec::new());
+        assert!(!map.is_closed("sensor-a", i64::MIN, i64::MAX));
+    }
+
+    #[test]
+    fn closed_period_overlaps_records_by_their_edges() {
+        let map = SiteMap {
+            closed_periods: vec![period("s", 100, 200)],
+            ..SiteMap::default()
+        };
+        for (start, end, closed) in [
+            (50, 99, false),
+            (50, 100, true),
+            (100, 100, true),
+            (120, 130, true),
+            (199, 250, true),
+            (199, 199, true),
+            (200, 250, false),
+            (200, 200, false),
+            // Spans the whole period.
+            (50, 250, true),
+            (99, 200, true),
+        ] {
+            assert_eq!(map.is_closed("s", start, end), closed, "{start}..={end}");
+        }
+    }
+
+    #[test]
+    fn closed_periods_of_one_sensor_are_all_looked_up() {
+        let map = SiteMap {
+            closed_periods: vec![
+                period("a", i64::MIN, i64::MAX),
+                period("s", i64::MIN, 100),
+                period("s", 200, 300),
+                period("s", 300, 400),
+                period("s", 500, i64::MAX),
+                period("t", 0, 1_000),
+            ],
+            ..SiteMap::default()
+        };
+        for (start, end, closed) in [
+            (i64::MIN, i64::MIN, true),
+            (i64::MIN, 0, true),
+            (99, 99, true),
+            (100, 199, false),
+            (100, 200, true),
+            (299, 300, true),
+            (300, 300, true),
+            (399, 450, true),
+            (400, 499, false),
+            (400, 500, true),
+            // From a gap over a whole period into the next gap.
+            (150, 450, true),
+            (i64::MIN, i64::MAX, true),
+            (i64::MAX - 1, i64::MAX, true),
+        ] {
+            assert_eq!(map.is_closed("s", start, end), closed, "{start}..={end}");
+        }
+        // Neighbors in the list do not close a sensor without a period.
+        for sensor in ["", "Z", "b", "r", "s1", "ss", "u"] {
+            for (start, end) in [(i64::MIN, i64::MAX), (250, 250)] {
+                assert!(!map.is_closed(sensor, start, end), "{sensor}");
+            }
+        }
+    }
+
+    #[test]
+    fn sensor_of_only_a_closed_period_is_closed_but_not_assigned() {
+        let map = map();
+        assert!(!map.is_closed("sensor-lost", 0, CHANGE - 1));
+        assert!(map.is_closed("sensor-lost", 0, CHANGE));
+        assert!(map.is_closed("sensor-lost", SCHEDULED, SCHEDULED + 1));
+        assert!(
+            map.sensors
+                .iter()
+                .all(|entry| entry.sensor != "sensor-lost")
+        );
+        // The site lookup does not read the closed periods.
+        assert_eq!(
+            map.site_of("sensor-lost", PORT, None, CHANGE),
+            Some("default")
+        );
+        assert_eq!(map.site_of("sensor-b", PORT, None, 0), Some("b"));
+        assert!(map.is_closed("sensor-b", 0, 1));
+        assert!(!map.is_closed("sensor-a", i64::MIN, i64::MAX));
     }
 
     #[test]
@@ -424,11 +624,13 @@ mod tests {
                 id: 7,
                 rows: vec![policy_row(2, "z")],
             }],
+            closed_periods: vec![period("s", 3, 4)],
         };
         let json = concat!(
             r#"{"default_site":null,"sensors":[{"sensor":"s","rows":[{"from":1,"site":"x","#,
             r#""channels":[{"input_port":"p","channel_vlan":null,"site":"y"}]}]}],"#,
-            r#""policies":[{"id":7,"rows":[{"from":2,"site":"z"}]}]}"#
+            r#""policies":[{"id":7,"rows":[{"from":2,"site":"z"}]}],"#,
+            r#""closed_periods":[{"sensor":"s","start":3,"end":4}]}"#
         );
         assert_eq!(serde_json::to_string(&map).unwrap(), json);
         assert_eq!(serde_json::from_str::<SiteMap>(json).unwrap(), map);
@@ -458,6 +660,7 @@ mod tests {
                 id: 7,
                 rows: vec![policy_row(-1, "v")],
             }],
+            closed_periods: vec![period("s", i64::MIN, -1), period("t", 150, i64::MAX)],
         };
         #[rustfmt::skip]
         let filled_bytes = vec![
@@ -471,9 +674,16 @@ mod tests {
             1, b'p', 0, 1, b'y', // untagged
             1, b'p', 1, 0xfb, 0x2c, 0x01, 1, b'z', // tag 300
             1, 7, 1, 1, 1, b'v', // one policy, id 7, one row from -1
+            2, // two closed periods
+            1, b's', 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, // i64::MIN to -1
+            1, b't', 0xfb, 0x2c, 0x01, // from 150
+            0xfd, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // i64::MAX, zigzag u64::MAX - 1
         ];
         let config = bincode::config::standard();
-        for (map, bytes) in [(filled, filled_bytes), (SiteMap::default(), vec![0, 0, 0])] {
+        for (map, bytes) in [
+            (filled, filled_bytes),
+            (SiteMap::default(), vec![0, 0, 0, 0]),
+        ] {
             assert_eq!(bincode::serde::encode_to_vec(&map, config).unwrap(), bytes);
             let (decoded, len): (SiteMap, usize) =
                 bincode::serde::decode_from_slice(&bytes, config).unwrap();

@@ -201,6 +201,7 @@ pub async fn server(
             | ServerRequest::GetEngineEndpoints { .. }
             | ServerRequest::GetQuietEndpoints { .. }
             | ServerRequest::GetSiteMap { .. }
+            | ServerRequest::GetDeviceOccupancies { .. }
             | ServerRequest::GetEndpointSources { .. }
             | ServerRequest::ReportTrainingFilter { .. }
             | ServerRequest::ReportRoundFilter { .. }
@@ -686,6 +687,84 @@ pub fn site_lookup<'a>(
         map.policy_site_of(policy.id, 0),
         policy.site_at(0),
     ]
+}
+
+/// The closed periods of a site map and their lookup need no optional feature.
+pub fn closed_period_lookup(map: &review_protocol::types::SiteMap) -> bool {
+    use review_protocol::types::{SensorClosedPeriod, SiteMap};
+    let _: fn(&SiteMap) -> &[SensorClosedPeriod] = |map| &map.closed_periods;
+    let _: fn(&SensorClosedPeriod) -> (&str, i64, i64) =
+        |period| (&period.sensor, period.start, period.end);
+    map.is_closed("sensor", 0, 1)
+}
+
+/// The device history of the time-series details and its limit need no
+/// optional feature.
+pub fn device_history_schema(
+    ips: Vec<std::net::IpAddr>,
+) -> Option<review_protocol::types::DeviceHistory> {
+    use review_protocol::types::{
+        DeviceHistory, MAX_OTHER_IPS, TimeOfWeekDeviationDetail, TimeSeriesDetailViolation,
+        TimeSeriesFirstSeenDetail, WindowClusterShiftDetail,
+    };
+    let _: fn(&WindowClusterShiftDetail) -> Option<&DeviceHistory> =
+        |detail| detail.device_history.as_ref();
+    let _: fn(&TimeOfWeekDeviationDetail) -> Option<&DeviceHistory> =
+        |detail| detail.device_history.as_ref();
+    let _: fn(&TimeSeriesFirstSeenDetail) -> Option<&DeviceHistory> =
+        |detail| detail.device_history.as_ref();
+    let _ = TimeSeriesDetailViolation::TooManyOtherIps {
+        count: MAX_OTHER_IPS + 1,
+    };
+    Some(DeviceHistory {
+        other_ip_count: 1,
+        other_ips: ips,
+        shared_adapter: false,
+    })
+}
+
+/// The device occupancy request, its answer and its limits need no optional
+/// feature.
+pub fn device_occupancy_schema(
+    ip: std::net::IpAddr,
+    answer: &review_protocol::types::DeviceOccupancyAnswer,
+) -> (review_protocol::types::DeviceOccupancyRequest, usize) {
+    use review_protocol::types::{
+        DeviceOccupancies, DeviceOccupancyAnswer, DeviceOccupancyRequest, MAX_DEVICE_OCCUPANCIES,
+        MAX_OCCUPANCY_HISTORY_NANOS, MAX_OCCUPANCY_IPS, Occupancy, OccupancyWindow,
+    };
+    let _: fn(&DeviceOccupancyAnswer) -> (bool, bool, &[DeviceOccupancies]) =
+        |answer| (answer.enabled, answer.settled, &answer.devices);
+    let _: fn(&DeviceOccupancies) -> (Option<i64>, &[std::net::IpAddr], &[Occupancy], bool) =
+        |device| {
+            (
+                device.ipv6_since,
+                &device.fixed_ipv6,
+                &device.occupancies,
+                device.truncated,
+            )
+        };
+    let _: fn(&Occupancy) -> (bool, &[i64], bool) =
+        |occupancy| (occupancy.bound, &occupancy.mixed, occupancy.shared_adapter);
+    let _: usize = MAX_OCCUPANCY_IPS + MAX_DEVICE_OCCUPANCIES;
+    (
+        DeviceOccupancyRequest {
+            policy: 1,
+            ips: vec![ip],
+            window: OccupancyWindow { start: 0, end: 1 },
+            history_from: -MAX_OCCUPANCY_HISTORY_NANOS,
+        },
+        answer.devices.len(),
+    )
+}
+
+#[cfg(feature = "client")]
+pub async fn device_occupancy_request(
+    handle: &review_protocol::session::AgentHandle,
+    request: &review_protocol::types::DeviceOccupancyRequest,
+) -> Result<review_protocol::types::DeviceOccupancyAnswer, review_protocol::session::SessionError>
+{
+    handle.get_device_occupancies(request).await
 }
 
 #[cfg(feature = "client")]

@@ -7,11 +7,12 @@ use crate::types::{
     DaiHostConfig, DaiHostConfirmation, DaiHostConfirmationAck, DaiHostObservationAck,
     DaiHostObservationBatch, DaiHostSnapshot, DaiHostSnapshotAck, DaiHostStatus, DaiHostStatusAck,
     DaiObservationBatch, DaiRangeDay, DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit,
-    DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectorStatusReport, EndpointSources,
-    EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, HostNetworkGroup,
-    IndicatorLists, LabelDb, NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState,
-    RoundFilterReport, SignatureRules, SignatureStatusReport, SiteMap, TimeSeriesGenerationPolicy,
-    TimeSeriesUpdate, TrainingFilterReport, UpdateClusterRequest,
+    DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectorStatusReport,
+    DeviceOccupancyAnswer, DeviceOccupancyRequest, EndpointSources, EndpointSourcesRequest,
+    EngineEndpoints, EngineExclusionReport, HostNetworkGroup, IndicatorLists, LabelDb,
+    NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState, RoundFilterReport,
+    SignatureRules, SignatureStatusReport, SiteMap, TimeSeriesGenerationPolicy, TimeSeriesUpdate,
+    TrainingFilterReport, UpdateClusterRequest,
 };
 
 /// A request handler that can handle a request to the server.
@@ -606,6 +607,29 @@ pub trait Handler {
     /// Returns an error message if the request is not supported or the
     /// Central Manager refuses it.
     async fn get_site_map(&self, _peer: &str) -> Result<SiteMap, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers request `GetDeviceOccupancies` with the devices that used the
+    /// asked IPs in the window of a time series policy, and what else they
+    /// used.
+    ///
+    /// The manager takes the customer from the node of agent `peer`, and only
+    /// the Semi-supervised Engine and the Unsupervised Engine may call it. See
+    /// [`DeviceOccupancyRequest`] for the limits and [`DeviceOccupancyAnswer`]
+    /// for the contract of the answer; dispatch validates neither.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager refuses it: the policy belongs to another customer, the
+    /// customer's data is being deleted, or a limit on `ips` or `history_from`
+    /// is exceeded.
+    async fn get_device_occupancies(
+        &self,
+        _peer: &str,
+        _request: &DeviceOccupancyRequest,
+    ) -> Result<DeviceOccupancyAnswer, String> {
         Err("not supported".to_string())
     }
 
