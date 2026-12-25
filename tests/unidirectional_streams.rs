@@ -119,6 +119,12 @@ fn raw_event(raw_event_kind: RawEventKind, fields: serde_json::Value) -> Detecti
         panic!("the fields are an object");
     };
     body.as_object_mut().unwrap().extend(fields);
+    raw_event_of(raw_event_kind, &body)
+}
+
+/// Builds a detection event whose raw event is `body`, the JSON of the body of
+/// `raw_event_kind`.
+fn raw_event_of(raw_event_kind: RawEventKind, body: &serde_json::Value) -> DetectionEvent {
     // The JSON tag of these bodies is the name of their kind.
     let tag = format!("{raw_event_kind:?}");
     let body: RawEventBody = serde_json::from_value(serde_json::json!({ tag: body })).unwrap();
@@ -198,6 +204,95 @@ async fn part_numbers_and_omitted_counts_cross_the_event_stream() {
     for event in &events {
         assert_eq!(event.validate(), Ok(()));
     }
+    roundtrip(events).await;
+}
+
+/// Every macOS body reaches the server as sent, with its fields filled and
+/// with only the required ones.
+#[tokio::test]
+async fn macos_raw_events_cross_the_event_stream() {
+    const ENDPOINT_ID: &str = "3c9e5b2a-7d41-4f86-b0a3-e5d2c8f17a64";
+    const FLOW_ID: &str = "7b1f0c52-0a6e-4d0b-9a55-1f1c0f6f2e01";
+
+    let endpoint = serde_json::json!({
+        "endpoint_id": ENDPOINT_ID, "stream": FLOW_ID, "seq": 1,
+        "event_time": 1_773_586_804_120_000_000_i64,
+        "collected_at": 1_773_586_804_120_000_001_i64,
+        "clock_offset": null, "hostname": "mac-1", "ips": ["192.0.2.60"],
+        "default_route_ip": null, "net_state_source": "Observed", "os_family": "Macos",
+        "os_version": "26.2", "collection_mode": "Extended", "process_key": [0, 171],
+        "schema": 1,
+    });
+    let process = serde_json::json!({
+        "process_id": 7, "image": "/bin/example", "signing_id": "com.example",
+        "team_id": "TEAM", "platform_binary": false, "user_id": 501, "user": "user",
+    });
+    // The required fields of each body, then its optional ones other than the
+    // process fields.
+    let bodies = [
+        (
+            RawEventKind::MacosProcessExec,
+            serde_json::json!({ "action": "exec", "args": [] }),
+            serde_json::json!({
+                "command_line": "example -v", "args": ["example", "-v"], "args_truncated": false,
+                "current_directory": "/", "script_path": "/a.sh", "tty": "ttys001",
+                "cdhash": "c1", "sha256": "5a", "quarantined": true,
+                "previous_process_key": [1], "parent_process_key": [2], "parent_process_id": 1,
+                "parent_image": "/sbin/launchd", "parent_command_line": "launchd",
+                "responsible_process_key": [3], "responsible_image": "/bin/zsh",
+            }),
+        ),
+        (
+            RawEventKind::MacosProcessExit,
+            serde_json::json!({ "action": "exit" }),
+            serde_json::json!({ "exit_code": -1, "signal": 9 }),
+        ),
+        (
+            RawEventKind::MacosFile,
+            serde_json::json!({ "action": "rename" }),
+            serde_json::json!({ "target_filename": "/b", "previous_filename": "/a" }),
+        ),
+        (
+            RawEventKind::MacosNetwork,
+            serde_json::json!({ "action": "disconnect", "flow_id": FLOW_ID }),
+            serde_json::json!({
+                "via_process_id": 8, "via_image": "/usr/libexec/networkd", "protocol": 17,
+                "initiated": true, "local_ip": "192.0.2.60", "local_port": 50000,
+                "remote_ip": "2001:db8::1", "remote_port": 53, "remote_hostname": "r.example",
+                "dns_query": "www.example", "dns_count": 3,
+                "ended_at": 1_773_586_804_120_000_002_i64, "bytes_in": u64::MAX, "bytes_out": 5,
+            }),
+        ),
+        (
+            RawEventKind::MacosEvent,
+            serde_json::json!({ "senta_kind": 1205, "event": "login", "fields": [] }),
+            serde_json::json!({
+                "submitter_image": "/usr/libexec/logind",
+                "fields": [
+                    { "name": "a", "value": { "Text": "1" } },
+                    { "name": "b", "value": { "Text": "2" } },
+                    { "name": "a", "value": { "Text": "3" } },
+                ],
+            }),
+        ),
+    ];
+    let mut events = Vec::new();
+    for (raw_event_kind, required, optional) in bodies {
+        for filled in [true, false] {
+            let mut body = required.clone();
+            let fields = body.as_object_mut().unwrap();
+            fields.insert("endpoint".to_string(), endpoint.clone());
+            if filled {
+                fields.extend(process.as_object().unwrap().clone());
+                fields.extend(optional.as_object().unwrap().clone());
+            }
+            let mut event = raw_event_of(raw_event_kind, &body);
+            event.sensor = Some(ENDPOINT_ID.to_string());
+            assert_eq!(event.validate(), Ok(()));
+            events.push(event);
+        }
+    }
+    assert_eq!(events.len(), 10);
     roundtrip(events).await;
 }
 

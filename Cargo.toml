@@ -67,11 +67,11 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 # Exercise interoperability with the previous public session API.
 review-protocol-previous = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", tag = "0.46.0", features = ["server"] }
 # Checks `types::RawEventKind`, the Community IDs, and the fields of the host
-# header, Sysmon, log, AMSI, ETW, endpoint verdict and network copies, and
-# `HostStateValue`, in `types::raw_event`. The module documentation there says
-# which release each copy follows; the network copies follow 0.41.0.
+# header, Sysmon, log, AMSI, ETW, endpoint verdict, network and macOS copies,
+# and `HostStateValue`, in `types::raw_event`. The module documentation there
+# says which release each copy follows; the macOS copies follow 0.42.0.
 # giganto-client is `publish = false`, so it is a git dependency.
-giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.41.0" }
+giganto-client = { git = "https://github.com/aicers/giganto-client.git", tag = "0.42.0" }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Deliberately compiles a second rustls provider (ring) into test builds, so
 # `pem_ignores_installed_ring_provider` verifies the PEM helper selects

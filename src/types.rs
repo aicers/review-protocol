@@ -1285,6 +1285,19 @@ pub enum RawEventKind {
     HostState = 83,
     /// An endpoint rule verdict or per-minute summary.
     EndpointVerdict = 86,
+
+    // macOS endpoint kinds added in giganto-client 0.42.0.
+    /// A macOS process execution or fork.
+    MacosProcessExec = 87,
+    /// A macOS process exit.
+    MacosProcessExit = 88,
+    /// A macOS file creation, rename or deletion.
+    MacosFile = 89,
+    /// A macOS network connection or DNS query.
+    MacosNetwork = 90,
+    /// Any other macOS endpoint event, such as a mount, a login or a unified
+    /// log entry.
+    MacosEvent = 91,
 }
 
 impl RawEventKind {
@@ -1322,6 +1335,11 @@ impl RawEventKind {
                 | Self::Amsi
                 | Self::Etw
                 | Self::HostState
+                | Self::MacosProcessExec
+                | Self::MacosProcessExit
+                | Self::MacosFile
+                | Self::MacosNetwork
+                | Self::MacosEvent
         )
     }
 }
@@ -1388,6 +1406,11 @@ pub enum RawEventBody {
     Amsi(raw_event::Amsi),
     Etw(raw_event::Etw),
     EndpointVerdict(raw_event::EndpointVerdict),
+    MacosProcessExec(raw_event::MacosProcessExec),
+    MacosProcessExit(raw_event::MacosProcessExit),
+    MacosFile(raw_event::MacosFile),
+    MacosNetwork(raw_event::MacosNetwork),
+    MacosEvent(raw_event::MacosEvent),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize_repr, Eq, PartialEq, Serialize_repr)]
@@ -7228,15 +7251,15 @@ mod host_kind_tests {
 
     #[test]
     fn host_predicate_covers_every_kind() {
-        const HOST_NUMBERS: [u32; 29] = [
+        const HOST_NUMBERS: [u32; 34] = [
             31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 52, 53, 55, 56, 80,
-            81, 82, 83, 84, 85, 86, 285,
+            81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 285,
         ];
         let kinds = (0..=u32::from(u16::MAX))
             .filter_map(|n| RawEventKind::try_from(n).ok())
             .collect::<Vec<_>>();
-        assert_eq!(kinds.len(), 52);
-        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 29);
+        assert_eq!(kinds.len(), 57);
+        assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 34);
         assert!(RawEventKind::HostState.is_host_kind());
         for kind in kinds {
             assert_eq!(

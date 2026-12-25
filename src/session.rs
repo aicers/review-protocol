@@ -373,8 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.75.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.75.0` adds detection scenarios, the detections a customer
+//! The protocol is `0.76.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.76.0` adds five raw event kinds and their bodies for the
+//! records of macOS endpoints, `MacosProcessExec`, `MacosProcessExit`,
+//! `MacosFile`, `MacosNetwork` and `MacosEvent`, each appended after every
+//! existing variant, and rule 12 of `validate` covers them. Every existing
+//! payload keeps its bytes; an earlier peer cannot decode the new variants.
+//! `0.75.0` adds detection scenarios, the detections a customer
 //! defines: the scenario list push, agent request 40
 //! (`ServerHandle::send_detection_scenarios`, served by
 //! `Handler::detection_scenarios`), the scenario list pull, request 68

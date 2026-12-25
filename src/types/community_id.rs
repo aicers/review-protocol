@@ -194,7 +194,12 @@ impl RawEventBody {
             | Self::SysmonError(_)
             | Self::Amsi(_)
             | Self::Etw(_)
-            | Self::EndpointVerdict(_) => return None,
+            | Self::EndpointVerdict(_)
+            | Self::MacosProcessExec(_)
+            | Self::MacosProcessExit(_)
+            | Self::MacosFile(_)
+            | Self::MacosNetwork(_)
+            | Self::MacosEvent(_) => return None,
         };
         Some(id)
     }
@@ -616,7 +621,7 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 30);
+        assert_eq!(checked, 35);
     }
 
     fn icmp(orig: &str, resp: &str, proto: u8, icmp_type: u8, icmp_code: u8) -> RawEventBody {
