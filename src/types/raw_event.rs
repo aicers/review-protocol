@@ -20,7 +20,7 @@
 //!   [`Rdp`], [`Smtp`], [`Ntlm`], [`Kerberos`], [`Ssh`], [`DceRpc`], [`Ftp`],
 //!   [`Mqtt`], [`Ldap`], [`Tls`], [`Smb`], [`Nfs`], [`Bootp`], [`Dhcp`],
 //!   [`Radius`], [`Icmp`] and [`Arp`], from `ingest::network`), with their
-//!   nested records and [`CaptureOrigin`], follow tag `0.39.0`. By deliberate
+//!   nested records and [`CaptureOrigin`], follow tag `0.41.0`. By deliberate
 //!   exception, [`Kerberos`], [`Dhcp`] and [`Radius`] leave out fields that
 //!   giganto-client added after tag `0.29.2`, other than `origin`; the
 //!   documentation of each names them.
@@ -524,7 +524,7 @@ pub struct Conn {
 
 /// A DNS question with its raw type and class.
 ///
-/// Copies giganto-client's `ingest::network::DnsQuestion` at tag `0.39.0`.
+/// Copies giganto-client's `ingest::network::DnsQuestion` at tag `0.41.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsQuestion {
     /// The decompressed question name, without a trailing dot, with case as seen.
@@ -537,7 +537,7 @@ pub struct DnsQuestion {
 
 /// A DNS resource record with its owner, metadata and data.
 ///
-/// Copies giganto-client's `ingest::network::DnsResourceRecord` at tag `0.39.0`.
+/// Copies giganto-client's `ingest::network::DnsResourceRecord` at tag `0.41.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsResourceRecord {
     /// The decompressed owner name, without a trailing dot, with case as seen.
@@ -554,7 +554,7 @@ pub struct DnsResourceRecord {
 
 /// DNS resource record data in parsed, raw or imported text form.
 ///
-/// Copies giganto-client's `ingest::network::DnsRecordData` at tag `0.39.0`.
+/// Copies giganto-client's `ingest::network::DnsRecordData` at tag `0.41.0`.
 ///
 /// Variant order is part of the bincode format. Append new variants only.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -658,7 +658,7 @@ impl fmt::Display for DnsRecordData {
 
 /// EDNS metadata from an OPT pseudo-record.
 ///
-/// Copies giganto-client's `ingest::network::DnsEdns` at tag `0.39.0`.
+/// Copies giganto-client's `ingest::network::DnsEdns` at tag `0.41.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsEdns {
     /// The advertised UDP payload size in bytes.
@@ -675,7 +675,7 @@ pub struct DnsEdns {
 
 /// An EDNS option's code and raw payload.
 ///
-/// Copies giganto-client's `ingest::network::DnsEdnsOption` at tag `0.39.0`.
+/// Copies giganto-client's `ingest::network::DnsEdnsOption` at tag `0.41.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsEdnsOption {
     /// The option code.
@@ -831,6 +831,11 @@ pub struct Http {
     ///
     /// Unknown value: an empty string at the position of the file.
     pub file_sha256: Vec<String>,
+    /// The number of entries left out at the end of each of `filenames`,
+    /// `mime_types` and `file_sha256`.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_files: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -884,6 +889,7 @@ impl fmt::Debug for Http {
             accept_language,
             pragma,
             file_sha256,
+            omitted_files,
             origin,
         } = self;
         f.debug_struct("Http")
@@ -925,6 +931,7 @@ impl fmt::Debug for Http {
             .field("accept_language", accept_language)
             .field("pragma", pragma)
             .field("file_sha256", file_sha256)
+            .field("omitted_files", omitted_files)
             .field("origin", origin)
             .finish()
     }
@@ -1079,6 +1086,14 @@ pub struct DceRpc {
     pub resp_l2_bytes: u64,
     pub context: Vec<DceRpcContext>,
     pub request: Vec<String>,
+    /// The number of entries left out at the end of `context`.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_contexts: u64,
+    /// The number of entries left out at the end of `request`.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_requests: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1098,6 +1113,14 @@ pub struct DceRpcContext {
 }
 
 /// The `Ftp` raw event body, copying giganto-client's `ingest::network::Ftp`.
+///
+/// A connection can be written as several records, its parts, numbered by
+/// `part`. A record covers only its own part of the connection: `start_time`,
+/// `duration`, the packet and byte counts and the lists. Only a record with
+/// `part` 1 counts as a connection.
+///
+/// `user` and `password` are those sent during the part, and empty if none
+/// were. [`FtpCommand::user`] names the user of a command, if known.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ftp {
     pub orig_addr: IpAddr,
@@ -1114,6 +1137,11 @@ pub struct Ftp {
     pub user: String,
     pub password: String,
     pub commands: Vec<FtpCommand>,
+    /// The number of this record among the records of its connection, starting
+    /// at 1.
+    ///
+    /// Unknown value: `1`.
+    pub part: u32,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1140,6 +1168,7 @@ impl fmt::Debug for Ftp {
             user,
             password: _,
             commands,
+            part,
             origin,
         } = self;
         f.debug_struct("Ftp")
@@ -1157,6 +1186,7 @@ impl fmt::Debug for Ftp {
             .field("user", user)
             .field("password", &REDACTED)
             .field("commands", commands)
+            .field("part", part)
             .field("origin", origin)
             .finish()
     }
@@ -1210,6 +1240,11 @@ pub struct Mqtt {
     pub connack_reason: u8,
     pub subscribe: Vec<String>,
     pub suback_reason: Vec<u8>,
+    /// The number of entries left out at the end of each of `subscribe` and
+    /// `suback_reason`.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_subscriptions: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1240,6 +1275,11 @@ pub struct Ldap {
     ///
     /// Unknown value: an empty list.
     pub times: Vec<i64>,
+    /// The number of entries left out at the end of each of `opcode`, `result`,
+    /// `diagnostic_message`, `object`, `argument` and `times`.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_operations: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1271,6 +1311,7 @@ impl fmt::Debug for Ldap {
             object,
             argument: _,
             times,
+            omitted_operations,
             origin,
         } = self;
         f.debug_struct("Ldap")
@@ -1293,6 +1334,7 @@ impl fmt::Debug for Ldap {
             .field("object", object)
             .field("argument", &REDACTED)
             .field("times", times)
+            .field("omitted_operations", omitted_operations)
             .field("origin", origin)
             .finish()
     }
@@ -1473,6 +1515,11 @@ pub struct Smb {
 }
 
 /// The `Nfs` raw event body, copying giganto-client's `ingest::network::Nfs`.
+///
+/// A connection can be written as several records, its parts, numbered by
+/// `part`. A record covers only its own part of the connection: `start_time`,
+/// `duration`, the packet and byte counts and the lists. Only a record with
+/// `part` 1 counts as a connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Nfs {
     pub orig_addr: IpAddr,
@@ -1488,6 +1535,11 @@ pub struct Nfs {
     pub resp_l2_bytes: u64,
     pub read_files: Vec<String>,
     pub write_files: Vec<String>,
+    /// The number of this record among the records of its connection, starting
+    /// at 1.
+    ///
+    /// Unknown value: `1`.
+    pub part: u32,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -2739,9 +2791,12 @@ pub(super) mod tests {
             let unknown = &unknown[kind];
             let new: &[&str] = match kind.as_str() {
                 "Conn" => &["continued", "orig_missed_bytes", "resp_missed_bytes"],
-                "Http" => &["file_sha256"],
+                "Http" => &["file_sha256", "omitted_files"],
                 "Smtp" => &["message_sha256"],
-                "Ldap" => &["times"],
+                "DceRpc" => &["omitted_contexts", "omitted_requests"],
+                "Ftp" | "Nfs" => &["part"],
+                "Mqtt" => &["omitted_subscriptions"],
+                "Ldap" => &["times", "omitted_operations"],
                 "Tls" => &["ja4"],
                 "Smb" => &[
                     "command",
@@ -3134,7 +3189,7 @@ pub(super) mod tests {
     }
 
     /// Returns the network bodies of [`bodies`] with the unknown value in
-    /// every field protocol `0.67.0` added or retyped.
+    /// every field protocols `0.67.0` and `0.71.0` added or retyped.
     pub(in crate::types) fn network_bodies_with_unknown_values() -> Vec<RawEventBody> {
         network_bodies()
             .into_iter()
@@ -3147,6 +3202,7 @@ pub(super) mod tests {
                     }
                     RawEventBody::Http(body) => {
                         body.file_sha256 = vec![String::new(); body.filenames.len()];
+                        body.omitted_files = 0;
                     }
                     RawEventBody::Smtp(body) => body.message_sha256.clear(),
                     RawEventBody::Ftp(body) => {
@@ -3155,8 +3211,18 @@ pub(super) mod tests {
                             command.file_sha256.clear();
                             command.user.clear();
                         }
+                        body.part = 1;
                     }
-                    RawEventBody::Ldap(body) => body.times.clear(),
+                    RawEventBody::DceRpc(body) => {
+                        body.omitted_contexts = 0;
+                        body.omitted_requests = 0;
+                    }
+                    RawEventBody::Mqtt(body) => body.omitted_subscriptions = 0,
+                    RawEventBody::Ldap(body) => {
+                        body.times.clear();
+                        body.omitted_operations = 0;
+                    }
+                    RawEventBody::Nfs(body) => body.part = 1,
                     RawEventBody::Tls(body) => body.ja4.clear(),
                     RawEventBody::Smb(body) => *body = smb_with_unknown_values(),
                     _ => {}
@@ -3549,6 +3615,7 @@ pub(super) mod tests {
                 accept_language: s("en-US,en;q=0.9"),
                 pragma: s("no-cache, x-synthetic"),
                 file_sha256: vec!["10".repeat(32), "20".repeat(32)],
+                omitted_files: 300,
                 origin: origin(3),
             }),
             RawEventBody::Rdp(Rdp {
@@ -3694,6 +3761,8 @@ pub(super) mod tests {
                     },
                 ],
                 request: strings("request"),
+                omitted_contexts: 3,
+                omitted_requests: 70_000,
                 origin: origin(9),
             }),
             RawEventBody::Ftp(Ftp {
@@ -3742,6 +3811,7 @@ pub(super) mod tests {
                         user: s("ftp-user-2"),
                     },
                 ],
+                part: 2,
                 origin: origin(10),
             }),
             RawEventBody::Mqtt(Mqtt {
@@ -3762,6 +3832,7 @@ pub(super) mod tests {
                 connack_reason: 1,
                 subscribe: strings("topic"),
                 suback_reason: vec![0, 1, 128],
+                omitted_subscriptions: 6,
                 origin: origin(11),
             }),
             RawEventBody::Ldap(Ldap {
@@ -3784,6 +3855,7 @@ pub(super) mod tests {
                 object: strings("cn=admin"),
                 argument: vec![s(LDAP_ARGUMENT)],
                 times: vec![1_700_000_000_000_000_201, 1_700_000_000_000_000_202],
+                omitted_operations: 8,
                 origin: origin(12),
             }),
             RawEventBody::Tls(Tls {
@@ -3884,6 +3956,7 @@ pub(super) mod tests {
                 resp_l2_bytes: 86,
                 read_files: strings("read"),
                 write_files: strings("write"),
+                part: 4,
                 origin: origin(15),
             }),
             RawEventBody::Bootp(Bootp {
@@ -4611,7 +4684,7 @@ pub(super) mod tests {
             "body: {REDACTED:?}, state: \"done\", \
              request_header_names: {:?}, accept: {:?}, connection: {:?}, \
              accept_encoding: {:?}, accept_language: {:?}, pragma: {:?}, \
-             file_sha256: {:?}, origin: {:?} }}",
+             file_sha256: {:?}, omitted_files: 300, origin: {:?} }}",
             http.request_header_names,
             http.accept,
             http.connection,
@@ -4633,28 +4706,53 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn debug_of_redacted_network_bodies_prints_the_new_fields() {
+    fn debug_of_network_bodies_prints_the_new_fields() {
         let mut checked = 0;
         for body in network_bodies() {
             let rendered = format!("{body:?}");
             let (tail, redacted) = match &body {
                 RawEventBody::Http(body) => (
                     format!(
-                        ", file_sha256: {:?}, origin: {:?} }})",
+                        ", file_sha256: {:?}, omitted_files: 300, origin: {:?} }})",
                         body.file_sha256, body.origin
                     ),
                     5,
                 ),
                 RawEventBody::Ftp(body) => (
                     format!(
-                        ", commands: {:?}, origin: {:?} }})",
+                        ", commands: {:?}, part: 2, origin: {:?} }})",
                         body.commands, body.origin
                     ),
                     1,
                 ),
                 RawEventBody::Ldap(body) => (
-                    format!(", times: {:?}, origin: {:?} }})", body.times, body.origin),
+                    format!(
+                        ", times: {:?}, omitted_operations: 8, origin: {:?} }})",
+                        body.times, body.origin
+                    ),
                     1,
+                ),
+                RawEventBody::DceRpc(body) => (
+                    format!(
+                        ", request: {:?}, omitted_contexts: 3, omitted_requests: 70000, \
+                         origin: {:?} }})",
+                        body.request, body.origin
+                    ),
+                    0,
+                ),
+                RawEventBody::Mqtt(body) => (
+                    format!(
+                        ", suback_reason: {:?}, omitted_subscriptions: 6, origin: {:?} }})",
+                        body.suback_reason, body.origin
+                    ),
+                    0,
+                ),
+                RawEventBody::Nfs(body) => (
+                    format!(
+                        ", write_files: {:?}, part: 4, origin: {:?} }})",
+                        body.write_files, body.origin
+                    ),
+                    0,
                 ),
                 RawEventBody::Dhcp(body) => (format!(", origin: {:?} }})", body.origin), 1),
                 RawEventBody::Radius(body) => (format!(", origin: {:?} }})", body.origin), 2),
@@ -4673,11 +4771,11 @@ pub(super) mod tests {
             }
             checked += 1;
         }
-        assert_eq!(checked, 5);
+        assert_eq!(checked, 8);
     }
 }
 
-/// Maps giganto-client 0.39.0's host header, Sysmon, log, endpoint verdict,
+/// Maps giganto-client 0.41.0's host header, Sysmon, log, endpoint verdict,
 /// host state and network structs to their copies here; the module
 /// documentation says which release each copy follows. Every conversion
 /// destructures without `..` and every enum match has no wildcard, so a field
@@ -5100,7 +5198,7 @@ pub(super) mod giganto_field_mapping {
         method, host, uri, referer, version, user_agent, request_len, response_len, status_code,
         status_msg, username, password, cookie, content_encoding, content_type, cache_control,
         filenames, mime_types, body, state, request_header_names, accept, connection,
-        accept_encoding, accept_language, pragma, file_sha256,
+        accept_encoding, accept_language, pragma, file_sha256, omitted_files,
     });
     network!(rdp: Rdp {
         cookie,
@@ -5123,16 +5221,18 @@ pub(super) mod giganto_field_mapping {
         server_shka,
     });
     network!(dce_rpc: DceRpc {
-        request,
+        request, omitted_contexts, omitted_requests,
     } nested { context: dce_rpc_context });
     network!(ftp: Ftp {
-        user, password,
+        user, password, part,
     } nested { commands: ftp_command });
     network!(mqtt: Mqtt {
         protocol, version, client_id, connack_reason, subscribe, suback_reason,
+        omitted_subscriptions,
     });
     network!(ldap: Ldap {
         message_id, version, opcode, result, diagnostic_message, object, argument, times,
+        omitted_operations,
     });
     network!(tls: Tls {
         server_name, alpn_protocol, ja3, version, client_cipher_suites, client_extensions,
@@ -5148,7 +5248,7 @@ pub(super) mod giganto_field_mapping {
         new_file_name, deleted, encrypted, continued, previous_session_id, server_guid,
     });
     network!(nfs: Nfs {
-        read_files, write_files,
+        read_files, write_files, part,
     });
     network!(bootp: Bootp {
         op, htype, hops, xid, ciaddr, yiaddr, siaddr, giaddr, chaddr, sname, file,
@@ -6461,9 +6561,12 @@ mod bincode_tests {
                     origin_fields(&body.origin),
                 )),
                 RawEventBody::Dns(body) => encode(&(&body.edns, origin_fields(&body.origin))),
-                RawEventBody::Http(body) => {
-                    encode(&(&body.pragma, &body.file_sha256, origin_fields(&body.origin)))
-                }
+                RawEventBody::Http(body) => encode(&(
+                    &body.pragma,
+                    &body.file_sha256,
+                    body.omitted_files,
+                    origin_fields(&body.origin),
+                )),
                 RawEventBody::Rdp(body) => encode(&(&body.cookie, origin_fields(&body.origin))),
                 RawEventBody::Smtp(body) => encode(&(
                     &body.state,
@@ -6475,7 +6578,12 @@ mod bincode_tests {
                 RawEventBody::Ssh(body) => {
                     encode(&(&body.server_shka, origin_fields(&body.origin)))
                 }
-                RawEventBody::DceRpc(body) => encode(&(&body.request, origin_fields(&body.origin))),
+                RawEventBody::DceRpc(body) => encode(&(
+                    &body.request,
+                    body.omitted_contexts,
+                    body.omitted_requests,
+                    origin_fields(&body.origin),
+                )),
                 RawEventBody::Ftp(body) => {
                     let commands: Vec<_> = body
                         .commands
@@ -6498,20 +6606,30 @@ mod bincode_tests {
                             )
                         })
                         .collect();
-                    encode(&(&body.password, commands, origin_fields(&body.origin)))
+                    encode(&(
+                        &body.password,
+                        commands,
+                        body.part,
+                        origin_fields(&body.origin),
+                    ))
                 }
-                RawEventBody::Mqtt(body) => {
-                    encode(&(&body.suback_reason, origin_fields(&body.origin)))
-                }
-                RawEventBody::Ldap(body) => {
-                    encode(&(&body.argument, &body.times, origin_fields(&body.origin)))
-                }
+                RawEventBody::Mqtt(body) => encode(&(
+                    &body.suback_reason,
+                    body.omitted_subscriptions,
+                    origin_fields(&body.origin),
+                )),
+                RawEventBody::Ldap(body) => encode(&(
+                    &body.argument,
+                    &body.times,
+                    body.omitted_operations,
+                    origin_fields(&body.origin),
+                )),
                 RawEventBody::Tls(body) => {
                     encode(&(body.last_alert, &body.ja4, origin_fields(&body.origin)))
                 }
                 RawEventBody::Smb(body) => smb_fields(body),
                 RawEventBody::Nfs(body) => {
-                    encode(&(&body.write_files, origin_fields(&body.origin)))
+                    encode(&(&body.write_files, body.part, origin_fields(&body.origin)))
                 }
                 RawEventBody::Bootp(body) => encode(&(&body.file, origin_fields(&body.origin))),
                 RawEventBody::Dhcp(body) => encode(&(&body.options, origin_fields(&body.origin))),
@@ -6673,7 +6791,7 @@ mod bincode_tests {
             let upstream: giganto_client::ingest::network::Arp =
                 serde_json::from_str(&serde_json::to_string(&arp).expect("serializes"))
                     .expect("upstream reads ARP");
-            assert_eq!(encode(&upstream), expected, "tag 0.39.0 field order");
+            assert_eq!(encode(&upstream), expected, "tag 0.41.0 field order");
             let body = RawEventBody::Arp(arp);
             let mut bytes = vec![44];
             bytes.extend(expected);
