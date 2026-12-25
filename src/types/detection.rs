@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use uuid::Uuid;
 
+use super::network_series::decode_network_series;
 use super::raw_event::{EndpointHeader, HostStateValue, NetStateSource, OsFamily};
 use super::{EventCategory, RawEventBody, RawEventKind};
 
@@ -135,8 +136,10 @@ pub enum DetectionModel {
     ///
     /// A time series is one internal IP's series of a time-series generation
     /// policy, identified as `<policy id>/<IP>`
-    /// ([`WindowOutlierDetail::time_series_id`]). Every producer follows this
-    /// contract:
+    /// ([`WindowOutlierDetail::time_series_id`]). This model does not judge the
+    /// series of customer networks, those of a policy with
+    /// [`GroupByUnit::OwnedNetwork`](super::GroupByUnit::OwnedNetwork). Every
+    /// producer follows this contract:
     ///
     /// - One detection event per window of a time series that falls in no
     ///   cluster of the round, carrying a [`Detail::WindowOutlier`].
@@ -445,9 +448,10 @@ pub enum DetectionModel {
     ///
     /// A time series is one internal IP's series of a time-series generation
     /// policy, identified as `<policy id>/<IP>`, as for
-    /// [`WindowOutlier`](Self::WindowOutlier). A slot's end is its start +
-    /// slot size − 1 ns, and a window's end is its start + window size − 1
-    /// ns. Every producer follows this contract:
+    /// [`WindowOutlier`](Self::WindowOutlier), and not that of a customer
+    /// network. A slot's end is its start + slot size − 1 ns, and a window's
+    /// end is its start + window size − 1 ns. Every producer follows this
+    /// contract:
     ///
     /// - One detection event per cluster created in the round, in that round
     ///   only, carrying a [`Detail::WindowClusterNovelty`]. The detections a
@@ -512,31 +516,44 @@ pub enum DetectionModel {
     ///   the representative IP, so a slot of `top_slots` can lie outside it.
     /// - `score` is [`distance`](WindowClusterShiftDetail::distance).
     WindowClusterShift = 42,
-    /// A host whose values deviate from its usual values for the time of the
-    /// week.
+    /// A host or a customer network whose values deviate from its usual values
+    /// for the time of the week.
     ///
-    /// The time series, slots and windows are those of
-    /// [`WindowOutlier`](Self::WindowOutlier). A **host** is an IP, or a
-    /// device in a detection judged by device, one with a
-    /// [`device_history`](TimeOfWeekDeviationDetail::device_history). The
-    /// values are those of the IP's time series, or those of the device, summed
-    /// over the time series of its IPs that are in the sum. Every producer
-    /// follows this contract, and [`DeviceHistory`] defines the terms for a
-    /// detection judged by device:
+    /// The slots and windows are those of
+    /// [`WindowOutlier`](Self::WindowOutlier), and so are the time series of a
+    /// policy that splits by IP. A policy with
+    /// [`GroupByUnit::OwnedNetwork`](super::GroupByUnit::OwnedNetwork) has one
+    /// time series per customer network instead, identified as
+    /// `<policy id>/net:<encoded name>`
+    /// ([`encode_network_series`](super::encode_network_series)). A detection
+    /// about such a series is a **network detection**: its primary subject is a
+    /// [`PrimarySubject::Network`]. Every other one is a **host detection**. A
+    /// **host** is an IP, or a device in a detection judged by device, one with
+    /// a [`device_history`](TimeOfWeekDeviationDetail::device_history). A
+    /// network detection is never judged by device. The values are those of the
+    /// IP's or the network's time series, or those of the device, summed over
+    /// the time series of its IPs that are in the sum. Every producer follows
+    /// this contract, and [`DeviceHistory`] defines the terms for a detection
+    /// judged by device:
     ///
-    /// - At most one detection event per policy, host and window, carrying a
-    ///   [`Detail::TimeOfWeekDeviation`]. The detections a per-window,
+    /// - At most one detection event per policy, host or network, and window,
+    ///   carrying a [`Detail::TimeOfWeekDeviation`]. The detections a per-window,
     ///   per-policy output cap cuts are counted in
     ///   [`truncated`](TimeOfWeekDeviationDetail::truncated).
     /// - `category` is `None`, and `raw_event_kind` is the kind the time
     ///   series counts.
     /// - `sensor` is filled by `REview` on receipt from the series' policy:
     ///   its single sensor, otherwise `None`. Engines send the same value.
-    /// - The target is [`Target::Subject`] with `primary`
+    /// - The target of a host detection is [`Target::Subject`] with `primary`
     ///   [`PrimarySubject::Host`] `{ ip, role }` and no `related_ips`. `ip`
     ///   is the IP part of `time_series_id`, the representative IP when judged
     ///   by device, and `role` is the threat role of the series' time-series
     ///   type.
+    /// - The target of a network detection is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Network`] `{ customer, name, role }` and no
+    ///   `related_ips`. `customer` is the policy's customer, `name` is the
+    ///   network's stored name, not the encoded one in `time_series_id`, and
+    ///   `role` is the threat role of the series' time-series type.
     /// - A slot's score, and the day total's, is −log10 of a
     ///   negative-binomial tail probability, capped at 300. `score` is the
     ///   larger of the top slot's score and
@@ -548,11 +565,18 @@ pub enum DetectionModel {
     ///   earlier slot. For [`DeviationBasis::DayTotal`], `time` is the window
     ///   start, or, judged by device, the start of the first slot in the cut
     ///   time window where the representative IP has a value above 0.
-    /// - Judged by IP, `window` is the run of consecutive deviating slots
-    ///   containing the highest-scoring slot for [`DeviationBasis::Slot`], and
-    ///   the whole window for [`DeviationBasis::DayTotal`]. Judged by device,
-    ///   it is that time window cut to the device's occupancies of the
-    ///   representative IP.
+    /// - Judged by IP, or for a network detection, `window` is the run of
+    ///   consecutive deviating slots containing the highest-scoring slot for
+    ///   [`DeviationBasis::Slot`], and the whole window for
+    ///   [`DeviationBasis::DayTotal`]. Judged by device, it is that time window
+    ///   cut to the device's occupancies of the representative IP.
+    /// - In the detail of a network detection,
+    ///   [`day_total`](TimeOfWeekDeviationDetail::day_total) is `Some` for every
+    ///   series type,
+    ///   [`co_deviating_hosts`](TimeOfWeekDeviationDetail::co_deviating_hosts)
+    ///   counts networks,
+    ///   [`pcap_truncated`](TimeOfWeekDeviationDetail::pcap_truncated) is `None`
+    ///   because no packets are requested, and `device_history` is `None`.
     TimeOfWeekDeviation = 43,
     /// A host active in a window after 14 idle completed windows.
     ///
@@ -659,7 +683,7 @@ pub struct DetectionEvent {
     /// | Detection | `site` |
     /// | --- | --- |
     /// | About one network raw event | The site of that record |
-    /// | Network detection that groups raw events | The site the group was counted for. It can be present while `origin` is `None` because channels of one site are mixed |
+    /// | Detection from network records that groups raw events, other than a time series detection | The site the group was counted for. It can be present while `origin` is `None` because channels of one site are mixed |
     /// | Time series detection whose subject is not a cluster | The policy's site in effect at the end of the window. `None` when the map has no such policy |
     /// | [`DetectionModel::SourceConcentratedOutlier`] | The site it was counted for |
     /// | Detection whose subject is a cluster | `None` |
@@ -731,10 +755,14 @@ pub enum PrimarySubject {
     /// The sensor named by the event's `sensor`.
     Sensor,
     /// A customer network.
+    ///
+    /// Of the time-series detection models, only
+    /// [`DetectionModel::TimeOfWeekDeviation`] has such a subject.
     Network {
         /// The customer's id.
         customer: u32,
-        /// The network's name.
+        /// The network's name as stored, never the encoded form a time series
+        /// ID carries.
         name: String,
         /// Whether the network causes or suffers the threat.
         role: ThreatRole,
@@ -914,7 +942,11 @@ impl Detail {
     /// detail carries one.
     ///
     /// Receivers use it to find the time-series generation policy behind a
-    /// time-series detection: the id is `<policy id>/<IP>`. It is `Some` for
+    /// time-series detection: the id is `<policy id>/<IP>`, or
+    /// `<policy id>/net:<encoded name>` for a [`Detail::TimeOfWeekDeviation`]
+    /// about a customer network, whose name
+    /// [`decode_network_series`](super::decode_network_series) reads from the
+    /// part after the first `/`. It is `Some` for
     /// [`Detail::WindowOutlier`], [`Detail::WindowClusterNovelty`] (the
     /// representative window's series), [`Detail::WindowClusterShift`],
     /// [`Detail::TimeOfWeekDeviation`] and [`Detail::TimeSeriesFirstSeen`],
@@ -2039,13 +2071,22 @@ pub struct WindowClusterShiftDetail {
 ///
 /// With a [`device_history`](Self::device_history), the host is a device, and
 /// every value, usual value and slot is that of the device, summed over the
-/// IPs whose values are in the sum (see [`DeviceHistory`]).
+/// IPs whose values are in the sum (see [`DeviceHistory`]). In a network
+/// detection, one whose primary subject is a [`PrimarySubject::Network`], they
+/// are those of the network.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeOfWeekDeviationDetail {
-    /// The time series of the primary subject's IP, `<policy id>/<IP>`, with
-    /// the IP in the form Rust's [`IpAddr`] `Display` prints. With a
+    /// The time series of the primary subject.
+    ///
+    /// For a host detection it is that of the subject's IP, `<policy id>/<IP>`,
+    /// with the IP in the form Rust's [`IpAddr`] `Display` prints. With a
     /// `device_history`, it names the representative IP only, while the values
     /// are the device's.
+    ///
+    /// For a network detection it is `<policy id>/net:<encoded name>`, whose
+    /// part after the `/` is what
+    /// [`encode_network_series`](super::encode_network_series) returns for the
+    /// subject's `name`.
     pub time_series_id: String,
     /// The start of the window that deviates. It is the start of the window
     /// also when the detection's time window is cut.
@@ -2071,10 +2112,12 @@ pub struct TimeOfWeekDeviationDetail {
     pub slots: Vec<DeviatingSlot>,
     /// The number of all deviating slots of the window.
     pub slot_count: u32,
-    /// The window's day total; `Some` only for `sum_orig_bytes` and
-    /// `sum_resp_bytes` series.
+    /// The window's day total. For a host detection, `Some` only for
+    /// `sum_orig_bytes` and `sum_resp_bytes` series; for a network detection,
+    /// `Some` for every series type.
     pub day_total: Option<DayTotal>,
-    /// The number of other hosts that qualified in the same slot
+    /// The number of other hosts, or of other networks for a network
+    /// detection, that qualified in the same slot
     /// ([`DeviationBasis::Slot`]) or on the same day total
     /// ([`DeviationBasis::DayTotal`]), counted before the output cap. With
     /// a `device_history`, a host is a device, or an IP without a known device.
@@ -2085,15 +2128,30 @@ pub struct TimeOfWeekDeviationDetail {
     pub truncated: u64,
     /// The number of sessions in the detection's time window that were not
     /// requested as PCAP because of the PCAP request cap; `None` when the
-    /// session lookup failed.
+    /// session lookup failed, and always for a network detection, for which no
+    /// packets are requested.
     ///
     /// With a `device_history`, the sessions counted are those of all the
     /// summed IPs inside the device's occupancies, over the time window before
     /// the cut.
     pub pcap_truncated: Option<u64>,
     /// What a detection judged by device says about the device. `None` for a
-    /// detection judged by IP, so always for a customer with DAI off.
+    /// detection judged by IP, so always for a customer with DAI off, and
+    /// always `None` for a network detection.
     pub device_history: Option<DeviceHistory>,
+    /// The last time before the window, and at most 35 days before
+    /// [`window_start`](Self::window_start), at which the set of addresses
+    /// counted for the network of a network detection changed; `None` when
+    /// there was no such change.
+    ///
+    /// Engines always send `None`, and `REview` fills it on receipt. It is
+    /// always `None` for a host detection. This crate does not check it.
+    #[serde(
+        default,
+        serialize_with = "jiff::fmt::serde::timestamp::nanosecond::optional::serialize",
+        deserialize_with = "deserialize_optional_nanosecond"
+    )]
+    pub range_changed: Option<jiff::Timestamp>,
 }
 
 /// The judgement that decided a [`TimeOfWeekDeviationDetail`]'s score.
@@ -2118,7 +2176,7 @@ pub enum DeviationHistory {
 /// A slot of a [`TimeOfWeekDeviationDetail`]'s window that deviates from its
 /// usual values.
 ///
-/// The values are those of the IP, or, with a
+/// The values are those of the IP or the network, or, with a
 /// [`device_history`](TimeOfWeekDeviationDetail::device_history), those of the
 /// device, summed over the summed IPs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2134,9 +2192,10 @@ pub struct DeviatingSlot {
     pub score: f64,
 }
 
-/// The day total of a [`TimeOfWeekDeviationDetail`]'s window: that of the IP,
-/// or, with a [`device_history`](TimeOfWeekDeviationDetail::device_history),
-/// that of the device, summed over the summed IPs.
+/// The day total of a [`TimeOfWeekDeviationDetail`]'s window: that of the IP
+/// or the network, or, with a
+/// [`device_history`](TimeOfWeekDeviationDetail::device_history), that of the
+/// device, summed over the summed IPs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DayTotal {
     /// The window's total.
@@ -2211,7 +2270,9 @@ pub struct TimeSeriesFirstSeenDetail {
 /// [`TimeSeriesFirstSeenDetail`] carries it when the engine compared the
 /// window with the history of the device that used the IP, and not with that of
 /// the IP. A detection judged by IP carries none, so none does for a customer
-/// with DAI (device and account identification) off.
+/// with DAI (device and account identification) off. A
+/// [`TimeOfWeekDeviation`](DetectionModel::TimeOfWeekDeviation) detection about
+/// a customer network carries none either.
 ///
 /// It only explains the detection. It is what the manager answered to the
 /// [`DeviceOccupancyRequest`](super::DeviceOccupancyRequest) when the engine
@@ -2228,9 +2289,10 @@ pub struct TimeSeriesFirstSeenDetail {
 /// [`WindowClusterShift`](DetectionModel::WindowClusterShift),
 /// [`TimeOfWeekDeviation`](DetectionModel::TimeOfWeekDeviation) and
 /// [`TimeSeriesFirstSeen`](DetectionModel::TimeSeriesFirstSeen) use these
-/// terms. For one judged by IP, nothing here applies. An **occupancy**, a time
-/// range in which the device used one IP, and its `bound` and `shared_adapter`
-/// marks are those of [`Occupancy`](super::Occupancy).
+/// terms. For one judged by IP or about a customer network, nothing here
+/// applies. An **occupancy**, a time range in which the device used one IP, and
+/// its `bound` and `shared_adapter` marks are those of
+/// [`Occupancy`](super::Occupancy).
 ///
 /// **Host.** A host in the counts
 /// ([`co_deviating_hosts`](TimeOfWeekDeviationDetail::co_deviating_hosts),
@@ -2402,25 +2464,32 @@ impl DetectionEvent {
     ///     [`Detail::WindowClusterShift`], [`Detail::TimeOfWeekDeviation`] or
     ///     [`Detail::TimeSeriesFirstSeen`]: the target is [`Target::Subject`]
     ///     with a [`PrimarySubject::Cluster`] primary subject for
-    ///     `WindowClusterNovelty` and a [`PrimarySubject::Host`] one for the
-    ///     other three; `top_slots` has at most 3 entries and `slots` at most
-    ///     12; a `TimeOfWeekDeviation` has a nonempty `slots` or a
-    ///     `day_total` whose `score` is `Some`; and `time_series_id` contains
-    ///     `/`, the part after the first `/` parses as an [`IpAddr`], and,
-    ///     when the primary subject is a [`PrimarySubject::Host`], that address
-    ///     equals the subject's `ip`. The part before `/` is not checked. In a
-    ///     detection judged by device, one with a `device_history`, both name
-    ///     the device's representative IP, while the values can be those of
-    ///     several IPs (see [`DeviceHistory`]). A `device_history` has at most
+    ///     `WindowClusterNovelty`, a [`PrimarySubject::Host`] one for the
+    ///     other three, or, for `TimeOfWeekDeviation` only, a
+    ///     [`PrimarySubject::Network`] one; `top_slots` has at most 3 entries
+    ///     and `slots` at most 12; a `TimeOfWeekDeviation` has a nonempty
+    ///     `slots` or a `day_total` whose `score` is `Some`; and
+    ///     `time_series_id` contains `/`. For a cluster or host subject, the
+    ///     part after the first `/` parses as an [`IpAddr`], and that address
+    ///     equals the subject's `ip` when it is a host. For a network subject,
+    ///     `related_ips` is empty, and the name that
+    ///     [`decode_network_series`](super::decode_network_series) reads from
+    ///     that part is exactly the subject's `name`; its `customer` and `role`
+    ///     are not checked. The part before `/` is not checked. In a
+    ///     detection judged by device, one with a `device_history`, the
+    ///     subject's `ip` and `time_series_id` both name the device's
+    ///     representative IP, while the values can be those of several IPs
+    ///     (see [`DeviceHistory`]). A `device_history` has at most
     ///     [`MAX_OTHER_IPS`] `other_ips`; nothing else about it is checked.
     ///     Rule 15 does not cover these four details, so this rule reports
     ///     their target checks too.
     ///
-    /// It accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
-    /// subjects: whether to take those depends on the connection and request,
-    /// which the receiver checks. A [`PrimarySubject::Endpoint`] subject falls
-    /// under none of rules 3, 8 and 9; rules 4 to 6 apply to it as to every
-    /// subject.
+    /// Where rules 10, 15 and 16 do not name the subjects a detail allows, it
+    /// accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
+    /// subjects. For every detail, whether to take those depends on the
+    /// connection and request, which the receiver checks. A
+    /// [`PrimarySubject::Endpoint`] subject falls under none of rules 3, 8 and
+    /// 9; rules 4 to 6 apply to it as to every subject.
     ///
     /// [`WindowsEventLog`]: super::raw_event::WindowsEventLog
     /// [`Journald`]: super::raw_event::Journald
@@ -2633,15 +2702,23 @@ fn validate_time_series_detail(
         _ => None,
     };
     let detection_model = detail.detection_model();
-    let Target::Subject { primary, .. } = target else {
+    let Target::Subject {
+        primary,
+        related_ips,
+        ..
+    } = target
+    else {
         return Err(TimeSeriesDetailViolation::NotSubjectTarget { detection_model });
     };
-    let cluster_subject = detection_model == DetectionModel::WindowClusterNovelty;
-    let host = match primary {
-        PrimarySubject::Cluster { .. } if cluster_subject => None,
-        PrimarySubject::Host { ip, .. } if !cluster_subject => Some(*ip),
-        _ => return Err(TimeSeriesDetailViolation::WrongPrimarySubject { detection_model }),
+    let allowed = match primary {
+        PrimarySubject::Cluster { .. } => detection_model == DetectionModel::WindowClusterNovelty,
+        PrimarySubject::Host { .. } => detection_model != DetectionModel::WindowClusterNovelty,
+        PrimarySubject::Network { .. } => detection_model == DetectionModel::TimeOfWeekDeviation,
+        PrimarySubject::Sensor | PrimarySubject::Endpoint { .. } => false,
     };
+    if !allowed {
+        return Err(TimeSeriesDetailViolation::WrongPrimarySubject { detection_model });
+    }
     if top_slots > MAX_TOP_SLOTS {
         return Err(TimeSeriesDetailViolation::TooManyTopSlots { count: top_slots });
     }
@@ -2664,18 +2741,35 @@ fn validate_time_series_detail(
     {
         return Err(TimeSeriesDetailViolation::NoDeviation);
     }
-    let Some((_, ip)) = time_series_id.split_once('/') else {
+    if matches!(primary, PrimarySubject::Network { .. }) && !related_ips.is_empty() {
+        return Err(TimeSeriesDetailViolation::NetworkWithRelatedIps {
+            count: related_ips.len(),
+        });
+    }
+    let Some((_, series)) = time_series_id.split_once('/') else {
         return Err(TimeSeriesDetailViolation::TimeSeriesIdWithoutSlash);
     };
-    let Ok(ip) = ip.parse::<IpAddr>() else {
+    if let PrimarySubject::Network { name, .. } = primary {
+        let Some(time_series_network) = decode_network_series(series) else {
+            return Err(TimeSeriesDetailViolation::TimeSeriesIdWithoutNetwork);
+        };
+        if time_series_network != *name {
+            return Err(TimeSeriesDetailViolation::TimeSeriesNetworkMismatch {
+                time_series_network,
+                network: name.clone(),
+            });
+        }
+        return Ok(());
+    }
+    let Ok(ip) = series.parse::<IpAddr>() else {
         return Err(TimeSeriesDetailViolation::TimeSeriesIdWithoutIp);
     };
-    if let Some(host) = host
-        && ip != host
+    if let PrimarySubject::Host { ip: host, .. } = primary
+        && ip != *host
     {
         return Err(TimeSeriesDetailViolation::TimeSeriesIpMismatch {
             time_series_ip: ip,
-            host,
+            host: *host,
         });
     }
     Ok(())
@@ -2953,8 +3047,9 @@ pub enum TimeSeriesDetailViolation {
         detection_model: DetectionModel,
     },
     /// The primary subject is not a [`PrimarySubject::Cluster`] for a
-    /// [`Detail::WindowClusterNovelty`], or not a [`PrimarySubject::Host`]
-    /// for any of the other three details.
+    /// [`Detail::WindowClusterNovelty`], not a [`PrimarySubject::Host`] or
+    /// [`PrimarySubject::Network`] for a [`Detail::TimeOfWeekDeviation`], or
+    /// not a [`PrimarySubject::Host`] for either of the other two details.
     WrongPrimarySubject {
         /// The model the event's `detail` belongs to.
         detection_model: DetectionModel,
@@ -2978,9 +3073,16 @@ pub enum TimeSeriesDetailViolation {
     /// A [`Detail::TimeOfWeekDeviation`] has no deviating slot and no day
     /// total with a score.
     NoDeviation,
+    /// The primary subject is a [`PrimarySubject::Network`], and there are
+    /// `related_ips`.
+    NetworkWithRelatedIps {
+        /// The number of related IPs.
+        count: usize,
+    },
     /// `time_series_id` contains no `/`.
     TimeSeriesIdWithoutSlash,
-    /// The part of `time_series_id` after the first `/` is not an IP address.
+    /// The primary subject is not a [`PrimarySubject::Network`], and the part
+    /// of `time_series_id` after the first `/` is not an IP address.
     TimeSeriesIdWithoutIp,
     /// The IP in `time_series_id` differs from the host's IP.
     TimeSeriesIpMismatch {
@@ -2988,6 +3090,17 @@ pub enum TimeSeriesDetailViolation {
         time_series_ip: IpAddr,
         /// The primary subject's host IP.
         host: IpAddr,
+    },
+    /// The primary subject is a [`PrimarySubject::Network`], and
+    /// [`decode_network_series`](super::decode_network_series) refuses the part
+    /// of `time_series_id` after the first `/`.
+    TimeSeriesIdWithoutNetwork,
+    /// The network name in `time_series_id` differs from the network's name.
+    TimeSeriesNetworkMismatch {
+        /// The name read from `time_series_id`.
+        time_series_network: String,
+        /// The primary subject's network name.
+        network: String,
     },
 }
 
@@ -2998,10 +3111,10 @@ impl fmt::Display for TimeSeriesDetailViolation {
                 write!(f, "a {detection_model:?} detail requires a subject target")
             }
             Self::WrongPrimarySubject { detection_model } => {
-                let subject = if *detection_model == DetectionModel::WindowClusterNovelty {
-                    "cluster"
-                } else {
-                    "host"
+                let subject = match detection_model {
+                    DetectionModel::WindowClusterNovelty => "cluster",
+                    DetectionModel::TimeOfWeekDeviation => "host or network",
+                    _ => "host",
                 };
                 write!(
                     f,
@@ -3021,6 +3134,10 @@ impl fmt::Display for TimeSeriesDetailViolation {
             Self::NoDeviation => f.write_str(
                 "a TimeOfWeekDeviation detail requires a deviating slot or a scored day total",
             ),
+            Self::NetworkWithRelatedIps { count } => write!(
+                f,
+                "a network primary subject allows no related IPs, but there are {count}"
+            ),
             Self::TimeSeriesIdWithoutSlash => f.write_str("time_series_id contains no '/'"),
             Self::TimeSeriesIdWithoutIp => {
                 f.write_str("the part of time_series_id after '/' is not an IP address")
@@ -3031,6 +3148,17 @@ impl fmt::Display for TimeSeriesDetailViolation {
             } => write!(
                 f,
                 "time_series_id IP {time_series_ip} differs from the host IP {host}"
+            ),
+            Self::TimeSeriesIdWithoutNetwork => {
+                f.write_str("the part of time_series_id after '/' is not an encoded network name")
+            }
+            Self::TimeSeriesNetworkMismatch {
+                time_series_network,
+                network,
+            } => write!(
+                f,
+                "time_series_id network {time_series_network:?} differs from the network \
+                 {network:?}"
             ),
         }
     }
@@ -4871,7 +4999,7 @@ mod tests {
 
     /// A [`TimeOfWeekDeviationDetail`] of the series of [`host`]'s IP on its
     /// top slot, with two deviating slots, a scored day total and every
-    /// `Option` but `device_history` `Some`.
+    /// `Option` but `device_history` and `range_changed` `Some`.
     pub(super) fn time_of_week_deviation() -> TimeOfWeekDeviationDetail {
         TimeOfWeekDeviationDetail {
             time_series_id: "7/192.0.2.9".to_string(),
@@ -4898,7 +5026,54 @@ mod tests {
             truncated: 3,
             pcap_truncated: Some(250),
             device_history: None,
+            range_changed: None,
         }
+    }
+
+    /// The primary subject of a network detection about the network `name`.
+    fn network(name: &str) -> PrimarySubject {
+        PrimarySubject::Network {
+            customer: 2,
+            name: name.to_string(),
+            role: ThreatRole::Actor,
+        }
+    }
+
+    /// The details of a network detection about the network `name`, built per
+    /// the producer contract: one decided by a slot, and one decided by the day
+    /// total. The second has `range_changed`, as `REview` fills it.
+    pub(super) fn network_deviations(name: &str) -> [TimeOfWeekDeviationDetail; 2] {
+        let slot = TimeOfWeekDeviationDetail {
+            time_series_id: format!("7/{}", crate::types::encode_network_series(name)),
+            pcap_truncated: None,
+            ..time_of_week_deviation()
+        };
+        let day_total = TimeOfWeekDeviationDetail {
+            basis: DeviationBasis::DayTotal,
+            value: 900.0,
+            usual_max: 400.0,
+            usual_mean: 300.0,
+            slots: Vec::new(),
+            slot_count: 0,
+            range_changed: Some(at(NANOS - 1_728_000_000_000_000)),
+            ..slot.clone()
+        };
+        [slot, day_total]
+    }
+
+    /// Returns a network detection about the network `name` with `detail`.
+    pub(super) fn network_event(name: &str, detail: TimeOfWeekDeviationDetail) -> DetectionEvent {
+        let mut event = event_with(Detail::TimeOfWeekDeviation(detail));
+        if let Target::Subject {
+            primary,
+            related_ips,
+            ..
+        } = &mut event.target
+        {
+            *primary = network(name);
+            related_ips.clear();
+        }
+        event
     }
 
     /// A [`TimeSeriesFirstSeenDetail`] of the series of [`host`]'s IP, with
@@ -4950,7 +5125,8 @@ mod tests {
     }
 
     /// Returns one detail per time-series detection model, in model order,
-    /// each with every `Option` but `device_history` `Some`.
+    /// each with every `Option` but `device_history` and `range_changed`
+    /// `Some`.
     pub(super) fn time_series_details() -> [Detail; 4] {
         [
             Detail::WindowClusterNovelty(window_cluster_novelty()),
@@ -5105,7 +5281,7 @@ mod tests {
             ),
             (
                 Detail::TimeOfWeekDeviation(time_of_week_deviation()),
-                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[{"slot_start":1773586804120000000,"value":40.0,"usual_max":2.0,"score":12.5},{"slot_start":1773586864120000000,"value":30.0,"usual_max":2.0,"score":8.0}],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":6.0},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250,"device_history":null}}"#,
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[{"slot_start":1773586804120000000,"value":40.0,"usual_max":2.0,"score":12.5},{"slot_start":1773586864120000000,"value":30.0,"usual_max":2.0,"score":8.0}],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":6.0},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250,"device_history":null,"range_changed":null}}"#,
             ),
             (
                 Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
@@ -5121,7 +5297,7 @@ mod tests {
                     pcap_truncated: None,
                     ..time_of_week_deviation()
                 }),
-                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"DayTotal","history":"WeekdayOrWeekend","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":null},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":null,"device_history":null}}"#,
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"DayTotal","history":"WeekdayOrWeekend","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":{"value":900.0,"usual_max":400.0,"usual_mean":300.0,"score":null},"co_deviating_hosts":7,"truncated":3,"pcap_truncated":null,"device_history":null,"range_changed":null}}"#,
             ),
             (
                 Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
@@ -5129,7 +5305,7 @@ mod tests {
                     day_total: None,
                     ..time_of_week_deviation()
                 }),
-                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":null,"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250,"device_history":null}}"#,
+                r#"{"TimeOfWeekDeviation":{"time_series_id":"7/192.0.2.9","window_start":1773586804120000000,"basis":"Slot","history":"SameWeekday","history_windows":3,"value":40.0,"usual_max":2.0,"usual_mean":1.0,"usual_std_dev":0.5,"slots":[],"slot_count":5,"day_total":null,"co_deviating_hosts":7,"truncated":3,"pcap_truncated":250,"device_history":null,"range_changed":null}}"#,
             ),
             (
                 Detail::TimeSeriesFirstSeen(time_series_first_seen()),
@@ -5153,9 +5329,11 @@ mod tests {
     }
 
     /// The device history is the last field of the three details, in JSON as in
-    /// the declaration, and JSON without the field reads as `None`.
+    /// the declaration, but for the `range_changed` of a
+    /// [`TimeOfWeekDeviationDetail`], and JSON without the field reads as
+    /// `None`.
     #[test]
-    fn device_history_is_the_last_json_field_and_defaults_to_none() {
+    fn device_history_is_a_trailing_json_field_and_defaults_to_none() {
         let history = DeviceHistory {
             other_ips: vec![
                 IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)),
@@ -5166,28 +5344,217 @@ mod tests {
         };
         let present = concat!(
             r#","device_history":{"other_ips":["192.0.2.7","2001:db8::10"],"#,
-            r#""other_ip_count":20,"shared_adapter":true}}}"#
+            r#""other_ip_count":20,"shared_adapter":true}"#
         );
-        let absent = r#","device_history":null}}"#;
+        let absent = r#","device_history":null"#;
         for (with, without) in details_with_device_history(Some(&history))
             .into_iter()
             .zip(details_with_device_history(None))
         {
             let json = serde_json::to_string(&with).expect("serializes");
-            let earlier = json.strip_suffix(present).expect("ends with the history");
+            let end = if matches!(with, Detail::TimeOfWeekDeviation(_)) {
+                r#","range_changed":null}}"#
+            } else {
+                "}}"
+            };
+            let earlier = json
+                .strip_suffix(end)
+                .and_then(|json| json.strip_suffix(present))
+                .expect("ends with the history");
             assert_eq!(
                 serde_json::from_str::<Detail>(&json).expect("deserializes"),
                 with
             );
             assert_eq!(
                 serde_json::to_string(&without).expect("serializes"),
-                format!("{earlier}{absent}")
+                format!("{earlier}{absent}{end}")
             );
             assert_eq!(
-                serde_json::from_str::<Detail>(&format!("{earlier}}}}}")).expect("deserializes"),
+                serde_json::from_str::<Detail>(&format!("{earlier}{end}")).expect("deserializes"),
                 without
             );
         }
+    }
+
+    /// `range_changed` is the last field of the detail, and JSON without the
+    /// field reads as `None`.
+    #[test]
+    fn range_changed_is_the_last_json_field_and_defaults_to_none() {
+        let detail = |range_changed| {
+            Detail::TimeOfWeekDeviation(TimeOfWeekDeviationDetail {
+                range_changed,
+                ..time_of_week_deviation()
+            })
+        };
+        let without = detail(None);
+        let json = serde_json::to_string(&without).expect("serializes");
+        let earlier = json
+            .strip_suffix(r#","range_changed":null}}"#)
+            .expect("ends with the field");
+        for (json, expected) in [
+            (json.clone(), without.clone()),
+            (format!("{earlier}}}}}"), without),
+            (
+                format!(r#"{earlier},"range_changed":1773586804120000000}}}}"#),
+                detail(Some(at(NANOS))),
+            ),
+            (
+                format!(r#"{earlier},"range_changed":-200000000000000000000}}}}"#),
+                detail(Some(at(-WIDE_NANOS))),
+            ),
+        ] {
+            let decoded = serde_json::from_str::<Detail>(&json).expect("deserializes");
+            assert_eq!(decoded, expected);
+            if json.contains("range_changed") {
+                assert_eq!(serde_json::to_string(&expected).expect("serializes"), json);
+            }
+        }
+    }
+
+    #[test]
+    fn network_detections_are_valid_and_round_trip_through_json() {
+        for name in ["office", "본사 1층/A(동)", "///", "100%", "192.0.2.9"] {
+            for detail in network_deviations(name) {
+                let event = network_event(name, detail);
+                assert_eq!(event.validate(), Ok(()), "{event:?}");
+                let json = serde_json::to_string(&event).expect("serializes");
+                assert_eq!(
+                    serde_json::from_str::<DetectionEvent>(&json).expect("deserializes"),
+                    event
+                );
+            }
+        }
+        // The part before `/`, the customer, the role and `range_changed` are
+        // not checked.
+        let [mut detail, _] = network_deviations("office");
+        detail.time_series_id = "/net:office".to_string();
+        detail.range_changed = Some(at(NANOS + 1));
+        let mut event = network_event("office", detail);
+        set_primary(
+            &mut event,
+            PrimarySubject::Network {
+                customer: u32::MAX,
+                name: "office".to_string(),
+                role: ThreatRole::Target,
+            },
+        );
+        assert_eq!(event.validate(), Ok(()));
+    }
+
+    #[test]
+    fn validate_rejects_network_detections_breaking_rule_16() {
+        use TimeSeriesDetailViolation::{
+            NetworkWithRelatedIps, NoDeviation, TimeSeriesIdWithoutIp, TimeSeriesIdWithoutNetwork,
+            TimeSeriesIdWithoutSlash, TimeSeriesNetworkMismatch, TooManySlots,
+        };
+        let name = "본사 A";
+        let [by_slot, by_day_total] = network_deviations(name);
+        let mut cases = Vec::new();
+        for (id, violation) in [
+            ("7/net:%EB%B3%B8%EC%82%AC%20a", Some("본사 a")),
+            ("7/net:A", Some("A")),
+            // An IP, and forms that building never gives.
+            ("7/192.0.2.9", None),
+            ("7/본사 A", None),
+            ("7/net:본사 A", None),
+            ("7/net:%eb%b3%b8%ec%82%ac%20A", None),
+            ("7/net:%EB%B3%B8%EC%82%AC%20%41", None),
+            ("7/net:%EB%B3%B8%EC%82%AC%2", None),
+            ("7/net:%EB%B3", None),
+            ("7/net:", None),
+            ("7/", None),
+            ("7//net:%EB%B3%B8%EC%82%AC%20A", None),
+        ] {
+            cases.push((
+                network_event(
+                    name,
+                    TimeOfWeekDeviationDetail {
+                        time_series_id: id.to_string(),
+                        ..by_slot.clone()
+                    },
+                ),
+                violation.map_or(TimeSeriesIdWithoutNetwork, |other| {
+                    TimeSeriesNetworkMismatch {
+                        time_series_network: other.to_string(),
+                        network: name.to_string(),
+                    }
+                }),
+            ));
+        }
+        cases.push((
+            network_event(
+                name,
+                TimeOfWeekDeviationDetail {
+                    time_series_id: "net:%EB%B3%B8%EC%82%AC%20A".to_string(),
+                    ..by_slot.clone()
+                },
+            ),
+            TimeSeriesIdWithoutSlash,
+        ));
+
+        let mut related = event_with(Detail::TimeOfWeekDeviation(by_slot.clone()));
+        set_primary(&mut related, network(name));
+        cases.push((related, NetworkWithRelatedIps { count: 1 }));
+
+        let too_many = TimeOfWeekDeviationDetail {
+            slots: (0..13)
+                .map(|index| deviating_slot(index * 300_000_000_000, 40.0, 12.5))
+                .collect(),
+            ..by_slot.clone()
+        };
+        cases.push((network_event(name, too_many), TooManySlots { count: 13 }));
+        let mut unscored = by_day_total;
+        if let Some(total) = &mut unscored.day_total {
+            total.score = None;
+        }
+        cases.push((network_event(name, unscored), NoDeviation));
+
+        // A host subject never has a network's ID.
+        for mut detail in time_series_details() {
+            *time_series_id_of(&mut detail) = by_slot.time_series_id.clone();
+            cases.push((event_with(detail), TimeSeriesIdWithoutIp));
+        }
+
+        for (event, violation) in cases {
+            assert_eq!(
+                assert_rule(&event, 16),
+                DetectionEventError::InvalidTimeSeriesDetail(violation),
+                "{event:?}"
+            );
+        }
+    }
+
+    /// Every other time-series model refuses a network subject, also with a
+    /// well-formed network ID and no related IPs.
+    #[test]
+    fn validate_rejects_a_network_subject_on_every_other_time_series_model() {
+        for mut detail in time_series_details() {
+            let detection_model = detail.detection_model();
+            if detection_model == DetectionModel::TimeOfWeekDeviation {
+                continue;
+            }
+            *time_series_id_of(&mut detail) = "7/net:office".to_string();
+            let mut event = event_with(detail);
+            if let Target::Subject { related_ips, .. } = &mut event.target {
+                related_ips.clear();
+            }
+            set_primary(&mut event, network("office"));
+            assert_eq!(
+                assert_rule(&event, 16),
+                DetectionEventError::InvalidTimeSeriesDetail(
+                    TimeSeriesDetailViolation::WrongPrimarySubject { detection_model }
+                )
+            );
+        }
+        let mut outlier = window_outlier_event(WindowOutlierDetail {
+            time_series_id: "7/net:office".to_string(),
+            ..window_outlier()
+        });
+        set_primary(&mut outlier, network("office"));
+        assert_eq!(
+            assert_rule(&outlier, 10),
+            DetectionEventError::InvalidWindowOutlier(WindowOutlierViolation::NotHostSubject)
+        );
     }
 
     #[test]
@@ -5206,6 +5573,7 @@ mod tests {
         deviation.window_start = wide;
         deviation.slots.truncate(1);
         deviation.slots[0].slot_start = negative;
+        deviation.range_changed = Some(negative);
         let mut first_seen = time_series_first_seen();
         first_seen.window_start = wide;
         first_seen.last_seen = Some(negative);
@@ -5230,6 +5598,7 @@ mod tests {
                 &[
                     r#""window_start":200000000000000000000,"#,
                     r#""slot_start":-200000000000000000000,"#,
+                    r#""range_changed":-200000000000000000000}"#,
                 ][..],
             ),
             (
@@ -5311,16 +5680,10 @@ mod tests {
 
             let wrong_subjects = if is_novelty {
                 vec![host(), PrimarySubject::Sensor, endpoint()]
+            } else if detection_model == DetectionModel::TimeOfWeekDeviation {
+                vec![cluster(), PrimarySubject::Sensor, endpoint()]
             } else {
-                vec![
-                    cluster(),
-                    PrimarySubject::Sensor,
-                    PrimarySubject::Network {
-                        customer: 2,
-                        name: "office".to_string(),
-                        role: ThreatRole::Actor,
-                    },
-                ]
+                vec![cluster(), PrimarySubject::Sensor, network("office")]
             };
             for subject in wrong_subjects {
                 let mut event = event_with(detail.clone());
@@ -5460,6 +5823,27 @@ mod tests {
                     detection_model: DetectionModel::WindowClusterShift,
                 },
                 "a WindowClusterShift detail requires a host primary subject",
+            ),
+            (
+                TimeSeriesDetailViolation::WrongPrimarySubject {
+                    detection_model: DetectionModel::TimeOfWeekDeviation,
+                },
+                "a TimeOfWeekDeviation detail requires a host or network primary subject",
+            ),
+            (
+                TimeSeriesDetailViolation::NetworkWithRelatedIps { count: 2 },
+                "a network primary subject allows no related IPs, but there are 2",
+            ),
+            (
+                TimeSeriesDetailViolation::TimeSeriesIdWithoutNetwork,
+                "the part of time_series_id after '/' is not an encoded network name",
+            ),
+            (
+                TimeSeriesDetailViolation::TimeSeriesNetworkMismatch {
+                    time_series_network: "lab".to_string(),
+                    network: "office".to_string(),
+                },
+                "time_series_id network \"lab\" differs from the network \"office\"",
             ),
             (
                 TimeSeriesDetailViolation::TooManyTopSlots { count: 4 },
@@ -8473,8 +8857,9 @@ mod bincode_tests {
         // Every detail variant appears, by its encoded tag; the three signature
         // events, two ARP/DHCP events, three indicator/agentic events, six
         // host events, four raw-event clustering events, two endpoint
-        // verdict/binary events and four time-series events follow it, then the
-        // two watchlist events that name a capture channel.
+        // verdict/binary events and four time-series events follow it, then a
+        // time-of-week deviation of a customer network and the two watchlist
+        // events that name a capture channel.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
@@ -8482,7 +8867,7 @@ mod bincode_tests {
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
         assert_eq!(
             appended,
-            (21..45).chain([0, 0]).map(Some).collect::<Vec<_>>()
+            (21..45).chain([43, 0, 0]).map(Some).collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
@@ -8567,15 +8952,15 @@ mod bincode_tests {
         deviation.extend(f(300.0));
         deviation.push(1);
         deviation.extend(f(6.0));
-        deviation.extend([7, 3, 1, 250, 0]);
+        deviation.extend([7, 3, 1, 250, 0, 0]);
         let mut deviation_unscored = deviation_head(1, 1);
         deviation_unscored.extend([0, 5, 1]);
         deviation_unscored.extend(f(900.0));
         deviation_unscored.extend(f(400.0));
         deviation_unscored.extend(f(300.0));
-        deviation_unscored.extend([0, 7, 3, 0, 0]);
+        deviation_unscored.extend([0, 7, 3, 0, 0, 0]);
         let mut deviation_without_total = deviation_head(0, 0);
-        deviation_without_total.extend([0, 5, 0, 7, 3, 1, 250, 0]);
+        deviation_without_total.extend([0, 5, 0, 7, 3, 1, 250, 0, 0]);
 
         let mut first_seen = id(44);
         first_seen.push(1);
@@ -8655,9 +9040,10 @@ mod bincode_tests {
     }
 
     /// The device history is the last bytes of the three details, after the
-    /// bytes of the earlier layout.
+    /// bytes of the earlier layout, but for the `range_changed` of a
+    /// [`TimeOfWeekDeviationDetail`].
     #[test]
-    fn device_history_is_the_last_field_of_three_details() {
+    fn device_history_is_a_trailing_field_of_three_details() {
         use super::tests::details_with_device_history;
         let history = DeviceHistory {
             other_ips: vec![
@@ -8677,11 +9063,54 @@ mod bincode_tests {
             .into_iter()
             .zip(details_with_device_history(None))
         {
+            let range_changed = matches!(with, Detail::TimeOfWeekDeviation(_)).then_some(0);
             let mut bytes = encode(&without);
+            if range_changed.is_some() {
+                assert_eq!(bytes.pop(), range_changed);
+            }
             assert_eq!(bytes.pop(), Some(0));
             bytes.extend(history_bytes);
+            bytes.extend(range_changed);
             assert_eq!(encode(&with), bytes, "{with:?}");
             assert_eq!(decode::<Detail>(&bytes), with);
+        }
+    }
+
+    /// `range_changed` is the last bytes of the detail, and only one byte when
+    /// it is `None`.
+    #[test]
+    fn range_changed_is_the_last_field_of_the_deviation_detail() {
+        use super::tests::time_of_week_deviation;
+        let without = time_of_week_deviation();
+        let bytes = encode(&without);
+        let (last, earlier) = bytes.split_last().expect("the detail has bytes");
+        assert_eq!(*last, 0);
+        assert_eq!(decode::<TimeOfWeekDeviationDetail>(&bytes), without);
+        for (nanos, nanos_bytes) in [
+            (NANOS, NANOS_BYTES.to_vec()),
+            (WIDE_NANOS, WIDE_NANOS_BYTES.to_vec()),
+        ] {
+            let with = TimeOfWeekDeviationDetail {
+                range_changed: Some(at(nanos)),
+                ..without.clone()
+            };
+            let mut expected = earlier.to_vec();
+            expected.push(1);
+            expected.extend(nanos_bytes);
+            assert_eq!(encode(&with), expected);
+            assert_eq!(decode::<TimeOfWeekDeviationDetail>(&expected), with);
+        }
+    }
+
+    #[test]
+    fn network_detections_round_trip_through_bincode() {
+        use super::tests::{network_deviations, network_event};
+        for name in ["office", "본사 1층/A(동)"] {
+            for detail in network_deviations(name) {
+                let event = network_event(name, detail);
+                assert_eq!(event.validate(), Ok(()));
+                assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+            }
         }
     }
 
@@ -8703,6 +9132,7 @@ mod bincode_tests {
         deviation.window_start = at(WIDE_NANOS);
         deviation.slots.truncate(1);
         deviation.slots[0].slot_start = at(WIDE_NANOS);
+        deviation.range_changed = Some(at(WIDE_NANOS));
         let mut first_seen = time_series_first_seen();
         first_seen.window_start = at(WIDE_NANOS);
         first_seen.last_seen = Some(at(WIDE_NANOS));
@@ -8710,7 +9140,7 @@ mod bincode_tests {
         for (detail, count) in [
             (Detail::WindowClusterNovelty(novelty), 2),
             (Detail::WindowClusterShift(shift), 2),
-            (Detail::TimeOfWeekDeviation(deviation), 2),
+            (Detail::TimeOfWeekDeviation(deviation), 3),
             (Detail::TimeSeriesFirstSeen(first_seen), 3),
         ] {
             let bytes = encode(&detail);

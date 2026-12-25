@@ -29,9 +29,11 @@ pub const MAX_DEVICE_OCCUPANCIES: usize = 1_000;
 /// A request for the devices that used some IPs in a window, and for what else
 /// these devices used.
 ///
-/// An engine keeps the history of a time series by IP. For a customer with DAI
-/// (device and account identification) on, it judges source-side series by
-/// device, and asks with this request which device used which IP when. An
+/// An engine keeps the history of a policy that splits its series by IP
+/// ([`GroupByUnit::Ip`](super::GroupByUnit::Ip)) by IP. For a customer with DAI
+/// (device and account identification) on, it judges source-side series of such
+/// a policy by device, and asks with this request which device used which IP
+/// when. The series of customer networks are never judged by device. An
 /// **occupancy** is a time range in which one device used one IP, as the
 /// manager derives it. A **window** and a **slot** are those of the time
 /// series policy, as for

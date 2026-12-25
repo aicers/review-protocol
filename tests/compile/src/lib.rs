@@ -723,6 +723,33 @@ pub fn device_history_schema(
     })
 }
 
+/// The networks of a time-series policy and the network part of a series ID need
+/// no optional feature.
+pub fn policy_network_series(
+    policy: &review_protocol::types::TimeSeriesGenerationPolicy,
+) -> Vec<Option<String>> {
+    use review_protocol::types::{
+        HostNetworkGroup, PolicyNetwork, TimeOfWeekDeviationDetail, TimeSeriesDetailViolation,
+        decode_network_series, encode_network_series,
+    };
+    let _: fn(&PolicyNetwork) -> (&str, &HostNetworkGroup) =
+        |network| (&network.name, &network.group);
+    let _ = |detail: &TimeOfWeekDeviationDetail| detail.range_changed.is_some();
+    let _ = [
+        TimeSeriesDetailViolation::NetworkWithRelatedIps { count: 1 },
+        TimeSeriesDetailViolation::TimeSeriesIdWithoutNetwork,
+        TimeSeriesDetailViolation::TimeSeriesNetworkMismatch {
+            time_series_network: String::new(),
+            network: String::new(),
+        },
+    ];
+    policy
+        .owned_networks
+        .iter()
+        .map(|network| decode_network_series(&encode_network_series(&network.name)))
+        .collect()
+}
+
 /// The device occupancy request, its answer and its limits need no optional
 /// feature.
 pub fn device_occupancy_schema(
