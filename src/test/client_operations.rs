@@ -444,6 +444,82 @@ async fn get_device_occupancies_default_is_not_supported() {
     .await;
 }
 
+/// Answers request 68 with the test list at the given index, or a refusal, and
+/// accepts the status reports of the test on request 69.
+struct ScenarioHandler(Option<usize>);
+
+#[async_trait::async_trait]
+impl crate::server::Handler for ScenarioHandler {
+    async fn get_detection_scenarios(
+        &self,
+        peer: &str,
+    ) -> Result<crate::types::DetectionScenarios, String> {
+        assert_eq!(peer, "test-peer");
+        self.0
+            .and_then(|index| crate::test::detection_scenarios().get(index).cloned())
+            .ok_or_else(|| "scenarios refused".to_string())
+    }
+
+    async fn report_scenario_status(
+        &self,
+        peer: &str,
+        report: &crate::types::ScenarioStatusReport,
+    ) -> Result<(), String> {
+        assert_eq!(peer, "test-peer");
+        if crate::test::scenario_status_reports().contains(report) {
+            Ok(())
+        } else {
+            Err("report rejected".to_string())
+        }
+    }
+}
+
+/// Request 68 delivers each list, the empty one included, and a refusal, through
+/// the runner to the engine.
+#[tokio::test]
+async fn get_detection_scenarios_returns_handler_reply() {
+    for (index, list) in crate::test::detection_scenarios().into_iter().enumerate() {
+        run_test_with(ScenarioHandler(Some(index)), |conn| async move {
+            assert_eq!(conn.get_detection_scenarios().await.unwrap(), list);
+        })
+        .await;
+    }
+    run_test_with(ScenarioHandler(None), |conn| async move {
+        assert_eq!(
+            rejection(conn.get_detection_scenarios().await.unwrap_err()),
+            "scenarios refused"
+        );
+    })
+    .await;
+}
+
+/// Request 69 delivers each report as sent, and a refusal reaches the engine.
+#[tokio::test]
+async fn report_scenario_status_returns_handler_reply() {
+    run_test_with(ScenarioHandler(None), |conn| async move {
+        for mut report in crate::test::scenario_status_reports() {
+            conn.report_scenario_status(&report).await.unwrap();
+            report.list_revision += 1;
+            assert_eq!(
+                rejection(conn.report_scenario_status(&report).await.unwrap_err()),
+                "report rejected"
+            );
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn detection_scenario_requests_default_is_not_supported() {
+    run_test_with(DefaultHandler, |conn| async move {
+        assert_not_supported(conn.get_detection_scenarios().await);
+        for report in crate::test::scenario_status_reports() {
+            assert_not_supported(conn.report_scenario_status(&report).await);
+        }
+    })
+    .await;
+}
+
 /// Requests 59 and 60 deliver each list, empty ones included, and a
 /// refusal, through the runner to the engine.
 #[tokio::test]

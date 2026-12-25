@@ -185,6 +185,13 @@ pub(crate) enum RequestCode {
     /// and what else they used.
     /// See [`crate::types::DeviceOccupancyRequest`].
     GetDeviceOccupancies = 67,
+    /// Pulls the complete current detection scenario list of the customer the
+    /// calling engine's node belongs to.
+    /// See [`crate::types::DetectionScenarios`].
+    GetDetectionScenarios = 68,
+    /// Reports the status of a Semi-supervised Engine's detection scenarios.
+    /// See [`crate::types::ScenarioStatusReport`].
+    ReportScenarioStatus = 69,
 
     /// Unknown request
     #[num_enum(default)]
@@ -274,7 +281,18 @@ mod request_code_tests {
             RequestCode::from_primitive(67),
             RequestCode::GetDeviceOccupancies
         );
-        assert_eq!(RequestCode::from_primitive(68), RequestCode::Unknown);
+    }
+
+    #[test]
+    fn detection_scenario_request_codes() {
+        for (code, num) in [
+            (RequestCode::GetDetectionScenarios, 68),
+            (RequestCode::ReportScenarioStatus, 69),
+        ] {
+            assert_eq!(u32::from(code), num);
+            assert_eq!(RequestCode::from_primitive(num), code);
+        }
+        assert_eq!(RequestCode::from_primitive(70), RequestCode::Unknown);
     }
 
     #[test]

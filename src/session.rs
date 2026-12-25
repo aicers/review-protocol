@@ -373,8 +373,20 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.74.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.74.0` adds time series of customer networks:
+//! The protocol is `0.75.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.75.0` adds detection scenarios, the detections a customer
+//! defines: the scenario list push, agent request 40
+//! (`ServerHandle::send_detection_scenarios`, served by
+//! `Handler::detection_scenarios`), the scenario list pull, request 68
+//! (`AgentHandle::get_detection_scenarios`), and the scenario status report,
+//! request 69 (`AgentHandle::report_scenario_status`), with their types; the
+//! detection models 45 and 46, `ScenarioMatch` and `PolicyScenarioMatch`, with
+//! their shared `ScenarioMatchDetail`, appended after every existing `Detail`
+//! variant; and `validate` rule 17. SHA-256 indicators are now documented to
+//! match the files of HTTP and FTP records too. Every existing payload keeps its
+//! bytes; an earlier peer cannot decode the new variants, and one that predates
+//! `0.75.0` answers the three requests with the unknown-code answer.
+//! `0.74.0` adds time series of customer networks:
 //! `TimeSeriesGenerationPolicy` gains a trailing `owned_networks`, a list of
 //! `PolicyNetwork`; `encode_network_series` and `decode_network_series` build
 //! and read the network's part of a time series ID;

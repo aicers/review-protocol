@@ -2327,3 +2327,157 @@ async fn runner_serves_device_occupancy_request() {
         );
     }
 }
+
+/// The runner authorizes requests 68 and 69 each under its own service id, and
+/// serves them from the handler or answers not supported.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn runner_serves_detection_scenario_requests() {
+    use review_protocol::{
+        test::{detection_scenarios, scenario_status_reports},
+        types::{DetectionScenarios, ScenarioStatusReport},
+    };
+    struct ScenarioHandler;
+    #[async_trait::async_trait]
+    impl Handler for ScenarioHandler {
+        async fn get_detection_scenarios(&self, peer: &str) -> Result<DetectionScenarios, String> {
+            assert_eq!(peer, "verified-peer");
+            Ok(detection_scenarios().remove(0))
+        }
+
+        async fn report_scenario_status(
+            &self,
+            peer: &str,
+            report: &ScenarioStatusReport,
+        ) -> Result<(), String> {
+            assert_eq!(peer, "verified-peer");
+            assert_eq!(*report, scenario_status_reports().remove(0));
+            Ok(())
+        }
+    }
+    struct DefaultHandler;
+    #[async_trait::async_trait]
+    impl Handler for DefaultHandler {}
+
+    let requests = [
+        request_frame(68, &()),
+        request_frame(69, &scenario_status_reports().remove(0)),
+    ]
+    .concat();
+    for supported in [true, false] {
+        let (incoming, _, _, node) = raw_sessions(SessionOptions::legacy_compatible()).await;
+        let policy = Policy::default();
+        let trace = policy.trace.clone();
+        let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+        let (mut send, mut recv) = open_requests(&node, &requests).await;
+        send.finish().unwrap();
+        let stream = request_stream(&mut incoming).await;
+        let outcome = if supported {
+            stream.run(Arc::new(ScenarioHandler)).await
+        } else {
+            stream.run(Arc::new(DefaultHandler)).await
+        };
+        assert!(matches!(outcome, Ok(ServerRequestOutcome::Finished)));
+        let mut responses = Vec::new();
+        recv.read_to_end(&mut responses).await.unwrap();
+        let frames = response_frames(&responses);
+        let [pull, report] = frames.as_slice() else {
+            panic!("expected two responses: {} frames", frames.len());
+        };
+        let unsupported = || "not supported".to_string();
+        assert_eq!(
+            decode_response::<DetectionScenarios>(pull),
+            if supported {
+                Ok(detection_scenarios().remove(0))
+            } else {
+                Err(unsupported())
+            }
+        );
+        assert_eq!(
+            decode_response::<()>(report),
+            if supported {
+                Ok(())
+            } else {
+                Err(unsupported())
+            }
+        );
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [
+                service_id::SERVER_DETECTION_SCENARIOS_GET,
+                service_id::SERVER_DETECTION_SCENARIOS_REPORT_STATUS,
+            ]
+            .map(Observation::Authorization)
+        );
+    }
+}
+
+/// A denied request 68 or 69 is refused under its own service id and never
+/// reaches the handler.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn runner_denies_detection_scenario_requests_before_dispatch() {
+    use review_protocol::{
+        test::scenario_status_reports,
+        types::{DetectionScenarios, ScenarioStatusReport},
+    };
+    struct UnreachableHandler;
+    #[async_trait::async_trait]
+    impl Handler for UnreachableHandler {
+        async fn get_detection_scenarios(&self, _: &str) -> Result<DetectionScenarios, String> {
+            panic!("a denied pull must not reach the handler")
+        }
+
+        async fn report_scenario_status(
+            &self,
+            _: &str,
+            _: &ScenarioStatusReport,
+        ) -> Result<(), String> {
+            panic!("a denied report must not reach the handler")
+        }
+    }
+
+    for (request, service) in [
+        (
+            request_frame(68, &()),
+            service_id::SERVER_DETECTION_SCENARIOS_GET,
+        ),
+        (
+            request_frame(69, &scenario_status_reports().remove(0)),
+            service_id::SERVER_DETECTION_SCENARIOS_REPORT_STATUS,
+        ),
+    ] {
+        let (incoming, _, _, node) = raw_sessions(SessionOptions::legacy_compatible()).await;
+        let policy = Policy {
+            deny: Some(service),
+            ..Policy::default()
+        };
+        let trace = policy.trace.clone();
+        let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+        let (mut send, mut recv) = open_requests(&node, &request).await;
+        send.finish().unwrap();
+        let result = request_stream(&mut incoming)
+            .await
+            .run(Arc::new(UnreachableHandler))
+            .await;
+        assert!(matches!(
+            result,
+            Err(ServerRunError::AuthorizationDenied { service: actual, source })
+                if actual == service && source.reason() == "private policy reason"
+        ));
+        let mut responses = Vec::new();
+        recv.read_to_end(&mut responses).await.unwrap();
+        let frames = response_frames(&responses);
+        let [answer] = frames.as_slice() else {
+            panic!("expected only the denial response");
+        };
+        assert_eq!(
+            decode_response::<()>(answer),
+            Err("authorization denied".into())
+        );
+        assert_eq!(
+            *trace.lock().unwrap(),
+            [Observation::Authorization(service)]
+        );
+    }
+}

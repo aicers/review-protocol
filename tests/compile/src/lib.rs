@@ -92,6 +92,7 @@ pub fn original_agent_request_name(
         AgentRequest::IndicatorLists { .. } => "indicators",
         AgentRequest::QuietEndpoints { .. } => "quiet",
         AgentRequest::SiteMap { .. } => "site map",
+        AgentRequest::DetectionScenarios { .. } => "detection scenarios",
         AgentRequest::SetPacketStorageRules { .. } => "set packet storage rules",
         AgentRequest::SetPacketHolds { .. } => "set packet holds",
         AgentRequest::HoldPackets { .. } => "hold packets",
@@ -202,6 +203,8 @@ pub async fn server(
             | ServerRequest::GetQuietEndpoints { .. }
             | ServerRequest::GetSiteMap { .. }
             | ServerRequest::GetDeviceOccupancies { .. }
+            | ServerRequest::GetDetectionScenarios { .. }
+            | ServerRequest::ReportScenarioStatus { .. }
             | ServerRequest::GetEndpointSources { .. }
             | ServerRequest::ReportTrainingFilter { .. }
             | ServerRequest::ReportRoundFilter { .. }
@@ -807,6 +810,73 @@ pub async fn site_map_push(
     map: &review_protocol::types::SiteMap,
 ) -> Result<(), review_protocol::session::SessionError> {
     handle.send_site_map(map).await
+}
+
+/// The detection scenario list, the status report and the detail of the scenario
+/// models need no optional feature.
+pub fn detection_scenario_schema(
+    list: &review_protocol::types::DetectionScenarios,
+    detail: review_protocol::types::ScenarioMatchDetail,
+) -> (
+    review_protocol::types::ScenarioStatusReport,
+    [review_protocol::types::Detail; 2],
+) {
+    use review_protocol::types::{
+        Detail, DetectionEventError, DetectionModel, DetectionScenario, EventCategory,
+        ScenarioDayCount, ScenarioError, ScenarioGroupBy, ScenarioMatchViolation, ScenarioMethod,
+        ScenarioSample, ScenarioState, ScenarioStatus, ScenarioStatusReport,
+    };
+    let _: fn(&DetectionScenario) -> (Option<EventCategory>, &str) =
+        |scenario| (scenario.category, &scenario.rule);
+    let _: fn(&ScenarioDayCount) -> (u64, u64) = |day| (day.matched, day.detections);
+    let _: fn(&ScenarioSample) -> (Option<std::net::IpAddr>, Option<std::net::IpAddr>) =
+        |sample| (sample.source, sample.destination);
+    let _ = (
+        DetectionModel::ScenarioMatch,
+        DetectionModel::PolicyScenarioMatch,
+        ScenarioMethod::EventCount,
+        ScenarioGroupBy::Pair,
+        ScenarioState::On,
+        DetectionEventError::InvalidScenarioMatch(ScenarioMatchViolation::NotHostSubject),
+    );
+    (
+        ScenarioStatusReport {
+            list_revision: list.revision,
+            scenarios: list
+                .scenarios
+                .iter()
+                .map(|scenario| ScenarioStatus {
+                    id: scenario.id,
+                    revision: scenario.revision,
+                    state: scenario.state,
+                    error: Some(ScenarioError::Compile(String::new())),
+                    days: Vec::new(),
+                    samples: Vec::new(),
+                })
+                .collect(),
+        },
+        [
+            Detail::ScenarioMatch(detail.clone()),
+            Detail::PolicyScenarioMatch(detail),
+        ],
+    )
+}
+
+#[cfg(feature = "client")]
+pub async fn detection_scenario_pull_and_report(
+    handle: &review_protocol::session::AgentHandle,
+    report: &review_protocol::types::ScenarioStatusReport,
+) -> Result<review_protocol::types::DetectionScenarios, review_protocol::session::SessionError> {
+    handle.report_scenario_status(report).await?;
+    handle.get_detection_scenarios().await
+}
+
+#[cfg(feature = "server")]
+pub async fn detection_scenario_push(
+    handle: &review_protocol::session::ServerHandle,
+    scenarios: &review_protocol::types::DetectionScenarios,
+) -> Result<(), review_protocol::session::SessionError> {
+    handle.send_detection_scenarios(scenarios).await
 }
 
 /// The packet storage, hold and extraction types need no optional feature.

@@ -208,8 +208,9 @@ pub enum DetectionModel {
     /// The score comes from the list unless the indicator has its own score.
     /// Domain and URL indicators use [`EventCategory::InitialAccess`]; IP,
     /// JA3 and User-Agent indicators use [`EventCategory::CommandAndControl`].
-    /// SHA-256 indicators use [`EventCategory::Execution`] and the host record
-    /// target described by [`IndicatorMatchDetail`].
+    /// SHA-256 indicators use [`EventCategory::Execution`] for a host record
+    /// and [`EventCategory::CommandAndControl`] for an HTTP or FTP record;
+    /// [`IndicatorMatchDetail`] says which records and fields they match.
     ThreatFeedMatch = 24,
     /// Agentic attack detection rules matched against raw events.
     ///
@@ -614,6 +615,39 @@ pub enum DetectionModel {
     /// - `score` is [`idle_days`](TimeSeriesFirstSeenDetail::idle_days): 14
     ///   to 34, or 14 when the host has no window in the last 35 days.
     TimeSeriesFirstSeen = 44,
+    /// A **threat scenario**, a detection a customer defines that has a MITRE
+    /// tactic, whose threshold was reached for one key.
+    ///
+    /// The engine counts the network records that meet the condition of a
+    /// [`DetectionScenario`](super::DetectionScenario) in its time window, for
+    /// each **key** separately: the source IP, the destination IP or the pair,
+    /// together with the site. A scenario in
+    /// [`ScenarioState::Trial`](super::ScenarioState::Trial) sends no
+    /// detection. Every producer follows this contract, which is also that of
+    /// [`PolicyScenarioMatch`](Self::PolicyScenarioMatch); the detail is a
+    /// [`Detail::ScenarioMatch`], and the target is a [`Target::Subject`]:
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `category` | The scenario's tactic. `None` for a policy scenario |
+    /// | `raw_event_kind` | The kind of record the scenario watches |
+    /// | `time`, `sensor` | Those of the record that triggered the detection. `sensor` is filled even if other counted records came from other sensors |
+    /// | `site` | The key's |
+    /// | `origin` | The channel, if all counted records came from one channel of one sensor, otherwise `None` |
+    /// | `primary` | A [`PrimarySubject::Host`]. The source IP as [`ThreatRole::Actor`] when grouping by source or pair, the destination IP as [`ThreatRole::Target`] when grouping by destination |
+    /// | `related_ips` | For a pair, the destination. When distinct values of the peer address are counted, the up to 64 ([`MAX_RELATED_IPS`]) most recently seen of them. Otherwise the peer of the record that triggered the detection |
+    /// | `window` | From the first to the last counted record, shortened at the start so that it is no longer than the scenario's time window |
+    /// | `score` | [`observed`](ScenarioMatchDetail::observed) ÷ [`threshold`](ScenarioMatchDetail::threshold) |
+    ///
+    /// Rule 17 of [`DetectionEvent::validate`] checks a part of it.
+    ScenarioMatch = 45,
+    /// A **policy scenario**, a detection a customer defines that has no MITRE
+    /// tactic, whose threshold was reached for one key.
+    ///
+    /// Every producer follows the contract of
+    /// [`ScenarioMatch`](Self::ScenarioMatch), with a
+    /// [`Detail::PolicyScenarioMatch`] and a `category` of `None`.
+    PolicyScenarioMatch = 46,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -635,6 +669,11 @@ pub struct DetectionEvent {
     pub time: jiff::Timestamp,
     /// The sensor the detection's raw events came from, if one.
     ///
+    /// For a [`DetectionModel::ScenarioMatch`] or
+    /// [`DetectionModel::PolicyScenarioMatch`] detection, it is the sensor of
+    /// the raw event that triggered the detection, also when other raw events
+    /// it covers came from other sensors.
+    ///
     /// For a [`PrimarySubject::Endpoint`] subject, or a [`Target::RawEvent`]
     /// whose body has a host header, it is the endpoint id as a lowercase
     /// hyphenated UUID string, whichever sensor the underlying raw events
@@ -649,11 +688,17 @@ pub struct DetectionEvent {
     pub detection_model: DetectionModel,
     /// The kind of the raw events the detection covers.
     pub raw_event_kind: RawEventKind,
-    /// The MITRE tactic; `None` when the model has no assigned tactic.
+    /// The MITRE tactic; `None` when the model has no assigned tactic. That of
+    /// a [`DetectionModel::ScenarioMatch`] detection is assigned by the
+    /// customer's scenario, not by the model.
     pub category: Option<EventCategory>,
     /// What the detection is about.
     pub target: Target,
     /// How suspicious the detection is; higher is more suspicious.
+    ///
+    /// For a [`DetectionModel::ScenarioMatch`] or
+    /// [`DetectionModel::PolicyScenarioMatch`] detection, it is only the ratio
+    /// of what was counted to the scenario's threshold.
     pub score: f64,
     /// The model-specific detail.
     pub detail: Detail,
@@ -731,6 +776,11 @@ pub enum Target {
         /// Other IPs involved, at most [`MAX_RELATED_IPS`].
         related_ips: Vec<RelatedIp>,
         /// The times of the raw events the detection covers.
+        ///
+        /// For a [`DetectionModel::ScenarioMatch`] or
+        /// [`DetectionModel::PolicyScenarioMatch`] detection, the start can be
+        /// later than the first of them: the window is no longer than the
+        /// scenario's time window.
         window: TimeWindow,
     },
 }
@@ -883,6 +933,8 @@ pub enum Detail {
     WindowClusterShift(WindowClusterShiftDetail),
     TimeOfWeekDeviation(TimeOfWeekDeviationDetail),
     TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail),
+    ScenarioMatch(ScenarioMatchDetail),
+    PolicyScenarioMatch(ScenarioMatchDetail),
 }
 
 impl Detail {
@@ -935,6 +987,8 @@ impl Detail {
             Self::WindowClusterShift(_) => DetectionModel::WindowClusterShift,
             Self::TimeOfWeekDeviation(_) => DetectionModel::TimeOfWeekDeviation,
             Self::TimeSeriesFirstSeen(_) => DetectionModel::TimeSeriesFirstSeen,
+            Self::ScenarioMatch(_) => DetectionModel::ScenarioMatch,
+            Self::PolicyScenarioMatch(_) => DetectionModel::PolicyScenarioMatch,
         }
     }
 
@@ -998,7 +1052,9 @@ impl Detail {
             | Self::ClusterNovelty(_)
             | Self::ClusterInflowSurge(_)
             | Self::EndpointVerdict(_)
-            | Self::CustomerFirstSeenBinary(_) => None,
+            | Self::CustomerFirstSeenBinary(_)
+            | Self::ScenarioMatch(_)
+            | Self::PolicyScenarioMatch(_) => None,
         }
     }
 }
@@ -1510,11 +1566,25 @@ pub struct IndicatorContext {
 
 /// The normalized list indicator that matched a raw event.
 ///
-/// SHA-256 indicators target `ProcessCreate`, `DriverLoad`, `ImageLoad`, `FileDelete`
-/// and `FileDeleteDetected` through `hashes`, or `FileCreateStreamHash` through
-/// `hash`. `matched_field` is, for example, `process_create.hashes` or
-/// `file_create_stream_hash.hash`; `matched_side` is `None`, and `indicator`
-/// is lowercase hexadecimal. The category is [`EventCategory::Execution`].
+/// SHA-256 indicators match the file hashes of these records:
+///
+/// | Record | Matched | `matched_field` | Category |
+/// | --- | --- | --- | --- |
+/// | Host: `ProcessCreate`, `DriverLoad`, `ImageLoad`, `FileDelete`, `FileDeleteDetected` | `hashes` | For example `process_create.hashes` | [`EventCategory::Execution`] |
+/// | Host: `FileCreateStreamHash` | `hash` | `file_create_stream_hash.hash` | [`EventCategory::Execution`] |
+/// | `Http` | [`Http::file_sha256`] | `http.file_sha256` | [`EventCategory::CommandAndControl`] |
+/// | `Ftp` | [`FtpCommand::file_sha256`] of each command | `ftp.commands.file_sha256` | [`EventCategory::CommandAndControl`] |
+///
+/// The category of an HTTP or FTP record is not `Execution`, because the file
+/// was brought in and not executed. `matched_side` is `None` for all of them,
+/// and `indicator` is lowercase hexadecimal. A record gives one detection for
+/// each list and indicator that matched, however many of its files have that
+/// hash. [`Smtp::message_sha256`] is not matched, because it is the hash of the
+/// whole message.
+///
+/// [`Http::file_sha256`]: super::raw_event::Http::file_sha256
+/// [`FtpCommand::file_sha256`]: super::raw_event::FtpCommand::file_sha256
+/// [`Smtp::message_sha256`]: super::raw_event::Smtp::message_sha256
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IndicatorMatchDetail {
     /// The list identifier.
@@ -1529,7 +1599,7 @@ pub struct IndicatorMatchDetail {
     /// than the observed IP or subdomain.
     pub indicator: String,
     /// The raw kind and field, for example `conn.orig_addr`, `dns.query`,
-    /// `tls.server_name`, `http.host` or `http.host+uri`.
+    /// `tls.server_name`, `http.host`, `http.host+uri` or `http.file_sha256`.
     pub matched_field: String,
     /// The source or destination for an IP match.
     pub matched_side: Option<EndpointRole>,
@@ -2395,6 +2465,68 @@ fn deserialize_optional_nanosecond<'de, D: serde::Deserializer<'de>>(
         .transpose()
 }
 
+/// The detail of a [`DetectionModel::ScenarioMatch`] or
+/// [`DetectionModel::PolicyScenarioMatch`] detection: the scenario, and what the
+/// engine counted for the key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScenarioMatchDetail {
+    /// The scenario's id,
+    /// [`DetectionScenario::id`](super::DetectionScenario::id).
+    pub scenario_id: Uuid,
+    /// The revision of the scenario's content that made the detection,
+    /// [`DetectionScenario::revision`](super::DetectionScenario::revision).
+    pub scenario_revision: u64,
+    /// The scenario's name in that revision.
+    pub scenario_name: String,
+    /// What the scenario counts.
+    pub method: ScenarioMethod,
+    /// The counted field, for example `orig_bytes`; `None` for
+    /// [`ScenarioMethod::EventCount`].
+    pub field: Option<String>,
+    /// What the scenario counts for separately, always together with the site.
+    pub group_by: ScenarioGroupBy,
+    /// The length of the scenario's time window, in seconds.
+    pub timespan_secs: u32,
+    /// The scenario's threshold.
+    pub threshold: u64,
+    /// What was counted for the key in the window, at least
+    /// [`threshold`](Self::threshold) ([`DetectionEvent::validate`] rule 17).
+    pub observed: u64,
+    /// Whether the number of distinct values reached the engine's limit, so
+    /// that the real number can be higher than [`observed`](Self::observed).
+    pub observed_capped: bool,
+    /// The number of records counted.
+    pub record_count: u64,
+    /// The number of related IPs left out.
+    pub truncated_related_ips: u64,
+    /// Whether the engine still remembered an earlier detection of the same key
+    /// when it emitted this one.
+    pub repeated: bool,
+}
+
+/// What a detection scenario counts for a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScenarioMethod {
+    /// The number of records.
+    EventCount,
+    /// The number of distinct values of a field.
+    ValueCount,
+    /// The sum of the values of a field.
+    ValueSum,
+}
+
+/// The addresses in the key a detection scenario counts for. The site is always
+/// a part of the key too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScenarioGroupBy {
+    /// The source IP.
+    Source,
+    /// The destination IP.
+    Destination,
+    /// The source IP and the destination IP together.
+    Pair,
+}
+
 impl DetectionEvent {
     /// Checks the rules a well-formed detection event follows.
     ///
@@ -2484,7 +2616,15 @@ impl DetectionEvent {
     ///     Rule 15 does not cover these four details, so this rule reports
     ///     their target checks too.
     ///
-    /// Where rules 10, 15 and 16 do not name the subjects a detail allows, it
+    /// Rule 17 is checked after rule 16:
+    ///
+    /// 17. For [`Detail::ScenarioMatch`] or [`Detail::PolicyScenarioMatch`]:
+    ///     the target is [`Target::Subject`] with a [`PrimarySubject::Host`]
+    ///     primary subject; `category` is `None` for `PolicyScenarioMatch`; and
+    ///     `observed` is at least `threshold`. Whether a `ScenarioMatch` has a
+    ///     `category` is not checked.
+    ///
+    /// Where rules 10, 15, 16 and 17 do not name the subjects a detail allows, it
     /// accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
     /// subjects. For every detail, whether to take those depends on the
     /// connection and request, which the receiver checks. A
@@ -2498,7 +2638,7 @@ impl DetectionEvent {
     /// # Errors
     ///
     /// Returns the first rule, in the order 1 to 7, 10, 11, 12, 14, 15, 16,
-    /// that the event breaks.
+    /// 17, that the event breaks.
     pub fn validate(&self) -> Result<(), DetectionEventError> {
         let detail = self.detail.detection_model();
         if detail != self.detection_model {
@@ -2592,7 +2732,9 @@ impl DetectionEvent {
             });
         }
         validate_time_series_detail(&self.target, &self.detail)
-            .map_err(DetectionEventError::InvalidTimeSeriesDetail)
+            .map_err(DetectionEventError::InvalidTimeSeriesDetail)?;
+        validate_scenario_match(&self.target, self.category, &self.detail)
+            .map_err(DetectionEventError::InvalidScenarioMatch)
     }
 }
 
@@ -2770,6 +2912,37 @@ fn validate_time_series_detail(
         return Err(TimeSeriesDetailViolation::TimeSeriesIpMismatch {
             time_series_ip: ip,
             host: *host,
+        });
+    }
+    Ok(())
+}
+
+/// Checks rule 17 of [`DetectionEvent::validate`] for a
+/// [`Detail::ScenarioMatch`] or [`Detail::PolicyScenarioMatch`] event; every
+/// other detail passes.
+fn validate_scenario_match(
+    target: &Target,
+    category: Option<EventCategory>,
+    detail: &Detail,
+) -> Result<(), ScenarioMatchViolation> {
+    let (Detail::ScenarioMatch(scenario) | Detail::PolicyScenarioMatch(scenario)) = detail else {
+        return Ok(());
+    };
+    let Target::Subject { primary, .. } = target else {
+        return Err(ScenarioMatchViolation::NotSubjectTarget);
+    };
+    if !matches!(primary, PrimarySubject::Host { .. }) {
+        return Err(ScenarioMatchViolation::NotHostSubject);
+    }
+    if matches!(detail, Detail::PolicyScenarioMatch(_))
+        && let Some(category) = category
+    {
+        return Err(ScenarioMatchViolation::PolicyScenarioWithCategory { category });
+    }
+    if scenario.observed < scenario.threshold {
+        return Err(ScenarioMatchViolation::ObservedBelowThreshold {
+            observed: scenario.observed,
+            threshold: scenario.threshold,
         });
     }
     Ok(())
@@ -2980,6 +3153,9 @@ pub enum DetectionEventError {
     /// [`Detail::TimeSeriesFirstSeen`] event breaks a requirement of that
     /// detail.
     InvalidTimeSeriesDetail(TimeSeriesDetailViolation),
+    /// Rule 17: a [`Detail::ScenarioMatch`] or [`Detail::PolicyScenarioMatch`]
+    /// event breaks a requirement of that detail.
+    InvalidScenarioMatch(ScenarioMatchViolation),
 }
 
 /// The requirement of rule 10 of [`DetectionEvent::validate`] that a
@@ -3164,9 +3340,52 @@ impl fmt::Display for TimeSeriesDetailViolation {
     }
 }
 
+/// The requirement of rule 17 of [`DetectionEvent::validate`] that a
+/// [`Detail::ScenarioMatch`] or [`Detail::PolicyScenarioMatch`] event breaks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScenarioMatchViolation {
+    /// The target is a [`Target::RawEvent`], not a [`Target::Subject`].
+    NotSubjectTarget,
+    /// The primary subject is not a [`PrimarySubject::Host`].
+    NotHostSubject,
+    /// A [`Detail::PolicyScenarioMatch`] event has a `category`.
+    PolicyScenarioWithCategory {
+        /// The event's `category`.
+        category: EventCategory,
+    },
+    /// `observed` is below `threshold`.
+    ObservedBelowThreshold {
+        /// The detail's `observed`.
+        observed: u64,
+        /// The detail's `threshold`.
+        threshold: u64,
+    },
+}
+
+impl fmt::Display for ScenarioMatchViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotSubjectTarget => {
+                f.write_str("a scenario detection requires a subject target, not a raw event")
+            }
+            Self::NotHostSubject => {
+                f.write_str("a scenario detection requires a host primary subject")
+            }
+            Self::PolicyScenarioWithCategory { category } => write!(
+                f,
+                "a policy scenario detection has no category, but this one has {category:?}"
+            ),
+            Self::ObservedBelowThreshold {
+                observed,
+                threshold,
+            } => write!(f, "observed {observed} is below the threshold {threshold}"),
+        }
+    }
+}
+
 impl DetectionEventError {
     /// Returns the number of the rule of [`DetectionEvent::validate`] that
-    /// failed: 1 to 7, 10, 11, 12, 14, 15 or 16.
+    /// failed: 1 to 7, 10, 11, 12, 14, 15, 16 or 17.
     ///
     /// Numbers 8, 9 and 13 are never returned: they name the checks the
     /// receiver makes on receipt, which `validate` does not make.
@@ -3186,6 +3405,7 @@ impl DetectionEventError {
             Self::TooManyRepresentatives { .. } => 14,
             Self::TargetMismatch { .. } => 15,
             Self::InvalidTimeSeriesDetail(_) => 16,
+            Self::InvalidScenarioMatch(_) => 17,
         }
     }
 }
@@ -3251,6 +3471,7 @@ impl fmt::Display for DetectionEventError {
                 "the target is not one a {detection_model:?} detail allows"
             ),
             Self::InvalidTimeSeriesDetail(violation) => violation.fmt(f),
+            Self::InvalidScenarioMatch(violation) => violation.fmt(f),
         }
     }
 }
@@ -3265,7 +3486,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 45] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 47] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -3311,6 +3532,8 @@ mod tests {
         (DetectionModel::WindowClusterShift, 42),
         (DetectionModel::TimeOfWeekDeviation, 43),
         (DetectionModel::TimeSeriesFirstSeen, 44),
+        (DetectionModel::ScenarioMatch, 45),
+        (DetectionModel::PolicyScenarioMatch, 46),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -3649,6 +3872,7 @@ mod tests {
         .into_iter()
         .chain(endpoint_details())
         .chain(time_series_details())
+        .chain(scenario_details(&scenario_match()))
         .collect()
     }
 
@@ -4377,7 +4601,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 44"
+                "numbers are contiguous from 0 through 46"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -4416,11 +4640,13 @@ mod tests {
             (DetectionModel::WindowClusterShift, 42),
             (DetectionModel::TimeOfWeekDeviation, 43),
             (DetectionModel::TimeSeriesFirstSeen, 44),
+            (DetectionModel::ScenarioMatch, 45),
+            (DetectionModel::PolicyScenarioMatch, 46),
         ] {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(45_u32).is_err());
+        assert!(DetectionModel::try_from(47_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -4488,6 +4714,8 @@ mod tests {
             (DetectionModel::WindowClusterShift, "42"),
             (DetectionModel::TimeOfWeekDeviation, "43"),
             (DetectionModel::TimeSeriesFirstSeen, "44"),
+            (DetectionModel::ScenarioMatch, "45"),
+            (DetectionModel::PolicyScenarioMatch, "46"),
         ] {
             assert_eq!(serde_json::to_string(&model).expect("serializes"), json);
             assert_eq!(
@@ -4495,7 +4723,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("45").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("47").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -5955,6 +6183,245 @@ mod tests {
                 body,
             };
             assert_rule(&header, 12);
+        }
+    }
+
+    /// A well-formed detail of a scenario that sums `orig_bytes` per pair.
+    pub(super) fn scenario_match() -> ScenarioMatchDetail {
+        ScenarioMatchDetail {
+            scenario_id: Uuid::from_u128(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10),
+            scenario_revision: 3,
+            scenario_name: "s".to_string(),
+            method: ScenarioMethod::ValueSum,
+            field: Some("orig_bytes".to_string()),
+            group_by: ScenarioGroupBy::Pair,
+            timespan_secs: 60,
+            threshold: 100,
+            observed: 200,
+            observed_capped: true,
+            record_count: 5,
+            truncated_related_ips: 6,
+            repeated: false,
+        }
+    }
+
+    /// Returns `detail` as the detail of each of the two scenario models.
+    pub(super) fn scenario_details(detail: &ScenarioMatchDetail) -> [Detail; 2] {
+        [
+            Detail::ScenarioMatch(detail.clone()),
+            Detail::PolicyScenarioMatch(detail.clone()),
+        ]
+    }
+
+    /// Returns a scenario detail for each method and grouping.
+    pub(super) fn scenario_match_variants() -> Vec<ScenarioMatchDetail> {
+        [
+            (ScenarioMethod::EventCount, None),
+            (ScenarioMethod::ValueCount, Some("resp_addr")),
+            (ScenarioMethod::ValueSum, Some("orig_bytes")),
+        ]
+        .into_iter()
+        .flat_map(|(method, field)| {
+            [
+                ScenarioGroupBy::Source,
+                ScenarioGroupBy::Destination,
+                ScenarioGroupBy::Pair,
+            ]
+            .map(|group_by| ScenarioMatchDetail {
+                method,
+                field: field.map(str::to_string),
+                group_by,
+                ..scenario_match()
+            })
+        })
+        .collect()
+    }
+
+    /// Returns the violation of rule 17 that `event` commits.
+    fn scenario_violation(event: &DetectionEvent) -> ScenarioMatchViolation {
+        let DetectionEventError::InvalidScenarioMatch(violation) = assert_rule(event, 17) else {
+            unreachable!("only a scenario violation is rule 17");
+        };
+        violation
+    }
+
+    #[test]
+    fn scenario_details_and_events_round_trip_through_json() {
+        for detail in scenario_match_variants() {
+            for detail in scenario_details(&detail) {
+                assert_eq!(detail.time_series_id(), None);
+                let event = event_with(detail);
+                assert_eq!(event.validate(), Ok(()));
+                let json = serde_json::to_string(&event).expect("serializes");
+                assert_eq!(
+                    serde_json::from_str::<DetectionEvent>(&json).expect("deserializes"),
+                    event
+                );
+            }
+        }
+        assert_eq!(
+            serde_json::to_string(&Detail::ScenarioMatch(scenario_match())).expect("serializes"),
+            concat!(
+                r#"{"ScenarioMatch":{"scenario_id":"01020304-0506-0708-090a-0b0c0d0e0f10","#,
+                r#""scenario_revision":3,"scenario_name":"s","method":"ValueSum","#,
+                r#""field":"orig_bytes","group_by":"Pair","timespan_secs":60,"threshold":100,"#,
+                r#""observed":200,"observed_capped":true,"record_count":5,"#,
+                r#""truncated_related_ips":6,"repeated":false}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn validate_accepts_scenario_detections() {
+        for detail in scenario_details(&scenario_match()) {
+            assert_eq!(event_with(detail).validate(), Ok(()));
+        }
+        // `observed` equal to the threshold.
+        for detail in scenario_details(&ScenarioMatchDetail {
+            observed: 100,
+            ..scenario_match()
+        }) {
+            assert_eq!(event_with(detail).validate(), Ok(()));
+        }
+        // A threat scenario's category is not checked, neither present nor
+        // absent.
+        let mut event = event_with(Detail::ScenarioMatch(scenario_match()));
+        for category in [None, Some(EventCategory::Exfiltration)] {
+            event.category = category;
+            assert_eq!(event.validate(), Ok(()));
+        }
+    }
+
+    #[test]
+    fn validate_rejects_scenario_detections_breaking_rule_17() {
+        for detail in scenario_details(&scenario_match()) {
+            let mut raw = event_with(detail.clone());
+            raw.sensor = Some("sensor-1".to_string());
+            raw.target = Target::RawEvent {
+                time: raw.time,
+                body: conn(),
+            };
+            assert_eq!(
+                scenario_violation(&raw),
+                ScenarioMatchViolation::NotSubjectTarget
+            );
+            assert_eq!(
+                raw.validate().expect_err("breaks rule 17").to_string(),
+                "detection event rule 17: a scenario detection requires a subject target, not a \
+                 raw event"
+            );
+
+            for primary in [
+                cluster(),
+                PrimarySubject::Sensor,
+                network("office"),
+                endpoint(),
+            ] {
+                let mut event = event_with(detail.clone());
+                event.sensor = Some(ENDPOINT_ID.to_string());
+                set_primary(&mut event, primary);
+                assert_eq!(
+                    scenario_violation(&event),
+                    ScenarioMatchViolation::NotHostSubject
+                );
+                assert_eq!(
+                    event.validate().expect_err("breaks rule 17").to_string(),
+                    "detection event rule 17: a scenario detection requires a host primary subject"
+                );
+            }
+        }
+
+        let mut policy = event_with(Detail::PolicyScenarioMatch(scenario_match()));
+        policy.category = Some(EventCategory::Exfiltration);
+        assert_eq!(
+            scenario_violation(&policy),
+            ScenarioMatchViolation::PolicyScenarioWithCategory {
+                category: EventCategory::Exfiltration
+            }
+        );
+        assert_eq!(
+            policy.validate().expect_err("breaks rule 17").to_string(),
+            "detection event rule 17: a policy scenario detection has no category, but this one \
+             has Exfiltration"
+        );
+
+        for detail in scenario_details(&ScenarioMatchDetail {
+            observed: 99,
+            ..scenario_match()
+        }) {
+            let event = event_with(detail);
+            assert_eq!(
+                scenario_violation(&event),
+                ScenarioMatchViolation::ObservedBelowThreshold {
+                    observed: 99,
+                    threshold: 100
+                }
+            );
+            assert_eq!(
+                event.validate().expect_err("breaks rule 17").to_string(),
+                "detection event rule 17: observed 99 is below the threshold 100"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_bounds_the_related_ips_of_scenario_detections() {
+        for detail in scenario_details(&scenario_match()) {
+            for (count, expected) in [(MAX_RELATED_IPS, None), (MAX_RELATED_IPS + 1, Some(5))] {
+                let mut event = event_with(detail.clone());
+                event.target = with_related_ips(count).target;
+                assert_eq!(
+                    event.validate().err().map(|error| error.rule()),
+                    expected,
+                    "{count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn validate_checks_rule_17_after_the_other_rules() {
+        // Each event also breaks rule 17, so the lower-numbered rule is the one
+        // reported.
+        for detail in scenario_details(&ScenarioMatchDetail {
+            observed: 0,
+            ..scenario_match()
+        }) {
+            let broken = event_with(detail);
+            assert_rule(&broken, 17);
+
+            let mut mismatch = broken.clone();
+            mismatch.detection_model = DetectionModel::PortScan;
+            assert_rule(&mismatch, 1);
+
+            let mut raw = broken.clone();
+            raw.target = Target::RawEvent {
+                time: raw.time,
+                body: conn(),
+            };
+            raw.sensor = None;
+            assert_rule(&raw, 2);
+            raw.sensor = Some("sensor-1".to_string());
+            raw.time = at(NANOS + 1);
+            assert_rule(&raw, 7);
+
+            let mut sensor = broken.clone();
+            sensor.sensor = None;
+            set_primary(&mut sensor, PrimarySubject::Sensor);
+            assert_rule(&sensor, 3);
+
+            let mut inverted = broken.clone();
+            window_of(&mut inverted).start = at(NANOS + 1);
+            assert_rule(&inverted, 4);
+
+            let mut score = broken.clone();
+            score.score = f64::NAN;
+            assert_rule(&score, 6);
+
+            let mut endpoint_subject = broken;
+            endpoint_subject.sensor = None;
+            set_primary(&mut endpoint_subject, endpoint());
+            assert_rule(&endpoint_subject, 11);
         }
     }
 
@@ -7870,7 +8337,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&45_u32),
+                &encode(&47_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -7890,6 +8357,8 @@ mod bincode_tests {
             (DetectionModel::WindowClusterShift, 42),
             (DetectionModel::TimeOfWeekDeviation, 43),
             (DetectionModel::TimeSeriesFirstSeen, 44),
+            (DetectionModel::ScenarioMatch, 45),
+            (DetectionModel::PolicyScenarioMatch, 46),
         ] {
             assert_eq!(encode(&model), [number]);
             assert_eq!(decode::<DetectionModel>(&[number]), model);
@@ -8823,13 +9292,17 @@ mod bincode_tests {
             assert!(matches!(events[index].target, Target::Subject { .. }));
         }
 
-        // Only the tagged one of them has a site.
+        // Only the tagged one of them and the two scenario events before them
+        // have a site.
         let sites: Vec<_> = events
             .iter()
             .enumerate()
             .filter_map(|(index, event)| Some((index, event.site.as_deref()?)))
             .collect();
-        assert_eq!(sites, [(events.len() - 2, "seoul")]);
+        assert_eq!(
+            sites,
+            [4, 3, 2].map(|from_end| (events.len() - from_end, "seoul"))
+        );
 
         // Every primary subject variant appears, by its encoded tag.
         let mut subjects = Vec::new();
@@ -8858,8 +9331,8 @@ mod bincode_tests {
         // events, two ARP/DHCP events, three indicator/agentic events, six
         // host events, four raw-event clustering events, two endpoint
         // verdict/binary events and four time-series events follow it, then a
-        // time-of-week deviation of a customer network and the two watchlist
-        // events that name a capture channel.
+        // time-of-week deviation of a customer network, the two scenario events
+        // and the two watchlist events that name a capture channel.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
@@ -8867,12 +9340,15 @@ mod bincode_tests {
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
         assert_eq!(
             appended,
-            (21..45).chain([43, 0, 0]).map(Some).collect::<Vec<_>>()
+            (21..45)
+                .chain([43, 45, 46, 0, 0])
+                .map(Some)
+                .collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..45).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..47).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 
@@ -9099,6 +9575,47 @@ mod bincode_tests {
             expected.extend(nanos_bytes);
             assert_eq!(encode(&with), expected);
             assert_eq!(decode::<TimeOfWeekDeviationDetail>(&expected), with);
+        }
+    }
+
+    /// The scenario details are declared after every existing variant, in model
+    /// order, and the struct and its enums encode in declaration order.
+    #[test]
+    fn scenario_details_append_after_every_existing_variant() {
+        use super::tests::{scenario_details, scenario_match};
+        let mut fields = vec![16];
+        fields.extend(1..=16);
+        fields.extend([3, 1, b's', 2, 1, 10]);
+        fields.extend(b"orig_bytes");
+        fields.extend([2, 60, 100, 200, 1, 5, 6, 0]);
+        for (tag, detail) in [45_u8, 46]
+            .into_iter()
+            .zip(scenario_details(&scenario_match()))
+        {
+            let mut expected = vec![tag];
+            expected.extend(&fields);
+            assert_eq!(encode(&detail), expected, "{detail:?}");
+            assert_eq!(decode::<Detail>(&expected), detail);
+        }
+        for (tag, method, group_by) in [
+            (0_u8, ScenarioMethod::EventCount, ScenarioGroupBy::Source),
+            (1, ScenarioMethod::ValueCount, ScenarioGroupBy::Destination),
+            (2, ScenarioMethod::ValueSum, ScenarioGroupBy::Pair),
+        ] {
+            assert_eq!(encode(&method), [tag]);
+            assert_eq!(encode(&group_by), [tag]);
+        }
+    }
+
+    #[test]
+    fn scenario_details_and_events_round_trip_through_bincode() {
+        use super::tests::{event_with, scenario_details, scenario_match_variants};
+        for detail in scenario_match_variants() {
+            for detail in scenario_details(&detail) {
+                let event = event_with(detail);
+                assert_eq!(event.validate(), Ok(()));
+                assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+            }
         }
     }
 

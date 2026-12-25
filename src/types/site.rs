@@ -77,10 +77,10 @@ use serde::{Deserialize, Serialize};
 /// - The Semi-supervised Engine (Hog) and the Time Series Generator (crusher)
 ///   leave out every record for which [`is_closed`](Self::is_closed) returns
 ///   true.
-/// - The periods of a lost sensor are only for the custom detection scenarios
-///   of the Semi-supervised Engine, a later feature: they take back what they
-///   counted from the time of the move on. The engine's other models do not
-///   use them.
+/// - The periods of a lost sensor are only for the detection scenarios of the
+///   Semi-supervised Engine ([`DetectionScenarios`](super::DetectionScenarios)):
+///   they take back what they counted from the time of the move on. The
+///   engine's other models do not use them.
 /// - The Unsupervised Engine (`REconverge`) uses the list for one thing only.
 ///   When it reads the sessions of a policy's sensors again to request packets
 ///   for a detection, it leaves out every session for which `is_closed`, asked

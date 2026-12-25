@@ -28,6 +28,7 @@ mod network_series;
 mod occupancy;
 mod packet;
 pub mod raw_event;
+mod scenario;
 mod site;
 
 pub use self::community_id::community_id;
@@ -59,7 +60,8 @@ pub use self::detection::{
     KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_OTHER_IPS, MAX_RELATED_IPS,
     MAX_REPRESENTATIVES, MultiHostPortScanDetail, PasswordSprayDetail, PasswordSpraySuccess,
     PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail,
-    RepeatedOutlierDetail, RepresentativeEvent, RogueDhcpServerDetail, SignatureMatchDetail,
+    RepeatedOutlierDetail, RepresentativeEvent, RogueDhcpServerDetail, ScenarioGroupBy,
+    ScenarioMatchDetail, ScenarioMatchViolation, ScenarioMethod, SignatureMatchDetail,
     SignatureSource, SlotDeviation, SourceConcentratedOutlierDetail, Target, ThreatRole,
     TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
     UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowClusterNoveltyDetail,
@@ -77,6 +79,10 @@ pub use self::packet::{
     PacketPartUrl, PacketPortRange, PacketQueueReason, PacketRangeConditions, PacketSegment,
     PacketSegmentState, PacketSession, PacketSessionVlans, PacketStorageRule, PacketStorageStatus,
     PacketTimeRange, PacketUploadRequest, PacketUploadUrl, UnlistedPacketHold,
+};
+pub use self::scenario::{
+    DetectionScenario, DetectionScenarios, ScenarioDayCount, ScenarioError, ScenarioSample,
+    ScenarioState, ScenarioStatus, ScenarioStatusReport,
 };
 pub use self::site::{
     ChannelSite, PolicySiteRow, PolicySites, SensorClosedPeriod, SensorSiteRow, SensorSites,

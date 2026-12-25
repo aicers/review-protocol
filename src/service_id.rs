@@ -339,6 +339,8 @@ pub const COMMON_INDICATOR_LISTS: ServiceId = ServiceId::new("common", "indicato
 pub const COMMON_QUIET_ENDPOINTS: ServiceId = ServiceId::new("common", "quiet_endpoints");
 /// The complete site map push, request 30.
 pub const COMMON_SITE_MAP: ServiceId = ServiceId::new("common", "site_map");
+/// The complete detection scenario list push, request 40.
+pub const COMMON_DETECTION_SCENARIOS: ServiceId = ServiceId::new("common", "detection_scenarios");
 pub const COMMON_SIGNATURE_RULES: ServiceId = ServiceId::new("common", "signature_rules");
 
 // ── packet ─────────────────────────────────────────────────────
@@ -511,6 +513,18 @@ pub const SERVER_SITE_MAP_GET: ServiceId = ServiceId::new("server.site_map", "ge
 /// The device occupancy request, request 67.
 pub const SERVER_DEVICE_OCCUPANCIES_GET: ServiceId =
     ServiceId::new("server.device_occupancies", "get");
+
+// ── server.detection_scenarios ────────────────────────────────
+//
+// The detection scenarios of its customer, which a Semi-supervised Engine
+// pulls, and the status it reports about them.
+
+/// The complete detection scenario list pull, request 68.
+pub const SERVER_DETECTION_SCENARIOS_GET: ServiceId =
+    ServiceId::new("server.detection_scenarios", "get");
+/// The detection scenario status report, request 69.
+pub const SERVER_DETECTION_SCENARIOS_REPORT_STATUS: ServiceId =
+    ServiceId::new("server.detection_scenarios", "report_status");
 
 // ── server.dai ────────────────────────────────────────────────
 //
@@ -759,6 +773,7 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::IndicatorLists => Some(COMMON_INDICATOR_LISTS),
         ClientRequestCode::QuietEndpoints => Some(COMMON_QUIET_ENDPOINTS),
         ClientRequestCode::SiteMap => Some(COMMON_SITE_MAP),
+        ClientRequestCode::DetectionScenarios => Some(COMMON_DETECTION_SCENARIOS),
         ClientRequestCode::SetPacketStorageRules => Some(PACKET_SET_STORAGE_RULES),
         ClientRequestCode::SetPacketHolds => Some(PACKET_SET_HOLDS),
         ClientRequestCode::HoldPackets => Some(PACKET_HOLD),
@@ -860,6 +875,8 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::GetQuietEndpoints => Some(SERVER_QUIET_ENDPOINTS_GET),
         ServerRequestCode::GetSiteMap => Some(SERVER_SITE_MAP_GET),
         ServerRequestCode::GetDeviceOccupancies => Some(SERVER_DEVICE_OCCUPANCIES_GET),
+        ServerRequestCode::GetDetectionScenarios => Some(SERVER_DETECTION_SCENARIOS_GET),
+        ServerRequestCode::ReportScenarioStatus => Some(SERVER_DETECTION_SCENARIOS_REPORT_STATUS),
         ServerRequestCode::ReportSignatureStatus => Some(SERVER_SIGNATURE_RULES_REPORT_STATUS),
         ServerRequestCode::GetEndpointSources => Some(SERVER_ENDPOINT_SOURCES_GET),
         ServerRequestCode::ReportTrainingFilter => Some(SERVER_RECORD_FILTER_REPORT_TRAINING),
@@ -977,6 +994,7 @@ pub fn all() -> &'static [ServiceId] {
         COMMON_INDICATOR_LISTS,
         COMMON_QUIET_ENDPOINTS,
         COMMON_SITE_MAP,
+        COMMON_DETECTION_SCENARIOS,
         // packet
         PACKET_SET_STORAGE_RULES,
         PACKET_SET_HOLDS,
@@ -1017,6 +1035,9 @@ pub fn all() -> &'static [ServiceId] {
         SERVER_SITE_MAP_GET,
         // server.device_occupancies
         SERVER_DEVICE_OCCUPANCIES_GET,
+        // server.detection_scenarios
+        SERVER_DETECTION_SCENARIOS_GET,
+        SERVER_DETECTION_SCENARIOS_REPORT_STATUS,
         // server.dai
         SERVER_DAI_GET_EXTRACTOR_CONFIG,
         SERVER_DAI_GET_CURSORS,
@@ -1285,6 +1306,7 @@ mod tests {
             ClientRequestCode::PacketExtractionStatus,
             ClientRequestCode::UploadPackets,
             ClientRequestCode::CancelPacketExtraction,
+            ClientRequestCode::DetectionScenarios,
         ];
         for &code in codes {
             assert!(
@@ -1354,6 +1376,8 @@ mod tests {
             ServerRequestCode::GetQuietEndpoints,
             ServerRequestCode::GetSiteMap,
             ServerRequestCode::GetDeviceOccupancies,
+            ServerRequestCode::GetDetectionScenarios,
+            ServerRequestCode::ReportScenarioStatus,
             ServerRequestCode::ReportSignatureStatus,
         ];
         for &code in codes {
@@ -1790,6 +1814,33 @@ mod tests {
             "server.device_occupancies.get"
         );
         assert!(all().contains(&SERVER_DEVICE_OCCUPANCIES_GET));
+    }
+
+    /// Agent request 40 and requests 68 and 69 each map to their own service
+    /// ID, and `all()` lists them.
+    #[test]
+    fn detection_scenario_requests_map_to_their_service_ids() {
+        for (mapped, id, text) in [
+            (
+                from_client_request_code(ClientRequestCode::from(40)),
+                COMMON_DETECTION_SCENARIOS,
+                "common.detection_scenarios",
+            ),
+            (
+                from_server_request_code(ServerRequestCode::from(68)),
+                SERVER_DETECTION_SCENARIOS_GET,
+                "server.detection_scenarios.get",
+            ),
+            (
+                from_server_request_code(ServerRequestCode::from(69)),
+                SERVER_DETECTION_SCENARIOS_REPORT_STATUS,
+                "server.detection_scenarios.report_status",
+            ),
+        ] {
+            assert_eq!(mapped, Some(id));
+            assert_eq!(id.to_string(), text);
+            assert!(all().contains(&id), "{id}");
+        }
     }
 
     /// Agent requests 31 through 39 map to their own service IDs, whose strings

@@ -673,7 +673,7 @@ async fn connector_advertises_library_protocol() {
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.74.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.75.0")
     );
 }
 
@@ -833,7 +833,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.74.0".into())
+            Ok("0.75.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -3987,6 +3987,227 @@ async fn device_occupancy_request_round_trips() {
     );
 }
 
+/// Complete detection scenario lists, the empty one included, and their
+/// acknowledgement or rejection round-trip through the typed agent request
+/// stream.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn detection_scenario_pushes_round_trip() {
+    let mut pushes: Vec<_> = review_protocol::test::detection_scenarios()
+        .into_iter()
+        .map(|list| (list, Ok(())))
+        .collect();
+    let rejected = pushes.first().unwrap().0.clone();
+    pushes.push((rejected, Err("scenarios refused".to_string())));
+    let (manager, _, _, mut incoming) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for (list, answer) in &pushes {
+                let result = manager.send_detection_scenarios(list).await;
+                match answer {
+                    Ok(()) => result.unwrap(),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+        },
+        async {
+            for (list, answer) in &pushes {
+                let mut stream = incoming.accept().await.unwrap();
+                let AgentRequest::DetectionScenarios { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(&request, list);
+                reply.respond(answer.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
+/// Agent request 40 is authorized as `common.detection_scenarios`: allowed, it
+/// reaches the runner's handler, which answers not supported when it does not
+/// implement it; denied, it never reaches the handler.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One policy and two handlers, in three cases.
+async fn detection_scenario_command_reaches_authorized_agent_runner() {
+    use oinq::frame::{FramedReader, FramedWriter};
+    use review_protocol::{
+        auth::{AuthorizationContext, AuthorizationError, AuthorizerV2, PeerContext},
+        request::Handler,
+        service_id::{self, ServiceId},
+        types::DetectionScenarios,
+    };
+
+    struct Policy {
+        allow: bool,
+    }
+    impl AuthorizerV2 for Policy {
+        fn authorize_with_context(
+            &self,
+            _context: &AuthorizationContext,
+            service: &ServiceId,
+        ) -> Result<(), AuthorizationError> {
+            assert_eq!(*service, service_id::COMMON_DETECTION_SCENARIOS);
+            if self.allow {
+                Ok(())
+            } else {
+                Err(AuthorizationError::new("private policy detail"))
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingHandler(Vec<DetectionScenarios>);
+    #[async_trait::async_trait]
+    impl Handler for RecordingHandler {
+        async fn detection_scenarios(
+            &mut self,
+            scenarios: DetectionScenarios,
+        ) -> Result<(), String> {
+            let empty = scenarios.scenarios.is_empty();
+            self.0.push(scenarios);
+            if empty {
+                Err("no scenarios".into())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct DefaultHandler;
+    #[async_trait::async_trait]
+    impl Handler for DefaultHandler {}
+
+    let lists = review_protocol::test::detection_scenarios();
+    let context = AuthorizationContext::from_peer_context(&PeerContext::new("manager"));
+    let mut handler = RecordingHandler::default();
+    for (supported, allow) in [(true, true), (false, true), (true, false)] {
+        // A denial ends the stream, so only one list is sent for it.
+        let list_count = if allow { lists.len() } else { 1 };
+        let (_, mut incoming, manager, _) = raw_sessions(SessionOptions::legacy_compatible()).await;
+        let (send, recv) = manager.open_bi().await.unwrap();
+        let limit = FrameLimit::new(4096).unwrap();
+        let mut writer = FramedWriter::new(send, limit);
+        let mut reader = FramedReader::new(recv, limit);
+        let ((), ()) = tokio::join!(
+            async {
+                for list in lists.iter().take(list_count) {
+                    writer.start((40_u32.to_le_bytes(), list)).unwrap();
+                    writer.flush().await.unwrap();
+                    let answer = reader
+                        .read()
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .decode::<Result<(), String>>()
+                        .unwrap();
+                    let expected = if !allow {
+                        Err("authorization denied".to_string())
+                    } else if !supported {
+                        Err("not supported".to_string())
+                    } else if list.scenarios.is_empty() {
+                        Err("no scenarios".to_string())
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(answer, expected);
+                }
+                writer.into_inner().finish().unwrap();
+            },
+            async {
+                let stream = incoming.accept().await.unwrap();
+                let policy = Policy { allow };
+                let result = if supported {
+                    stream.run_authorized(&mut handler, &context, &policy).await
+                } else {
+                    stream
+                        .run_authorized(&mut DefaultHandler, &context, &policy)
+                        .await
+                };
+                if allow {
+                    result.unwrap();
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(AgentRunError::AuthorizationDenied { service, .. })
+                            if service == service_id::COMMON_DETECTION_SCENARIOS
+                    ));
+                }
+            }
+        );
+    }
+    assert_eq!(handler.0, lists);
+}
+
+/// The detection scenario pull, request 68, and the scenario status report,
+/// request 69, reach the manager's request stream, and the manager's answers,
+/// the empty list included, and rejections reach the engine intact.
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn detection_scenario_pull_and_status_report_round_trip() {
+    use review_protocol::test::{detection_scenarios, scenario_status_reports};
+
+    let mut pulls: Vec<Result<_, String>> = detection_scenarios().into_iter().map(Ok).collect();
+    pulls.push(Err("no customer".to_string()));
+    let mut reports: Vec<_> = scenario_status_reports()
+        .into_iter()
+        .map(|report| (report, Ok(())))
+        .collect();
+    let rejected = reports.first().unwrap().0.clone();
+    reports.push((rejected, Err("report refused".to_string())));
+    let (_, mut incoming, engine, _) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for answer in &pulls {
+                let result = engine.get_detection_scenarios().await;
+                match answer {
+                    Ok(list) => assert_eq!(&result.unwrap(), list),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+            for (report, answer) in &reports {
+                let result = engine.report_scenario_status(report).await;
+                match answer {
+                    Ok(()) => result.unwrap(),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+        },
+        async {
+            for answer in &pulls {
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::GetDetectionScenarios { request: (), reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                reply.respond(answer.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+            for (report, answer) in &reports {
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::ReportScenarioStatus { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(&request, report);
+                reply.respond(answer.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
+}
+
 /// The engine endpoint and quiet endpoint pulls, requests 59 and 60, reach
 /// the manager's request stream, and the manager's answers, empty lists
 /// included, and rejections reach the engine intact.
@@ -4065,7 +4286,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         previous::ServerListenerOptions {
             transport: previous::ServerTransportOptions::default(),
             session: previous::SessionOptions::legacy_compatible(),
-            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.74.0").unwrap(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.75.0").unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -4082,7 +4303,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         async { listener.accept().await.unwrap().unwrap().handshake().await },
         connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
-    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.74.0");
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.75.0");
     assert!(client.is_ok());
 }
 
@@ -4145,8 +4366,8 @@ async fn explicit_test_versions_cover_window_boundaries() {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn current_version_meets_the_previous_one() {
-    const PREVIOUS: &str = "0.73.0";
-    const CURRENT: &str = "0.74.0";
+    const PREVIOUS: &str = "0.74.0";
+    const CURRENT: &str = "0.75.0";
 
     let current = |requirement| ProtocolWindow::new(requirement).unwrap();
     let previous =
@@ -4158,9 +4379,9 @@ async fn current_version_meets_the_previous_one() {
             PREVIOUS,
             None,
         ),
-        (current(">=0.74.0"), PREVIOUS, Some(">=0.74.0, <=0.74.0")),
-        (current(">=0.74.0"), CURRENT, None),
-        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.73.0")),
+        (current(">=0.75.0"), PREVIOUS, Some(">=0.75.0, <=0.75.0")),
+        (current(">=0.75.0"), CURRENT, None),
+        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.74.0")),
     ] {
         let (server_tls, client_tls) = tls();
         let listener = ServerListener::bind(

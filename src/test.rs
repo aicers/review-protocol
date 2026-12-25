@@ -462,7 +462,8 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// `device_history`, which is `None` in the other events whose detail has the
 /// field. Protocol `0.74.0` adds, after the four time-series events, a
 /// `TimeOfWeekDeviation` event about a customer network, whose name is
-/// percent-encoded in its time series ID.
+/// percent-encoded in its time series ID. Protocol `0.75.0` adds after it one
+/// event per scenario detection model, in model order, each with a `site`.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1155,6 +1156,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     events.extend(endpoint_detection_events());
     events.extend(time_series_detection_events());
     events.push(network_detection_event());
+    events.extend(scenario_detection_events());
     let from_one_channel = events
         .iter()
         .find(|event| matches!(event.detail, Detail::WatchlistMatch(_)))
@@ -1238,6 +1240,94 @@ fn network_detection_event() -> crate::types::DetectionEvent {
         origin: None,
         site: None,
     }
+}
+
+/// Returns one detection event per scenario detection model, in model order,
+/// each built per the models' producer contract: a threat scenario that counts
+/// distinct destination ports per pair, and a policy scenario that sums the
+/// bytes sent to a destination.
+fn scenario_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use std::net::Ipv4Addr;
+
+    use crate::types::{
+        Detail, DetectionEvent, EndpointRole, EventCategory, PrimarySubject, RawEventKind,
+        RelatedIp, ScenarioGroupBy, ScenarioMatchDetail, ScenarioMethod, Target, ThreatRole,
+        TimeWindow,
+    };
+
+    const END: i128 = 1_773_619_500_000_000_000;
+    const SECOND: i128 = 1_000_000_000;
+
+    let at = |nanos: i128| {
+        jiff::Timestamp::from_nanosecond(nanos).expect("the test timestamps are in range")
+    };
+    let host = |last: u8| IpAddr::V4(Ipv4Addr::new(192, 0, 2, last));
+    let event = |category, (ip, role), (peer, peer_role), score, detail: Detail| DetectionEvent {
+        time: at(END),
+        sensor: Some("sensor-1".to_string()),
+        detection_model: detail.detection_model(),
+        raw_event_kind: RawEventKind::Conn,
+        category,
+        target: Target::Subject {
+            primary: PrimarySubject::Host { ip, role },
+            related_ips: vec![RelatedIp {
+                ip: peer,
+                role: peer_role,
+            }],
+            window: TimeWindow {
+                start: at(END - 300 * SECOND),
+                end: at(END),
+            },
+        },
+        score,
+        detail,
+        origin: None,
+        site: Some("seoul".to_string()),
+    };
+    vec![
+        event(
+            Some(EventCategory::Discovery),
+            (host(90), ThreatRole::Actor),
+            (host(91), EndpointRole::Destination),
+            1.5,
+            Detail::ScenarioMatch(ScenarioMatchDetail {
+                scenario_id: uuid::Uuid::from_u128(0x5ce7_a210_0000_4000_8000_0000_0000_0001),
+                scenario_revision: 3,
+                scenario_name: "Many ports of one host".to_string(),
+                method: ScenarioMethod::ValueCount,
+                field: Some("resp_port".to_string()),
+                group_by: ScenarioGroupBy::Pair,
+                timespan_secs: 300,
+                threshold: 100,
+                observed: 150,
+                observed_capped: false,
+                record_count: 420,
+                truncated_related_ips: 0,
+                repeated: false,
+            }),
+        ),
+        event(
+            None,
+            (host(92), ThreatRole::Target),
+            (host(93), EndpointRole::Source),
+            2.0,
+            Detail::PolicyScenarioMatch(ScenarioMatchDetail {
+                scenario_id: uuid::Uuid::from_u128(0x5ce7_a210_0000_4000_8000_0000_0000_0002),
+                scenario_revision: 1,
+                scenario_name: "대용량 업로드".to_string(),
+                method: ScenarioMethod::ValueSum,
+                field: Some("orig_bytes".to_string()),
+                group_by: ScenarioGroupBy::Destination,
+                timespan_secs: 3_600,
+                threshold: 1 << 40,
+                observed: 1 << 41,
+                observed_capped: false,
+                record_count: 12,
+                truncated_related_ips: 7,
+                repeated: true,
+            }),
+        ),
+    ]
 }
 
 /// Returns one detection event per time-series detection model, in model
@@ -2294,6 +2384,127 @@ pub fn site_maps() -> Vec<crate::types::SiteMap> {
             ],
         },
         SiteMap::default(),
+    ]
+}
+
+/// Returns detection scenario lists, as the Central Manager pushes them with
+/// agent request `DetectionScenarios` or answers server request
+/// `GetDetectionScenarios` with them: one with a threat and a policy scenario,
+/// each in both states, one without a default site, and the empty one of a
+/// customer without a stored list.
+#[must_use]
+pub fn detection_scenarios() -> Vec<crate::types::DetectionScenarios> {
+    use crate::types::{DetectionScenario, DetectionScenarios, EventCategory, ScenarioState};
+
+    let scenario = |id, category, state| DetectionScenario {
+        id: uuid::Uuid::from_u128(id),
+        revision: (1 << 53) + 1,
+        name: format!("시나리오 {id}"),
+        category,
+        state,
+        rule: "record: conn\ngroup_by: source\n".to_string(),
+    };
+    let threat = Some(EventCategory::Exfiltration);
+    vec![
+        DetectionScenarios {
+            revision: (1 << 53) + 7,
+            default_site: Some("seoul".to_string()),
+            scenarios: vec![
+                scenario(1, threat, ScenarioState::Trial),
+                scenario(2, threat, ScenarioState::On),
+                scenario(3, None, ScenarioState::Trial),
+                scenario(4, None, ScenarioState::On),
+            ],
+        },
+        // A lower revision than the one before, as for another customer.
+        DetectionScenarios {
+            revision: 2,
+            default_site: None,
+            scenarios: vec![DetectionScenario {
+                // Not compilable, and still carried as is.
+                rule: "\t: [".to_string(),
+                ..scenario(5, None, ScenarioState::On)
+            }],
+        },
+        DetectionScenarios::default(),
+    ]
+}
+
+/// Returns detection scenario status reports, as a Semi-supervised Engine sends
+/// them with server request `ReportScenarioStatus`: one with a running scenario,
+/// one in trial with days and samples of each grouping, and one scenario per
+/// kind of error; and one of an empty list.
+#[must_use]
+pub fn scenario_status_reports() -> Vec<crate::types::ScenarioStatusReport> {
+    use std::net::Ipv4Addr;
+
+    use crate::types::{
+        ScenarioDayCount, ScenarioError, ScenarioSample, ScenarioState, ScenarioStatus,
+        ScenarioStatusReport,
+    };
+
+    let status = |id, state, error| ScenarioStatus {
+        id: uuid::Uuid::from_u128(id),
+        revision: 3,
+        state,
+        error,
+        days: Vec::new(),
+        samples: Vec::new(),
+    };
+    let day = |day, matched| ScenarioDayCount {
+        day,
+        matched,
+        detections: 4,
+        truncated: 3,
+        evicted_keys: 2,
+        dropped_records: 1,
+    };
+    let source = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let destination = IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 2));
+    let sample = |source, destination, observed| ScenarioSample {
+        source,
+        destination,
+        time: jiff::Timestamp::from_nanosecond(1_773_586_804_120_000_001)
+            .expect("the test timestamp is in range"),
+        observed,
+        observed_capped: observed == u64::MAX,
+    };
+    vec![
+        ScenarioStatusReport {
+            list_revision: (1 << 53) + 7,
+            scenarios: vec![
+                ScenarioStatus {
+                    days: vec![day(jiff::civil::date(2026, 3, 15), 0)],
+                    ..status(1, ScenarioState::On, None)
+                },
+                ScenarioStatus {
+                    days: vec![
+                        day(jiff::civil::date(2026, 3, 14), u64::MAX),
+                        day(jiff::civil::date(2026, 3, 15), 300),
+                    ],
+                    samples: vec![
+                        sample(Some(source), Some(destination), u64::MAX),
+                        sample(Some(source), None, 300),
+                        sample(None, Some(destination), 20),
+                    ],
+                    ..status(2, ScenarioState::Trial, None)
+                },
+                status(
+                    3,
+                    ScenarioState::On,
+                    Some(ScenarioError::UnknownField("conn.no_such_field".into())),
+                ),
+                status(
+                    4,
+                    ScenarioState::Trial,
+                    Some(ScenarioError::Compile("line 1: expected a mapping".into())),
+                ),
+            ],
+        },
+        ScenarioStatusReport {
+            list_revision: 0,
+            scenarios: Vec::new(),
+        },
     ]
 }
 
