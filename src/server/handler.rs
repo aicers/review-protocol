@@ -7,12 +7,12 @@ use crate::types::{
     DaiHostConfig, DaiHostConfirmation, DaiHostConfirmationAck, DaiHostObservationAck,
     DaiHostObservationBatch, DaiHostSnapshot, DaiHostSnapshotAck, DaiHostStatus, DaiHostStatusAck,
     DaiObservationBatch, DaiRangeDay, DaiRangeGrant, DaiRangeLate, DaiRangeMark, DaiRangeUnit,
-    DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectorStatusReport,
-    DeviceOccupancyAnswer, DeviceOccupancyRequest, EndpointSources, EndpointSourcesRequest,
-    EngineEndpoints, EngineExclusionReport, HostNetworkGroup, IndicatorLists, LabelDb,
-    NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState, RoundFilterReport,
-    SignatureRules, SignatureStatusReport, SiteMap, TimeSeriesGenerationPolicy, TimeSeriesUpdate,
-    TrainingFilterReport, UpdateClusterRequest,
+    DaiStoreAck, DataSource, DataSourceKey, DetectionEvent, DetectionScenarios,
+    DetectorStatusReport, DeviceOccupancyAnswer, DeviceOccupancyRequest, EndpointSources,
+    EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, HostNetworkGroup,
+    IndicatorLists, LabelDb, NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState,
+    RoundFilterReport, ScenarioStatusReport, SignatureRules, SignatureStatusReport, SiteMap,
+    TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrainingFilterReport, UpdateClusterRequest,
 };
 
 /// A request handler that can handle a request to the server.
@@ -633,6 +633,40 @@ pub trait Handler {
         _peer: &str,
         _request: &DeviceOccupancyRequest,
     ) -> Result<DeviceOccupancyAnswer, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers request `GetDetectionScenarios` with the complete current
+    /// detection scenario list of the customer the node of engine `peer`
+    /// currently belongs to.
+    ///
+    /// A customer without a stored list has revision 0 and no scenarios. See
+    /// [`DetectionScenarios`] for the contract the list follows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager refuses it.
+    async fn get_detection_scenarios(&self, _peer: &str) -> Result<DetectionScenarios, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Records the detection scenario status the Semi-supervised Engine `peer`
+    /// reports with request `ReportScenarioStatus`.
+    ///
+    /// An engine reports when it has applied a list and every 10 minutes, and
+    /// the manager keeps the last report of each engine. See
+    /// [`ScenarioStatusReport`] for the contract; dispatch does not validate it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager refuses it.
+    async fn report_scenario_status(
+        &self,
+        _peer: &str,
+        _report: &ScenarioStatusReport,
+    ) -> Result<(), String> {
         Err("not supported".to_string())
     }
 

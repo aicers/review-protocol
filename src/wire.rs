@@ -90,6 +90,7 @@ mod tests {
             (crate::client::RequestCode::PacketExtractionStatus, 37_u32),
             (crate::client::RequestCode::UploadPackets, 38_u32),
             (crate::client::RequestCode::CancelPacketExtraction, 39_u32),
+            (crate::client::RequestCode::DetectionScenarios, 40_u32),
             (crate::client::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);
@@ -167,6 +168,8 @@ mod tests {
             (crate::server::RequestCode::SendDaiHostStatus, 65_u32),
             (crate::server::RequestCode::GetSiteMap, 66_u32),
             (crate::server::RequestCode::GetDeviceOccupancies, 67_u32),
+            (crate::server::RequestCode::GetDetectionScenarios, 68_u32),
+            (crate::server::RequestCode::ReportScenarioStatus, 69_u32),
             (crate::server::RequestCode::Unknown, u32::MAX),
         ] {
             assert_eq!(u32::from(code), expected);

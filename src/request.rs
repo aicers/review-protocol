@@ -10,11 +10,11 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::types::{
-    CloneModelRequest, CustomerDataDeletionRequest, HostNetworkGroup, IndicatorLists,
-    NetworkListItem, PacketExtractionRequest, PacketHold, PacketHoldAnswer, PacketJobStatus,
-    PacketStorageRule, PacketStorageStatus, PacketUploadRequest, Process, QuietEndpoints,
-    ResourceUsage, SignatureRules, SiteMap, TimeSeriesGenerationPolicy, TrafficFilterRule,
-    TrainModelRequest,
+    CloneModelRequest, CustomerDataDeletionRequest, DetectionScenarios, HostNetworkGroup,
+    IndicatorLists, NetworkListItem, PacketExtractionRequest, PacketHold, PacketHoldAnswer,
+    PacketJobStatus, PacketStorageRule, PacketStorageStatus, PacketUploadRequest, Process,
+    QuietEndpoints, ResourceUsage, SignatureRules, SiteMap, TimeSeriesGenerationPolicy,
+    TrafficFilterRule, TrainModelRequest,
     node::{
         InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
         NodeHostnameResponse, NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest,
@@ -727,6 +727,24 @@ pub trait Handler: Send {
         return Err("not supported".to_string());
     }
 
+    /// Replaces the detection scenario list with the complete current list of
+    /// the engine's customer the manager pushed. The list is never a
+    /// difference: a scenario absent from it is off or deleted.
+    ///
+    /// The engine applies the list whatever its revision is, and drops the
+    /// answer to a pull it sent before this push. See [`DetectionScenarios`] for
+    /// the contract. A scenario that does not compile is reported in a
+    /// [`ScenarioStatusReport`](crate::types::ScenarioStatusReport); it is no
+    /// reason to refuse the list.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the engine refuses the list.
+    async fn detection_scenarios(&mut self, _scenarios: DetectionScenarios) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
     // ── packet storage and extraction methods ──────────────────
 
     /// Replaces the packet storage rules with the complete list the manager
@@ -1251,6 +1269,15 @@ mod tests {
     }
 
     #[test]
+    fn detection_scenarios_request_code() {
+        assert_eq!(u32::from(RequestCode::DetectionScenarios), 40);
+        assert_eq!(
+            RequestCode::from_primitive(40),
+            RequestCode::DetectionScenarios
+        );
+    }
+
+    #[test]
     fn packet_request_codes() {
         for (code, number) in [
             (RequestCode::SetPacketStorageRules, 31),
@@ -1296,7 +1323,7 @@ mod tests {
     /// (non-node) codes and that unknown values still map to `Unknown`.
     #[test]
     fn node_request_codes_no_collision() {
-        // All existing non-node codes live in 0..=39; node codes
+        // All existing non-node codes live in 0..=40; node codes
         // start at 100. Verify that the gap maps to Unknown.
         assert_eq!(
             RequestCode::from_primitive(27),
@@ -1310,7 +1337,11 @@ mod tests {
             RequestCode::from_primitive(39),
             RequestCode::CancelPacketExtraction
         );
-        assert_eq!(RequestCode::from_primitive(40), RequestCode::Unknown);
+        assert_eq!(
+            RequestCode::from_primitive(40),
+            RequestCode::DetectionScenarios
+        );
+        assert_eq!(RequestCode::from_primitive(41), RequestCode::Unknown);
         // The gaps below the highest non-node code stay unknown.
         assert_eq!(RequestCode::from_primitive(3), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(11), RequestCode::Unknown);
@@ -1472,6 +1503,19 @@ mod tests {
         for map in crate::test::site_maps() {
             assert_eq!(
                 super::Handler::site_map(&mut NoopHandler, map)
+                    .await
+                    .unwrap_err(),
+                "not supported"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(feature = "server")]
+    async fn detection_scenarios_default_not_supported() {
+        for scenarios in crate::test::detection_scenarios() {
+            assert_eq!(
+                super::Handler::detection_scenarios(&mut NoopHandler, scenarios)
                     .await
                     .unwrap_err(),
                 "not supported"

@@ -170,6 +170,11 @@ pub(crate) enum RequestCode {
     /// Cancels a sensor job and deletes its file.
     CancelPacketExtraction = 39,
 
+    // ── detection scenario request codes ───────────────────────
+    /// Pushes the complete detection scenario list of the engine's customer.
+    /// See [`crate::types::DetectionScenarios`].
+    DetectionScenarios = 40,
+
     /// Unknown request
     #[num_enum(default)]
     Unknown = u32::MAX,

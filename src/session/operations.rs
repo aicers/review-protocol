@@ -32,12 +32,13 @@ use crate::types::node::{
     NodeTimeSyncRequest, NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
 };
 use crate::types::{
-    CloneModelRequest, CustomerDataDeletionReport, DetectorStatusReport, DeviceOccupancyAnswer,
-    DeviceOccupancyRequest, EndpointSources, EndpointSourcesRequest, EngineEndpoints,
-    EngineExclusionReport, IndicatorLists, NetworkListItem, PacketExtractionRequest, PacketHold,
-    PacketHoldAnswer, PacketJobStatus, PacketStorageRule, PacketStorageStatus, PacketUploadRequest,
-    QuietEndpoints, ReportedRunState, RoundFilterReport, SignatureRules, SignatureStatusReport,
-    SiteMap, TrainModelRequest, TrainingFilterReport,
+    CloneModelRequest, CustomerDataDeletionReport, DetectionScenarios, DetectorStatusReport,
+    DeviceOccupancyAnswer, DeviceOccupancyRequest, EndpointSources, EndpointSourcesRequest,
+    EngineEndpoints, EngineExclusionReport, IndicatorLists, NetworkListItem,
+    PacketExtractionRequest, PacketHold, PacketHoldAnswer, PacketJobStatus, PacketStorageRule,
+    PacketStorageStatus, PacketUploadRequest, QuietEndpoints, ReportedRunState, RoundFilterReport,
+    ScenarioStatusReport, SignatureRules, SignatureStatusReport, SiteMap, TrainModelRequest,
+    TrainingFilterReport,
 };
 #[cfg(feature = "server")]
 use crate::{
@@ -467,6 +468,7 @@ fn agent_serves(code: u32) -> bool {
             | C::IndicatorLists
             | C::QuietEndpoints
             | C::SiteMap
+            | C::DetectionScenarios
             | C::SetPacketStorageRules
             | C::SetPacketHolds
             | C::HoldPackets
@@ -1163,6 +1165,10 @@ server_operations! {
             => |h, peer, ()| h.get_site_map(peer).await,
         GetDeviceOccupancies(DeviceOccupancyRequest) -> DeviceOccupancyAnswer
             => |h, peer, request| h.get_device_occupancies(peer, &request).await,
+        GetDetectionScenarios(()) -> DetectionScenarios
+            => |h, peer, ()| h.get_detection_scenarios(peer).await,
+        ReportScenarioStatus(ScenarioStatusReport) -> ()
+            => |h, peer, report| h.report_scenario_status(peer, &report).await,
         ReportSignatureStatus(SignatureStatusReport) -> ()
             => |h, peer, report| h.report_signature_status(peer, &report).await,
         GetConfig(()) -> String
@@ -1486,6 +1492,9 @@ impl AgentRequestStream {
             AgentCommand::SiteMap { request, reply } => {
                 Ok(Some(AgentRequest::SiteMap { request, reply }))
             }
+            AgentCommand::DetectionScenarios { request, reply } => {
+                Ok(Some(AgentRequest::DetectionScenarios { request, reply }))
+            }
             AgentCommand::SetPacketStorageRules { request, reply } => {
                 Ok(Some(AgentRequest::SetPacketStorageRules { request, reply }))
             }
@@ -1805,6 +1814,16 @@ impl AgentRequestStream {
             code if code == u32::from(crate::client::RequestCode::SiteMap) => {
                 let request: SiteMap = exchange.arguments(code, frame, limit).await?;
                 AgentCommand::SiteMap {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::DetectionScenarios) => {
+                let request: DetectionScenarios = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::DetectionScenarios {
                     request,
                     reply: Reply {
                         exchange,
@@ -2190,6 +2209,13 @@ pub enum AgentRequest<'a> {
     SiteMap {
         /// The peer-supplied complete site map.
         request: SiteMap,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The detection scenario list push to a Semi-supervised Engine.
+    DetectionScenarios {
+        /// The peer-supplied complete scenario list.
+        request: DetectionScenarios,
         /// The response capability borrowing this request stream.
         reply: Reply<'a, ()>,
     },
@@ -2589,6 +2615,15 @@ pub enum AgentCommand<'a> {
         reply: Reply<'a, ()>,
     },
 
+    /// The `DetectionScenarios` push: the complete current detection scenario
+    /// list a Semi-supervised Engine replaces its own with.
+    DetectionScenarios {
+        /// The peer-supplied arguments.
+        request: DetectionScenarios,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+
     /// The complete list of packet storage rules, which replaces the sensor's own.
     SetPacketStorageRules {
         /// The peer-supplied complete rule list.
@@ -2783,6 +2818,7 @@ impl AgentCommand<'_> {
             Self::IndicatorLists { .. } => crate::service_id::COMMON_INDICATOR_LISTS,
             Self::QuietEndpoints { .. } => crate::service_id::COMMON_QUIET_ENDPOINTS,
             Self::SiteMap { .. } => crate::service_id::COMMON_SITE_MAP,
+            Self::DetectionScenarios { .. } => crate::service_id::COMMON_DETECTION_SCENARIOS,
             Self::SetPacketStorageRules { .. } => crate::service_id::PACKET_SET_STORAGE_RULES,
             Self::SetPacketHolds { .. } => crate::service_id::PACKET_SET_HOLDS,
             Self::HoldPackets { .. } => crate::service_id::PACKET_HOLD,
@@ -3503,6 +3539,44 @@ impl super::AgentHandle {
             .await
     }
 
+    /// Sends the `get_detection_scenarios` engine operation, pulling the
+    /// complete current detection scenario list of the customer the engine's
+    /// node currently belongs to.
+    ///
+    /// The caller drops the answer if a push of the list arrived after the pull
+    /// was sent; see [`DetectionScenarios`] for the contract.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn get_detection_scenarios(&self) -> Result<DetectionScenarios, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::GetDetectionScenarios),
+                (),
+            )
+            .await
+    }
+
+    /// Sends the `report_scenario_status` engine operation, the status of a
+    /// Semi-supervised Engine's detection scenarios.
+    ///
+    /// An engine sends it when it has applied a list and every 10 minutes. The
+    /// limits of [`ScenarioStatusReport`] are not checked here.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn report_scenario_status(
+        &self,
+        report: &ScenarioStatusReport,
+    ) -> Result<(), SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::ReportScenarioStatus),
+                report,
+            )
+            .await
+    }
+
     /// Sends the `report_signature_status` engine operation, the status of a
     /// Semi-supervised Engine's rule and indicator matching.
     /// # Errors
@@ -3779,6 +3853,23 @@ impl super::ServerHandle {
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
     pub async fn send_site_map(&self, map: &SiteMap) -> Result<(), SessionError> {
         self.push(crate::client::RequestCode::SiteMap, map).await
+    }
+
+    /// Pushes the complete current detection scenario list of the engine's
+    /// customer to a Semi-supervised Engine. It replaces the previous list and
+    /// is never a difference; see [`DetectionScenarios`] for the contract.
+    ///
+    /// `Ok(())` means the engine accepted the list. Whether each scenario
+    /// compiled is in the engine's [`ScenarioStatusReport`].
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn send_detection_scenarios(
+        &self,
+        scenarios: &DetectionScenarios,
+    ) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::DetectionScenarios, scenarios)
+            .await
     }
 
     /// Replaces the sensor's packet storage rules with the complete list
@@ -4498,8 +4589,8 @@ mod tests {
     ///
     /// - the `ServerHandle` method that sends it: the ten configuration and list
     ///   pushes, the four engine commands, the signature rule, indicator list,
-    ///   quiet endpoint and site map pushes, the nine packet requests, and the
-    ///   twelve `node_*` families (`NodePackage` also covers
+    ///   quiet endpoint, site map and detection scenario pushes, the nine packet
+    ///   requests, and the twelve `node_*` families (`NodePackage` also covers
     ///   `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
@@ -4528,6 +4619,7 @@ mod tests {
             RequestCode::IndicatorLists => handle!(send_indicator_lists),
             RequestCode::QuietEndpoints => handle!(send_quiet_endpoints),
             RequestCode::SiteMap => handle!(send_site_map),
+            RequestCode::DetectionScenarios => handle!(send_detection_scenarios),
             RequestCode::SetPacketStorageRules => handle!(set_packet_storage_rules),
             RequestCode::SetPacketHolds => handle!(set_packet_holds),
             RequestCode::HoldPackets => handle!(hold_packets),
@@ -4586,7 +4678,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 39, "{methods:?}");
+        assert_eq!(methods.len(), 40, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -4854,6 +4946,9 @@ impl AgentRequestStream {
                 }
                 AgentCommand::SiteMap { request, reply } => {
                     dispatch!(reply, handler.site_map(request))
+                }
+                AgentCommand::DetectionScenarios { request, reply } => {
+                    dispatch!(reply, handler.detection_scenarios(request))
                 }
                 AgentCommand::SetPacketStorageRules { request, reply } => {
                     dispatch!(reply, handler.set_packet_storage_rules(request))
