@@ -1309,10 +1309,20 @@ pub struct FtpBruteForceDetail {
     pub resp_port: u16,
     /// The IP protocol number.
     pub proto: u8,
-    /// The user names tried.
+    /// The distinct user names of the refused logins counted, in first-seen order.
+    ///
+    /// The list can be shorter than `refused_logins`: repeated user names are
+    /// listed once, and logins without a user name or with one beyond the
+    /// producer's limit are counted but not listed. The list can be empty.
     pub user_list: Vec<String>,
     /// Whether the attempts came from an internal network.
     pub is_internal: bool,
+    /// The number of logins that the FTP server refused and that the producer
+    /// counted for this detection.
+    ///
+    /// What the producer counts is its own matter. The crate neither computes
+    /// nor validates this number.
+    pub refused_logins: u64,
 }
 
 /// The detail of a [`DetectionModel::LdapBruteForce`] detection.
@@ -3837,6 +3847,7 @@ mod tests {
                 proto: 6,
                 user_list: vec!["user-a".to_string(), "user-b".to_string()],
                 is_internal: false,
+                refused_logins: 300,
             }),
             Detail::LdapBruteForce(LdapBruteForceDetail {
                 resp_port: 389,
@@ -8072,6 +8083,49 @@ mod tests {
     }
 
     #[test]
+    fn ftp_refused_logins_round_trip_through_json_and_are_not_validated() {
+        for detail in details() {
+            let mut event = DetectionEvent {
+                detection_model: detail.detection_model(),
+                detail,
+                ..raw_event_target()
+            };
+            let expected_validation = event.validate();
+            for refused_logins in [0, 1, 300, u64::MAX] {
+                for empty in [false, true] {
+                    if let Detail::FtpBruteForce(detail) = &mut event.detail {
+                        detail.refused_logins = refused_logins;
+                        detail.user_list = if empty {
+                            Vec::new()
+                        } else {
+                            vec!["user-a".to_string(), "user-b".to_string()]
+                        };
+                        let json = serde_json::to_string(detail).expect("serializes");
+                        assert_eq!(
+                            serde_json::from_str::<FtpBruteForceDetail>(&json)
+                                .expect("deserializes"),
+                            *detail
+                        );
+                        assert!(
+                            json.ends_with(&format!(r#","refused_logins":{refused_logins}}}"#))
+                        );
+                        assert!(
+                            format!("{detail:?}")
+                                .contains(&format!("refused_logins: {refused_logins}"))
+                        );
+                    }
+                    assert_eq!(event.validate(), expected_validation);
+                    let json = serde_json::to_string(&event).expect("serializes");
+                    assert_eq!(
+                        serde_json::from_str::<DetectionEvent>(&json).expect("deserializes"),
+                        event
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn error_is_a_std_error() {
         fn assert_error<E: std::error::Error + Send + Sync + 'static>() {}
         assert_error::<DetectionEventError>();
@@ -8790,8 +8844,8 @@ mod bincode_tests {
     }
 
     #[test]
-    fn existing_detail_encodings_are_unchanged() {
-        // The released encodings: each variant's tag is its declaration
+    fn detail_encodings_match_the_protocol() {
+        // The protocol encodings: each variant's tag is its declaration
         // index, a one-byte varint, followed by its payload.
         let expected: [&[u8]; 18] = [
             &[
@@ -8806,7 +8860,7 @@ mod bincode_tests {
             &[7, 6, 0],
             &[
                 8, 21, 6, 2, 6, b'u', b's', b'e', b'r', b'-', b'a', 6, b'u', b's', b'e', b'r',
-                b'-', b'b', 0,
+                b'-', b'b', 0, 0xfb, 0x2c, 0x01,
             ],
             &[
                 9, 0xfb, 0x85, 0x01, 6, 1, 6, b'u', b's', b'e', b'r', b'-', b'a', 9, b's', b'y',
@@ -9071,6 +9125,49 @@ mod bincode_tests {
                 let detail = Detail::RogueDhcpServer(detail);
                 assert_eq!(encode(&detail), expected);
                 assert_eq!(decode::<Detail>(&expected), detail);
+            }
+        }
+    }
+
+    #[test]
+    fn ftp_refused_logins_follow_the_previous_detail_bytes() {
+        let detail = FtpBruteForceDetail {
+            resp_port: 21,
+            proto: 6,
+            user_list: vec!["user-a".to_string(), "user-b".to_string()],
+            is_internal: false,
+            refused_logins: 300,
+        };
+        // Protocol 0.76.0's fields, followed by the varint for 300 (fb 2c 01).
+        let bytes = b"\x15\x06\x02\x06user-a\x06user-b\x00\xfb\x2c\x01";
+        assert_eq!(encode(&detail), bytes);
+        assert_eq!(decode::<FtpBruteForceDetail>(bytes), detail);
+        // The previous layout is no longer accepted.
+        assert!(
+            bincode::serde::decode_from_slice::<FtpBruteForceDetail, _>(
+                &bytes[..bytes.len() - 3],
+                bincode::config::standard()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ftp_refused_logins_round_trip_through_bincode() {
+        let mut event = crate::test::detection_events()
+            .into_iter()
+            .find(|event| matches!(event.detail, Detail::FtpBruteForce(_)))
+            .expect("the event batch includes FTP brute force");
+        for refused_logins in [0, 1, 300, u64::MAX] {
+            for user_list in [Vec::new(), vec!["user-a".to_string(), "user-b".to_string()]] {
+                let Detail::FtpBruteForce(detail) = &mut event.detail else {
+                    unreachable!("the selected event is FTP brute force");
+                };
+                detail.user_list = user_list;
+                detail.refused_logins = refused_logins;
+                assert_eq!(decode::<FtpBruteForceDetail>(&encode(detail)), *detail);
+                assert_eq!(event.validate(), Ok(()));
+                assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
             }
         }
     }
