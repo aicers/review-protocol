@@ -42,7 +42,7 @@ rcgen = ["dep:rcgen"]
 [dependencies]
 async-trait = { version = "0.1", optional = true }
 # Community ID v1 is the Base64 form of a SHA-1 digest.
-base64 = "0.22"
+base64 = "0.23"
 bincode = { version = "2", features = ["serde"], optional = true }
 ipnet = { version = "2", features = ["serde"] }
 jiff = { version = "1", features = ["serde"] }
