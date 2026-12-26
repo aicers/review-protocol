@@ -373,8 +373,11 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.76.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.76.0` adds five raw event kinds and their bodies for the
+//! The protocol is `0.77.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.77.0` appends `refused_logins` to `FtpBruteForceDetail`.
+//! The bytes of that detail, and of the detection events that carry it, differ
+//! from `0.76.0`, with no fallback; every other payload keeps its bytes.
+//! `0.76.0` adds five raw event kinds and their bodies for the
 //! records of macOS endpoints, `MacosProcessExec`, `MacosProcessExit`,
 //! `MacosFile`, `MacosNetwork` and `MacosEvent`, each appended after every
 //! existing variant, and rule 12 of `validate` covers them. Every existing

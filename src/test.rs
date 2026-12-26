@@ -699,6 +699,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 proto: 6,
                 user_list: vec!["user-a".to_string(), "user-b".to_string()],
                 is_internal: true,
+                refused_logins: 300,
             }),
         ),
         // Decodable, but fails `validate`: the detail is another model's.
