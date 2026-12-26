@@ -6,7 +6,8 @@ use std::{fmt, net::IpAddr, time::Duration};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// A channel of a sensor, as a packet storage rule or an extraction names it.
+/// A channel of a sensor, as a packet storage rule, an extraction, the channel
+/// list for sensors or the metrics of a sensor name it.
 ///
 /// What an absent [`channel_vlan`](Self::channel_vlan) matches depends on
 /// whether the sensor reads channel tags on the port:
@@ -20,6 +21,32 @@ use uuid::Uuid;
 ///   conditions of an extraction still match it (see [`PacketConditions`]).
 ///
 /// Frames of other ports never match.
+///
+/// # The channel list for sensors
+///
+/// The manager sends a sensor a list of channels with agent request
+/// `SetSensorChannels`. This crate does not check the list.
+///
+/// - The list is always complete and replaces the previous one. An empty list
+///   is valid.
+/// - It names the channels that the sensor counts one by one, in the
+///   [`ChannelMetrics`](super::ChannelMetrics) of its
+///   [`SensorMetrics`](super::SensorMetrics), before any other. If a port has
+///   more channels in the list than the sensor counts, the earlier ones in the
+///   list come first.
+/// - It does not affect what is stored.
+///
+/// A channel of the list and one of the metrics cover the same frames as a
+/// channel of a [`PacketStorageRule`].
+///
+/// # `channel_vlan` 4095 in the metrics
+///
+/// A sensor counts a limited number of channels for each input port. In its
+/// metrics, a channel with `channel_vlan` 4095 is not the VLAN with that ID,
+/// which is reserved, but one entry for each port that collects the rest: the
+/// channels that the sensor does not count one by one, and frames cut so short
+/// that their channel cannot be read. It names no single channel, so the
+/// manager has no use for it in the channel list.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct PacketChannel {
     /// The device name of the sensor's input port, e.g. `0000:3b:00.0`, as in

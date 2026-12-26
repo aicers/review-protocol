@@ -282,6 +282,8 @@ pub const NODE_OBSERVATION_PROCESS_LIST: ServiceId =
 pub const NODE_OBSERVATION_RESOURCE_USAGE: ServiceId =
     ServiceId::new("node.observation", "resource_usage");
 pub const NODE_OBSERVATION_UPTIME: ServiceId = ServiceId::new("node.observation", "uptime");
+pub const NODE_OBSERVATION_FILESYSTEMS: ServiceId =
+    ServiceId::new("node.observation", "filesystems");
 
 // ── node.version ───────────────────────────────────────────────
 
@@ -366,6 +368,13 @@ pub const PACKET_EXTRACTION_STATUS: ServiceId = ServiceId::new("packet", "extrac
 pub const PACKET_UPLOAD: ServiceId = ServiceId::new("packet", "upload");
 /// The cancellation of a sensor job, whose file is deleted, request 39.
 pub const PACKET_CANCEL_EXTRACTION: ServiceId = ServiceId::new("packet", "cancel_extraction");
+
+// ── sensor ─────────────────────────────────────────────────────
+//
+// Requests the Central Manager sends a sensor about what it counts.
+
+/// The complete channel list push, request 41.
+pub const SENSOR_SET_CHANNELS: ServiceId = ServiceId::new("sensor", "set_channels");
 
 // ── engine ─────────────────────────────────────────────────────
 //
@@ -526,6 +535,14 @@ pub const SERVER_DETECTION_SCENARIOS_GET: ServiceId =
 pub const SERVER_DETECTION_SCENARIOS_REPORT_STATUS: ServiceId =
     ServiceId::new("server.detection_scenarios", "report_status");
 
+// ── server.sensor_metrics ─────────────────────────────────────
+//
+// What a sensor counted and measured, which it reports every minute.
+
+/// The sensor metrics report, request 70.
+pub const SERVER_SENSOR_METRICS_REPORT: ServiceId =
+    ServiceId::new("server.sensor_metrics", "report");
+
 // ── server.dai ────────────────────────────────────────────────
 //
 // Device identification: observations and range days an agent sends, and the
@@ -675,6 +692,7 @@ impl NodeObservationRequest {
             Self::ProcessList => NODE_OBSERVATION_PROCESS_LIST,
             Self::ResourceUsage => NODE_OBSERVATION_RESOURCE_USAGE,
             Self::Uptime => NODE_OBSERVATION_UPTIME,
+            Self::Filesystems => NODE_OBSERVATION_FILESYSTEMS,
         }
     }
 }
@@ -783,6 +801,7 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::PacketExtractionStatus => Some(PACKET_EXTRACTION_STATUS),
         ClientRequestCode::UploadPackets => Some(PACKET_UPLOAD),
         ClientRequestCode::CancelPacketExtraction => Some(PACKET_CANCEL_EXTRACTION),
+        ClientRequestCode::SetSensorChannels => Some(SENSOR_SET_CHANNELS),
 
         // Node feature-family codes.  These map to the family
         // level; the specific method is determined by deserializing
@@ -877,6 +896,7 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::GetDeviceOccupancies => Some(SERVER_DEVICE_OCCUPANCIES_GET),
         ServerRequestCode::GetDetectionScenarios => Some(SERVER_DETECTION_SCENARIOS_GET),
         ServerRequestCode::ReportScenarioStatus => Some(SERVER_DETECTION_SCENARIOS_REPORT_STATUS),
+        ServerRequestCode::ReportSensorMetrics => Some(SERVER_SENSOR_METRICS_REPORT),
         ServerRequestCode::ReportSignatureStatus => Some(SERVER_SIGNATURE_RULES_REPORT_STATUS),
         ServerRequestCode::GetEndpointSources => Some(SERVER_ENDPOINT_SOURCES_GET),
         ServerRequestCode::ReportTrainingFilter => Some(SERVER_RECORD_FILTER_REPORT_TRAINING),
@@ -957,6 +977,7 @@ pub fn all() -> &'static [ServiceId] {
         NODE_OBSERVATION_PROCESS_LIST,
         NODE_OBSERVATION_RESOURCE_USAGE,
         NODE_OBSERVATION_UPTIME,
+        NODE_OBSERVATION_FILESYSTEMS,
         // node.version
         NODE_VERSION_GET,
         NODE_VERSION_SET_OS,
@@ -1005,6 +1026,8 @@ pub fn all() -> &'static [ServiceId] {
         PACKET_EXTRACTION_STATUS,
         PACKET_UPLOAD,
         PACKET_CANCEL_EXTRACTION,
+        // sensor
+        SENSOR_SET_CHANNELS,
         // engine
         ENGINE_TRAIN_MODEL,
         ENGINE_CLONE_MODEL,
@@ -1038,6 +1061,8 @@ pub fn all() -> &'static [ServiceId] {
         // server.detection_scenarios
         SERVER_DETECTION_SCENARIOS_GET,
         SERVER_DETECTION_SCENARIOS_REPORT_STATUS,
+        // server.sensor_metrics
+        SERVER_SENSOR_METRICS_REPORT,
         // server.dai
         SERVER_DAI_GET_EXTRACTOR_CONFIG,
         SERVER_DAI_GET_CURSORS,
@@ -1307,6 +1332,7 @@ mod tests {
             ClientRequestCode::UploadPackets,
             ClientRequestCode::CancelPacketExtraction,
             ClientRequestCode::DetectionScenarios,
+            ClientRequestCode::SetSensorChannels,
         ];
         for &code in codes {
             assert!(
@@ -1378,6 +1404,7 @@ mod tests {
             ServerRequestCode::GetDeviceOccupancies,
             ServerRequestCode::GetDetectionScenarios,
             ServerRequestCode::ReportScenarioStatus,
+            ServerRequestCode::ReportSensorMetrics,
             ServerRequestCode::ReportSignatureStatus,
         ];
         for &code in codes {
@@ -1840,6 +1867,34 @@ mod tests {
             assert_eq!(mapped, Some(id));
             assert_eq!(id.to_string(), text);
             assert!(all().contains(&id), "{id}");
+        }
+    }
+
+    /// Agent request 41, request 70 and the file system observation each map to
+    /// their own service ID, and `all()` lists them.
+    #[test]
+    fn sensor_and_filesystem_requests_map_to_their_service_ids() {
+        for (mapped, id, text) in [
+            (
+                from_client_request_code(ClientRequestCode::from(41)),
+                SENSOR_SET_CHANNELS,
+                "sensor.set_channels",
+            ),
+            (
+                from_server_request_code(ServerRequestCode::from(70)),
+                SERVER_SENSOR_METRICS_REPORT,
+                "server.sensor_metrics.report",
+            ),
+            (
+                Some(crate::types::node::NodeObservationRequest::Filesystems.service_id()),
+                NODE_OBSERVATION_FILESYSTEMS,
+                "node.observation.filesystems",
+            ),
+        ] {
+            assert_eq!(mapped, Some(id));
+            assert_eq!(id.to_string(), text);
+            assert!(!id.is_family());
+            assert_eq!(all().iter().filter(|known| **known == id).count(), 1);
         }
     }
 

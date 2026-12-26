@@ -155,7 +155,10 @@ impl crate::request::Handler for TestHandler {
                     },
                 })
             }
-            crate::types::node::NodeObservationRequest::Uptime => Err("not supported".to_string()),
+            crate::types::node::NodeObservationRequest::Uptime
+            | crate::types::node::NodeObservationRequest::Filesystems => {
+                Err("not supported".to_string())
+            }
         }
     }
 

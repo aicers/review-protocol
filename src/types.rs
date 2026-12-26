@@ -29,6 +29,7 @@ mod occupancy;
 mod packet;
 pub mod raw_event;
 mod scenario;
+mod sensor;
 mod site;
 
 pub use self::community_id::community_id;
@@ -83,6 +84,10 @@ pub use self::packet::{
 pub use self::scenario::{
     DetectionScenario, DetectionScenarios, ScenarioDayCount, ScenarioError, ScenarioSample,
     ScenarioState, ScenarioStatus, ScenarioStatusReport,
+};
+pub use self::sensor::{
+    ChannelMetrics, ChannelStorage, LinkState, PortMetrics, RecordMetrics, SensorMetrics,
+    SensorRole, StorageMetrics,
 };
 pub use self::site::{
     ChannelSite, PolicySiteRow, PolicySites, SensorClosedPeriod, SensorSiteRow, SensorSites,
@@ -2329,13 +2334,17 @@ pub mod node {
         ResourceUsage,
         /// Get the node uptime.
         Uptime,
+        /// List the file systems that matter to the product, with their
+        /// sizes. See [`NodeObservationResponse::Filesystems`].
+        Filesystems,
     }
 
     /// Response from a host-observation operation.
     ///
     /// Each variant corresponds to the identically named request
-    /// variant.  The payload reuses the existing [`Process`] and
-    /// [`ResourceUsage`] types defined in the parent module.
+    /// variant.  The payloads of the first two reuse the existing
+    /// [`Process`] and [`ResourceUsage`] types defined in the parent
+    /// module.
     #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
     pub enum NodeObservationResponse {
         /// List of running processes.
@@ -2347,6 +2356,56 @@ pub mod node {
         },
         /// The node uptime.
         Uptime { uptime: Duration },
+        /// The file systems of the host that matter to the product.
+        ///
+        /// - The answer has the file system of `/`, the ones that hold
+        ///   the directories in which the product keeps its data (the
+        ///   **data directories**), `/opt/clumit/var` and
+        ///   `/var/lib/clumit-security`, and every volume mounted below
+        ///   those directories.  A directory that does not exist adds
+        ///   nothing.
+        /// - Mounts below the data directories that are not volumes are
+        ///   left out: kernel and in-memory file systems, overlay
+        ///   mounts, and read-only images such as squashfs.
+        /// - Each file system appears once, even if it is mounted at
+        ///   several places.
+        /// - A file system that belongs in the answer but cannot be
+        ///   read stays in it with its path.
+        ///
+        /// This crate does not check these rules.
+        Filesystems { filesystems: Vec<FilesystemUsage> },
+    }
+
+    /// One file system of a host, in
+    /// [`NodeObservationResponse::Filesystems`].
+    ///
+    /// `None` means that the value could not be read.
+    ///
+    /// # The file system that holds a sensor's packets
+    ///
+    /// For a sensor on the same host, it is the one whose
+    /// [`path`](Self::path) equals that of the sensor's
+    /// [`StorageMetrics`](super::StorageMetrics).  Only if none has
+    /// this path, equal [`device`](Self::device) values tell it, because
+    /// a file system that is mounted at several places is listed once.
+    #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+    pub struct FilesystemUsage {
+        /// The mount point.
+        pub path: String,
+        /// The device number (`st_dev`) of the file system, as in
+        /// [`StorageMetrics::device`](super::StorageMetrics::device).
+        ///
+        /// It can change when the host restarts and says nothing across
+        /// hosts.
+        pub device: Option<u64>,
+        /// The size of the file system, in bytes, as in
+        /// [`StorageMetrics::total_bytes`](super::StorageMetrics::total_bytes).
+        pub total_bytes: Option<u64>,
+        /// What is not free of the file system, in bytes.
+        ///
+        /// Here the reserve for root counts as free, unlike in
+        /// [`StorageMetrics::used_bytes`](super::StorageMetrics::used_bytes).
+        pub used_bytes: Option<u64>,
     }
 
     // ── version management ──────────────────────────────────────
@@ -4349,6 +4408,78 @@ pub mod node {
                 uptime: Duration::from_hours(24),
             };
             assert_eq!(resp, roundtrip(&resp));
+        }
+
+        /// Helper: encoding under the configuration the wire uses.
+        fn standard<T: Serialize>(value: &T) -> Vec<u8> {
+            bincode::serde::encode_to_vec(value, bincode::config::standard())
+                .expect("serialization should succeed")
+        }
+
+        /// Checks that `value` survives a round trip in the wire encoding and
+        /// in JSON.
+        fn assert_round_trips<T>(value: &T)
+        where
+            T: Serialize + serde::de::DeserializeOwned + std::fmt::Debug + PartialEq,
+        {
+            let bytes = standard(value);
+            let (decoded, used): (T, usize) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                    .expect("round trip should succeed");
+            assert_eq!(used, bytes.len());
+            assert_eq!(&decoded, value);
+            let json = serde_json::to_string(value).expect("round trip should succeed");
+            assert_eq!(
+                &serde_json::from_str::<T>(&json).expect("round trip should succeed"),
+                value
+            );
+        }
+
+        /// `Filesystems` comes after every existing variant of the request and
+        /// the response, whose encodings keep their bytes.
+        #[test]
+        fn filesystems_is_the_last_node_observation() {
+            for (request, expected) in [
+                (NodeObservationRequest::ProcessList, [0_u8]),
+                (NodeObservationRequest::ResourceUsage, [1]),
+                (NodeObservationRequest::Uptime, [2]),
+                (NodeObservationRequest::Filesystems, [3]),
+            ] {
+                assert_eq!(standard(&request), expected);
+            }
+            assert_eq!(
+                standard(&NodeObservationResponse::ProcessList {
+                    processes: Vec::new()
+                }),
+                [0, 0]
+            );
+            let uptime = Duration::new(5, 6);
+            assert_eq!(
+                standard(&NodeObservationResponse::Uptime { uptime }),
+                [2, 5, 6]
+            );
+            // One file system whose values are absent, 0 and 7.
+            assert_eq!(
+                standard(&NodeObservationResponse::Filesystems {
+                    filesystems: vec![FilesystemUsage {
+                        path: "/".into(),
+                        device: None,
+                        total_bytes: Some(0),
+                        used_bytes: Some(7),
+                    }],
+                }),
+                [3, 1, 1, b'/', 0, 1, 0, 1, 7]
+            );
+        }
+
+        #[test]
+        fn filesystems_survive_a_round_trip() {
+            assert_round_trips(&NodeObservationRequest::Filesystems);
+            let mut lists = crate::test::filesystem_lists();
+            lists.push(Vec::new());
+            for filesystems in lists {
+                assert_round_trips(&NodeObservationResponse::Filesystems { filesystems });
+            }
         }
 
         #[test]

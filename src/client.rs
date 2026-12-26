@@ -175,6 +175,11 @@ pub(crate) enum RequestCode {
     /// See [`crate::types::DetectionScenarios`].
     DetectionScenarios = 40,
 
+    // ── sensor request codes ───────────────────────────────────
+    /// Replaces the list of channels that a sensor counts one by one.
+    /// See [`crate::types::PacketChannel`].
+    SetSensorChannels = 41,
+
     /// Unknown request
     #[num_enum(default)]
     Unknown = u32::MAX,
