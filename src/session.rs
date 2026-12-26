@@ -373,8 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.78.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.78.0` adds what the manager needs to watch the health of
+//! The protocol is `0.79.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.79.0` appends detection model and detail 47,
+//! `EmergingPattern`, with `EmergingPatternDetail`, `PatternColumn` and
+//! `PatternValue`. Rules 14 and 15 cover its representatives and cluster
+//! subject. Every existing payload keeps its bytes; an earlier peer cannot
+//! decode the new variant.
+//! `0.78.0` adds what the manager needs to watch the health of
 //! sensors and hosts: the sensor metrics report, request 70
 //! (`AgentHandle::report_sensor_metrics`, served by
 //! `Handler::report_sensor_metrics`), with `SensorMetrics` and the types it

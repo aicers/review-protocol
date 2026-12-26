@@ -14,13 +14,14 @@ use super::{EventCategory, RawEventBody, RawEventKind};
 /// The maximum number of related IPs a [`Target::Subject`] carries.
 ///
 /// A model that finds more drops the rest and counts them in its detail's
-/// `truncated_related_ips`.
+/// `truncated_related_ips`, or in [`EmergingPatternDetail::truncated_sources`]
+/// and [`EmergingPatternDetail::truncated_destinations`] separately.
 pub const MAX_RELATED_IPS: usize = 64;
 
 /// The maximum number of representatives a
-/// [`SourceConcentratedOutlierDetail`], [`ClusterNoveltyDetail`] or
-/// [`ClusterInflowSurgeDetail`] carries ([`DetectionEvent::validate`] rule
-/// 14).
+/// [`SourceConcentratedOutlierDetail`], [`ClusterNoveltyDetail`],
+/// [`ClusterInflowSurgeDetail`] or [`EmergingPatternDetail`] carries
+/// ([`DetectionEvent::validate`] rule 14).
 pub const MAX_REPRESENTATIVES: usize = 20;
 
 /// The maximum number of IPs in [`DeviceHistory::other_ips`]
@@ -648,6 +649,39 @@ pub enum DetectionModel {
     /// [`ScenarioMatch`](Self::ScenarioMatch), with a
     /// [`Detail::PolicyScenarioMatch`] and a `category` of `None`.
     PolicyScenarioMatch = 46,
+    /// A place in a pre-existing cluster receiving more records than the
+    /// cluster's earlier records explain, without changing the cluster's
+    /// number, center or reach.
+    ///
+    /// Every producer follows this contract:
+    ///
+    /// - One detection event for a place in a cluster that existed before
+    ///   the round, when it is found, carrying a [`Detail::EmergingPattern`].
+    ///   The same place is not reported again while it stays busy. The rule,
+    ///   its window and its thresholds belong to the engine.
+    /// - The target is [`Target::Subject`] with `primary`
+    ///   [`PrimarySubject::Cluster`]. `window` reaches from the earliest to
+    ///   the latest record of the pattern, and `time` is its start.
+    /// - `related_ips` are the sources and destinations of the pattern's
+    ///   records, each with its role, those with the most records first,
+    ///   ties by IP, at most [`MAX_RELATED_IPS`] (64). They are empty for
+    ///   host-record types. [`EmergingPatternDetail::truncated_sources`] and
+    ///   [`EmergingPatternDetail::truncated_destinations`] count how many of
+    ///   each were left out. A consumer that hides events by address hides
+    ///   the event if all sources are to be hidden and no source was left
+    ///   out, or all destinations are to be hidden and no destination was
+    ///   left out. A scanner has one source and often more than 64
+    ///   destinations, so the two counts must be separate.
+    /// - `score` is −log10 of the probability of at least this many records
+    ///   there if the place is no busier than before, capped at 300.
+    /// - `sensor` is the first representative's sensor. `category` is
+    ///   `None`, and `raw_event_kind` is the raw event kind of the clustering
+    ///   type the model ran on.
+    /// - [`ClusterInflowSurge`](Self::ClusterInflowSurge) tells of a cluster
+    ///   as a whole, this model of one place in it. When both would report
+    ///   a cluster in one round, the surge is reported only if it would be
+    ///   without the pattern's records too.
+    EmergingPattern = 47,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -935,6 +969,7 @@ pub enum Detail {
     TimeSeriesFirstSeen(TimeSeriesFirstSeenDetail),
     ScenarioMatch(ScenarioMatchDetail),
     PolicyScenarioMatch(ScenarioMatchDetail),
+    EmergingPattern(EmergingPatternDetail),
 }
 
 impl Detail {
@@ -989,6 +1024,7 @@ impl Detail {
             Self::TimeSeriesFirstSeen(_) => DetectionModel::TimeSeriesFirstSeen,
             Self::ScenarioMatch(_) => DetectionModel::ScenarioMatch,
             Self::PolicyScenarioMatch(_) => DetectionModel::PolicyScenarioMatch,
+            Self::EmergingPattern(_) => DetectionModel::EmergingPattern,
         }
     }
 
@@ -1054,7 +1090,8 @@ impl Detail {
             | Self::EndpointVerdict(_)
             | Self::CustomerFirstSeenBinary(_)
             | Self::ScenarioMatch(_)
-            | Self::PolicyScenarioMatch(_) => None,
+            | Self::PolicyScenarioMatch(_)
+            | Self::EmergingPattern(_) => None,
         }
     }
 }
@@ -2045,6 +2082,83 @@ pub struct ClusterInflowSurgeDetail {
     pub representatives: Vec<RepresentativeEvent>,
 }
 
+/// The detail of a [`DetectionModel::EmergingPattern`] detection.
+///
+/// `truncated_sources` and `truncated_destinations` count omitted related
+/// IPs separately so a consumer hiding events by address can distinguish a
+/// complete side from a cut one. Collection limits other than
+/// [`MAX_REPRESENTATIVES`] are producer contracts, not validation rules.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EmergingPatternDetail {
+    /// The records of the pattern in the target's window.
+    pub records: u64,
+    /// The records expected there in that time, from what the cluster
+    /// received before.
+    pub usual_records: f64,
+    /// All records that joined the cluster in the same time.
+    pub cluster_records: u64,
+    /// The earlier records of the cluster that the comparison rests on.
+    pub known_records: u64,
+    /// The earliest of the known records, serialized as a nanosecond integer.
+    #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
+    pub known_since: jiff::Timestamp,
+    /// The place: each feature column with weight greater than zero, in
+    /// format order.
+    pub columns: Vec<PatternColumn>,
+    /// At most 5 sources with the most records, each with its count, ties
+    /// going to the lower in string order.
+    pub top_sources: Vec<(String, u64)>,
+    /// At most 5 destinations with the most records, each with its count,
+    /// ties going to the lower in string order. Values are `address`, or
+    /// `address:port` where the type has a port, with IPv6 as `[address]:port`.
+    pub top_destinations: Vec<(String, u64)>,
+    /// The sources that `related_ips` left out to stay within
+    /// [`MAX_RELATED_IPS`].
+    pub truncated_sources: u64,
+    /// The destinations that `related_ips` left out to stay within
+    /// [`MAX_RELATED_IPS`].
+    pub truncated_destinations: u64,
+    /// What the cluster is, as in [`ClusterInflowSurgeDetail::shape`].
+    pub shape: ClusterShape,
+    /// The raw events of the pattern, at most [`MAX_REPRESENTATIVES`]
+    /// ([`DetectionEvent::validate`] rule 14).
+    pub representatives: Vec<RepresentativeEvent>,
+    /// The events cut by the engine's cap for a round.
+    pub truncated: u64,
+}
+
+/// One feature column describing the place of an emerging pattern.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PatternColumn {
+    /// The column's name in the clustering format.
+    pub name: String,
+    /// The pattern's value and, for a number, the cluster's usual range.
+    pub value: PatternValue,
+}
+
+/// The value of one feature column of an emerging pattern.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PatternValue {
+    /// A category or a network: the one all records of the pattern have.
+    Same {
+        /// The shared category or network.
+        value: String,
+    },
+    /// A number in the column's original unit: the pattern's lowest and
+    /// highest values and the range containing the middle 90% of the
+    /// cluster's known records.
+    Range {
+        /// The pattern's lowest value.
+        low: f64,
+        /// The pattern's highest value.
+        high: f64,
+        /// The lower bound of the cluster's usual range.
+        usual_low: f64,
+        /// The upper bound of the cluster's usual range.
+        usual_high: f64,
+    },
+}
+
 /// One slot of a window and how far it lies from a centroid.
 ///
 /// What the two values are depends on the detail carrying it:
@@ -2594,9 +2708,11 @@ impl DetectionEvent {
     /// Rules 14 and 15 are checked after rule 12, rule 14 first:
     ///
     /// 14. For [`Detail::SourceConcentratedOutlier`],
-    ///     [`Detail::ClusterNovelty`] or [`Detail::ClusterInflowSurge`]:
+    ///     [`Detail::ClusterNovelty`], [`Detail::ClusterInflowSurge`] or
+    ///     [`Detail::EmergingPattern`]:
     ///     `representatives` has at most [`MAX_REPRESENTATIVES`] entries.
-    /// 15. For [`Detail::ClusterNovelty`] or [`Detail::ClusterInflowSurge`]:
+    /// 15. For [`Detail::ClusterNovelty`], [`Detail::ClusterInflowSurge`] or
+    ///     [`Detail::EmergingPattern`]:
     ///     the target is [`Target::Subject`] with a
     ///     [`PrimarySubject::Cluster`] primary subject. For
     ///     [`Detail::SourceConcentratedOutlier`]: the target is
@@ -2758,6 +2874,7 @@ fn detail_representatives(detail: &Detail) -> Option<&[RepresentativeEvent]> {
         Detail::SourceConcentratedOutlier(detail) => Some(&detail.representatives),
         Detail::ClusterNovelty(detail) => Some(&detail.representatives),
         Detail::ClusterInflowSurge(detail) => Some(&detail.representatives),
+        Detail::EmergingPattern(detail) => Some(&detail.representatives),
         _ => None,
     }
 }
@@ -2771,7 +2888,7 @@ fn detail_allows_target(detail: &Detail, target: &Target) -> bool {
         Target::RawEvent { .. } => None,
     };
     match detail {
-        Detail::ClusterNovelty(_) | Detail::ClusterInflowSurge(_) => {
+        Detail::ClusterNovelty(_) | Detail::ClusterInflowSurge(_) | Detail::EmergingPattern(_) => {
             matches!(primary, Some(PrimarySubject::Cluster { .. }))
         }
         Detail::SourceConcentratedOutlier(_) => matches!(
@@ -3161,8 +3278,9 @@ pub enum DetectionEventError {
         sensor: String,
     },
     /// Rule 14: a [`Detail::SourceConcentratedOutlier`],
-    /// [`Detail::ClusterNovelty`] or [`Detail::ClusterInflowSurge`] has more
-    /// than [`MAX_REPRESENTATIVES`] representatives.
+    /// [`Detail::ClusterNovelty`], [`Detail::ClusterInflowSurge`] or
+    /// [`Detail::EmergingPattern`] has more than [`MAX_REPRESENTATIVES`]
+    /// representatives.
     TooManyRepresentatives {
         /// The number of representatives.
         count: usize,
@@ -3510,7 +3628,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 47] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 48] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -3558,6 +3676,7 @@ mod tests {
         (DetectionModel::TimeSeriesFirstSeen, 44),
         (DetectionModel::ScenarioMatch, 45),
         (DetectionModel::PolicyScenarioMatch, 46),
+        (DetectionModel::EmergingPattern, 47),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -3898,6 +4017,7 @@ mod tests {
         .chain(endpoint_details())
         .chain(time_series_details())
         .chain(scenario_details(&scenario_match()))
+        .chain([Detail::EmergingPattern(emerging_pattern())])
         .collect()
     }
 
@@ -4134,6 +4254,41 @@ mod tests {
         }
     }
 
+    /// An emerging pattern with both column kinds and separate omission counts.
+    pub(super) fn emerging_pattern() -> EmergingPatternDetail {
+        EmergingPatternDetail {
+            records: 42,
+            usual_records: 1.25,
+            cluster_records: 80,
+            known_records: 1_000,
+            known_since: at(NANOS - 86_400_000_000_000),
+            columns: vec![
+                PatternColumn {
+                    name: "method".to_string(),
+                    value: PatternValue::Same {
+                        value: "GET".to_string(),
+                    },
+                },
+                PatternColumn {
+                    name: "resp_body_len".to_string(),
+                    value: PatternValue::Range {
+                        low: 500.0,
+                        high: 600.0,
+                        usual_low: 0.0,
+                        usual_high: 2_000.0,
+                    },
+                },
+            ],
+            top_sources: vec![("192.0.2.1".to_string(), 42)],
+            top_destinations: vec![("[2001:db8::2]:443".to_string(), 30)],
+            truncated_sources: 0,
+            truncated_destinations: 7,
+            shape: cluster_inflow_surge().shape,
+            representatives: representatives(2),
+            truncated: 3,
+        }
+    }
+
     /// A [`FarOutlierDetail::Centroid`] with a nearest centroid.
     pub(super) fn far_outlier_centroid() -> FarOutlierDetail {
         FarOutlierDetail::Centroid {
@@ -4188,7 +4343,7 @@ mod tests {
         ]
     }
 
-    /// Returns every clustering detail: [`details`]'s four and their
+    /// Returns every clustering detail: [`details`]'s five and their
     /// variants, covering both [`ClusterShape`]s and empty lists.
     pub(super) fn clustering_details() -> Vec<Detail> {
         vec![
@@ -4212,6 +4367,15 @@ mod tests {
                 ..cluster_novelty()
             }),
             Detail::ClusterInflowSurge(cluster_inflow_surge()),
+            Detail::EmergingPattern(emerging_pattern()),
+            Detail::EmergingPattern(EmergingPatternDetail {
+                columns: Vec::new(),
+                top_sources: Vec::new(),
+                top_destinations: Vec::new(),
+                shape: cluster_novelty().shape,
+                representatives: Vec::new(),
+                ..emerging_pattern()
+            }),
             Detail::ClusterInflowSurge(ClusterInflowSurgeDetail {
                 top_sources: Vec::new(),
                 shape: cluster_novelty().shape,
@@ -4237,8 +4401,8 @@ mod tests {
 
     /// A valid event carrying `detail`, on a target its model allows: a raw
     /// event for `RepeatedOutlier` and `FarOutlier`, a cluster subject for
-    /// `ClusterNovelty`, `ClusterInflowSurge` and `WindowClusterNovelty`, and
-    /// a host subject for every other model.
+    /// `ClusterNovelty`, `ClusterInflowSurge`, `EmergingPattern` and
+    /// `WindowClusterNovelty`, and a host subject for every other model.
     pub(super) fn event_with(detail: Detail) -> DetectionEvent {
         let mut event = match &detail {
             Detail::RepeatedOutlier(_) | Detail::FarOutlier(_) => {
@@ -4248,6 +4412,7 @@ mod tests {
             }
             Detail::ClusterNovelty(_)
             | Detail::ClusterInflowSurge(_)
+            | Detail::EmergingPattern(_)
             | Detail::WindowClusterNovelty(_) => {
                 let mut event = subject(cluster());
                 if let Target::Subject { related_ips, .. } = &mut event.target {
@@ -4280,6 +4445,7 @@ mod tests {
             Detail::SourceConcentratedOutlier(detail) => &mut detail.representatives,
             Detail::ClusterNovelty(detail) => &mut detail.representatives,
             Detail::ClusterInflowSurge(detail) => &mut detail.representatives,
+            Detail::EmergingPattern(detail) => &mut detail.representatives,
             _ => unreachable!("the detail carries representatives"),
         }
     }
@@ -4626,7 +4792,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 46"
+                "numbers are contiguous from 0 through 47"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -4667,11 +4833,12 @@ mod tests {
             (DetectionModel::TimeSeriesFirstSeen, 44),
             (DetectionModel::ScenarioMatch, 45),
             (DetectionModel::PolicyScenarioMatch, 46),
+            (DetectionModel::EmergingPattern, 47),
         ] {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(47_u32).is_err());
+        assert!(DetectionModel::try_from(48_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -4741,6 +4908,7 @@ mod tests {
             (DetectionModel::TimeSeriesFirstSeen, "44"),
             (DetectionModel::ScenarioMatch, "45"),
             (DetectionModel::PolicyScenarioMatch, "46"),
+            (DetectionModel::EmergingPattern, "47"),
         ] {
             assert_eq!(serde_json::to_string(&model).expect("serializes"), json);
             assert_eq!(
@@ -4748,7 +4916,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("47").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("48").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -7676,6 +7844,10 @@ mod tests {
                 Detail::ClusterInflowSurge(cluster_inflow_surge()),
                 DetectionModel::ClusterInflowSurge,
             ),
+            (
+                Detail::EmergingPattern(emerging_pattern()),
+                DetectionModel::EmergingPattern,
+            ),
         ] {
             assert_eq!(detail.detection_model(), model);
             assert_eq!(detail.time_series_id(), None);
@@ -7685,6 +7857,29 @@ mod tests {
             assert_eq!(detail.detection_model(), DetectionModel::FarOutlier);
             assert_eq!(detail.time_series_id(), None);
         }
+    }
+
+    #[test]
+    fn emerging_pattern_json_uses_nanoseconds_and_both_column_kinds() {
+        let detail = emerging_pattern();
+        let json = serde_json::to_value(&detail).expect("serializes");
+        assert_eq!(
+            json["known_since"],
+            i64::try_from(NANOS - 86_400_000_000_000).expect("fits i64")
+        );
+        assert_eq!(
+            json["columns"],
+            serde_json::json!([
+                {"name": "method", "value": {"Same": {"value": "GET"}}},
+                {"name": "resp_body_len", "value": {"Range": {
+                    "low": 500.0, "high": 600.0, "usual_low": 0.0, "usual_high": 2000.0
+                }}}
+            ])
+        );
+        assert_eq!(
+            serde_json::from_value::<EmergingPatternDetail>(json).expect("deserializes"),
+            detail
+        );
     }
 
     #[test]
@@ -7749,6 +7944,14 @@ mod tests {
                 top_sources: many(6).into_iter().map(|source| (source, 1)).collect(),
                 ..cluster_inflow_surge()
             }),
+            Detail::EmergingPattern(EmergingPatternDetail {
+                top_sources: many(6).into_iter().map(|source| (source, 1)).collect(),
+                top_destinations: many(6)
+                    .into_iter()
+                    .map(|destination| (destination, 1))
+                    .collect(),
+                ..emerging_pattern()
+            }),
             Detail::FarOutlier(FarOutlierDetail::Centroid {
                 nearest_cluster_id: None,
                 distance: 1.0e300,
@@ -7767,6 +7970,7 @@ mod tests {
             Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
             Detail::ClusterNovelty(cluster_novelty()),
             Detail::ClusterInflowSurge(cluster_inflow_surge()),
+            Detail::EmergingPattern(emerging_pattern()),
         ] {
             let mut event = event_with(detail);
             *representatives_of(&mut event.detail) = representatives(MAX_REPRESENTATIVES);
@@ -7802,6 +8006,7 @@ mod tests {
         for detail in [
             Detail::ClusterNovelty(cluster_novelty()),
             Detail::ClusterInflowSurge(cluster_inflow_surge()),
+            Detail::EmergingPattern(emerging_pattern()),
         ] {
             for event in [
                 subject(host()),
@@ -7846,6 +8051,7 @@ mod tests {
             Detail::SourceConcentratedOutlier(source_concentrated_outlier()),
             Detail::ClusterNovelty(cluster_novelty()),
             Detail::ClusterInflowSurge(cluster_inflow_surge()),
+            Detail::EmergingPattern(emerging_pattern()),
         ] {
             let detail_model = detail.detection_model();
             let mut event = event_with(detail);
@@ -8468,7 +8674,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&47_u32),
+                &encode(&48_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -8490,6 +8696,7 @@ mod bincode_tests {
             (DetectionModel::TimeSeriesFirstSeen, 44),
             (DetectionModel::ScenarioMatch, 45),
             (DetectionModel::PolicyScenarioMatch, 46),
+            (DetectionModel::EmergingPattern, 47),
         ] {
             assert_eq!(encode(&model), [number]);
             assert_eq!(decode::<DetectionModel>(&[number]), model);
@@ -9189,6 +9396,48 @@ mod bincode_tests {
         }
     }
 
+    #[test]
+    fn emerging_pattern_appends_variant_47_with_fields_in_wire_order() {
+        use super::tests::emerging_pattern;
+
+        let mut detail = emerging_pattern();
+        // Exercise nanoseconds on both sides of the epoch and above i64's range.
+        for nanos in [-1, 1_773_600_000_000_000_001, i128::from(i64::MAX) + 1] {
+            detail.known_since = jiff::Timestamp::from_nanosecond(nanos).expect("in range");
+            let mut expected = vec![47];
+            expected.extend(encode(&(
+                detail.records,
+                detail.usual_records,
+                detail.cluster_records,
+                detail.known_records,
+                nanos,
+            )));
+            // Two columns, with independently pinned enum tags and field order.
+            expected.extend(encode(&2_u64));
+            expected.extend(encode(&"method"));
+            expected.push(0);
+            expected.extend(encode(&"GET"));
+            expected.extend(encode(&"resp_body_len"));
+            expected.push(1);
+            expected.extend(encode(&(500.0_f64, 600.0_f64, 0.0_f64, 2_000.0_f64)));
+            expected.extend(encode(&(
+                &detail.top_sources,
+                &detail.top_destinations,
+                detail.truncated_sources,
+                detail.truncated_destinations,
+                &detail.shape,
+                &detail.representatives,
+                detail.truncated,
+            )));
+            let wrapped = Detail::EmergingPattern(detail.clone());
+            assert_eq!(encode(&wrapped), expected);
+            assert_eq!(decode::<Detail>(&expected), wrapped);
+            assert_eq!(encode(&DetectionModel::EmergingPattern), [47]);
+            assert_eq!(wrapped.detection_model(), DetectionModel::EmergingPattern);
+            assert_eq!(wrapped.time_series_id(), None);
+        }
+    }
+
     /// The clustering details are declared after every existing variant, in
     /// model order, and each struct encodes its fields in declaration order.
     #[test]
@@ -9432,6 +9681,39 @@ mod bincode_tests {
     }
 
     #[test]
+    fn shared_detection_events_end_with_emerging_pattern() {
+        let events = crate::test::detection_events();
+        let last = events.last().expect("the batch is nonempty");
+        let Detail::EmergingPattern(pattern) = &last.detail else {
+            panic!("the last event must be an EmergingPattern");
+        };
+        assert!(matches!(
+            pattern.columns.first().map(|column| &column.value),
+            Some(PatternValue::Same { .. })
+        ));
+        assert!(matches!(
+            pattern.columns.get(1).map(|column| &column.value),
+            Some(PatternValue::Range { .. })
+        ));
+        let Target::Subject {
+            primary, window, ..
+        } = &last.target
+        else {
+            panic!("the pattern must have a subject target");
+        };
+        assert!(matches!(primary, PrimarySubject::Cluster { .. }));
+        assert_eq!(last.time, window.start);
+        assert_eq!(
+            last.sensor.as_deref(),
+            pattern
+                .representatives
+                .first()
+                .map(|event| event.sensor.as_str())
+        );
+        assert_eq!(last.category, None);
+    }
+
+    #[test]
     fn shared_detection_events_are_valid_and_carry_window_outlier() {
         let events = crate::test::detection_events();
         for (index, event) in events.iter().enumerate() {
@@ -9450,8 +9732,9 @@ mod bincode_tests {
             .collect();
         assert_eq!(pcap_truncated, [true, false]);
 
-        // Only the last two events name a capture channel, one with a channel
-        // tag and one without. Both name a sensor and cover raw events.
+        // The two events before the emerging pattern name a capture channel,
+        // one with a channel tag and one without. Both name a sensor and
+        // cover raw events.
         let channels: Vec<_> = events
             .iter()
             .enumerate()
@@ -9459,7 +9742,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             channels,
-            [(events.len() - 2, Some(100)), (events.len() - 1, None)]
+            [(events.len() - 3, Some(100)), (events.len() - 2, None)]
         );
         for (index, _) in channels {
             assert_eq!(events[index].sensor.as_deref(), Some("sensor-1"));
@@ -9475,7 +9758,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             sites,
-            [4, 3, 2].map(|from_end| (events.len() - from_end, "seoul"))
+            [5, 4, 3].map(|from_end| (events.len() - from_end, "seoul"))
         );
 
         // Every primary subject variant appears, by its encoded tag.
@@ -9506,7 +9789,8 @@ mod bincode_tests {
         // host events, four raw-event clustering events, two endpoint
         // verdict/binary events and four time-series events follow it, then a
         // time-of-week deviation of a customer network, the two scenario events
-        // and the two watchlist events that name a capture channel.
+        // and the two watchlist events that name a capture channel, then the
+        // emerging pattern.
         let mut tags: Vec<_> = events
             .iter()
             .map(|event| encode(&event.detail).first().copied())
@@ -9515,14 +9799,14 @@ mod bincode_tests {
         assert_eq!(
             appended,
             (21..45)
-                .chain([43, 45, 46, 0, 0])
+                .chain([43, 45, 46, 0, 0, 47])
                 .map(Some)
                 .collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..47).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..48).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 

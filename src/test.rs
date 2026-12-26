@@ -467,6 +467,8 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// `TimeOfWeekDeviation` event about a customer network, whose name is
 /// percent-encoded in its time series ID. Protocol `0.75.0` adds after it one
 /// event per scenario detection model, in model order, each with a `site`.
+/// Protocol `0.79.0` appends an `EmergingPattern` event on a cluster, with
+/// both kinds of feature column.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1174,7 +1176,100 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         site: channel_vlan.map(|_| "seoul".to_string()),
         ..from_one_channel.clone()
     }));
+    events.push(emerging_pattern_event());
     events
+}
+
+/// Returns an emerging pattern built per the model's producer contract.
+fn emerging_pattern_event() -> crate::types::DetectionEvent {
+    use crate::types::{
+        ClusterShape, Detail, DetectionEvent, DetectionModel, EmergingPatternDetail, EndpointRole,
+        PatternColumn, PatternValue, PrimarySubject, RawEventKind, RelatedIp, RepresentativeEvent,
+        Target, TimeWindow,
+    };
+
+    const START: i64 = 1_773_600_000_000_000_000;
+    const END: i64 = START + 60_000_000_000;
+    const KNOWN_SINCE: i64 = START - 86_400_000_000_000;
+    let at = |nanos: i64| {
+        jiff::Timestamp::from_nanosecond(i128::from(nanos))
+            .expect("the test timestamps are in range")
+    };
+    DetectionEvent {
+        time: at(START),
+        sensor: Some("sensor-1".to_string()),
+        detection_model: DetectionModel::EmergingPattern,
+        raw_event_kind: RawEventKind::Http,
+        category: None,
+        target: Target::Subject {
+            primary: PrimarySubject::Cluster {
+                clustering_model: 12,
+                cluster_id: 7,
+            },
+            related_ips: vec![
+                RelatedIp {
+                    ip: "192.0.2.71".parse().expect("a valid source IP"),
+                    role: EndpointRole::Source,
+                },
+                RelatedIp {
+                    ip: "2001:db8::80".parse().expect("a valid destination IP"),
+                    role: EndpointRole::Destination,
+                },
+            ],
+            window: TimeWindow {
+                start: at(START),
+                end: at(END),
+            },
+        },
+        score: 41.25,
+        detail: Detail::EmergingPattern(EmergingPatternDetail {
+            records: 90,
+            usual_records: 2.5,
+            cluster_records: 180,
+            known_records: 1_000,
+            known_since: at(KNOWN_SINCE),
+            columns: vec![
+                PatternColumn {
+                    name: "method".to_string(),
+                    value: PatternValue::Same {
+                        value: "GET".to_string(),
+                    },
+                },
+                PatternColumn {
+                    name: "resp_body_len".to_string(),
+                    value: PatternValue::Range {
+                        low: 500.0,
+                        high: 600.0,
+                        usual_low: 0.0,
+                        usual_high: 2_000.0,
+                    },
+                },
+            ],
+            top_sources: vec![("192.0.2.71".to_string(), 90)],
+            top_destinations: vec![("[2001:db8::80]:443".to_string(), 90)],
+            truncated_sources: 0,
+            truncated_destinations: 0,
+            shape: ClusterShape::Profile {
+                columns: vec![
+                    ("method".to_string(), "GET".to_string()),
+                    ("resp_body_len".to_string(), "512".to_string()),
+                ],
+            },
+            representatives: vec![
+                RepresentativeEvent {
+                    sensor: "sensor-1".to_string(),
+                    time: START,
+                },
+                RepresentativeEvent {
+                    sensor: "sensor-2".to_string(),
+                    time: END,
+                },
+            ],
+            truncated: 0,
+        }),
+        origin: None,
+        site: None,
+    }
 }
 
 /// Returns a `TimeOfWeekDeviation` event about a customer network, built per
