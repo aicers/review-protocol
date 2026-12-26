@@ -373,8 +373,20 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.77.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.77.0` appends `refused_logins` to `FtpBruteForceDetail`.
+//! The protocol is `0.78.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.78.0` adds what the manager needs to watch the health of
+//! sensors and hosts: the sensor metrics report, request 70
+//! (`AgentHandle::report_sensor_metrics`, served by
+//! `Handler::report_sensor_metrics`), with `SensorMetrics` and the types it
+//! carries; the channel list for sensors, agent request 41
+//! (`ServerHandle::set_sensor_channels`, served by
+//! `Handler::set_sensor_channels`), a list of the existing `PacketChannel`; and
+//! the file system list of a host, `NodeObservationRequest::Filesystems` and
+//! `NodeObservationResponse::Filesystems` with `FilesystemUsage`, each variant
+//! appended after every existing one. Every existing payload keeps its bytes. A
+//! peer that predates `0.78.0` answers requests 41 and 70 with the unknown-code
+//! answer, and the file system request with the undecodable-arguments answer.
+//! `0.77.0` appends `refused_logins` to `FtpBruteForceDetail`.
 //! The bytes of that detail, and of the detection events that carry it, differ
 //! from `0.76.0`, with no fallback; every other payload keeps its bytes.
 //! `0.76.0` adds five raw event kinds and their bodies for the

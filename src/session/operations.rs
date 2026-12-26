@@ -34,11 +34,11 @@ use crate::types::node::{
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionReport, DetectionScenarios, DetectorStatusReport,
     DeviceOccupancyAnswer, DeviceOccupancyRequest, EndpointSources, EndpointSourcesRequest,
-    EngineEndpoints, EngineExclusionReport, IndicatorLists, NetworkListItem,
+    EngineEndpoints, EngineExclusionReport, IndicatorLists, NetworkListItem, PacketChannel,
     PacketExtractionRequest, PacketHold, PacketHoldAnswer, PacketJobStatus, PacketStorageRule,
     PacketStorageStatus, PacketUploadRequest, QuietEndpoints, ReportedRunState, RoundFilterReport,
-    ScenarioStatusReport, SignatureRules, SignatureStatusReport, SiteMap, TrainModelRequest,
-    TrainingFilterReport,
+    ScenarioStatusReport, SensorMetrics, SignatureRules, SignatureStatusReport, SiteMap,
+    TrainModelRequest, TrainingFilterReport,
 };
 #[cfg(feature = "server")]
 use crate::{
@@ -478,6 +478,7 @@ fn agent_serves(code: u32) -> bool {
             | C::PacketExtractionStatus
             | C::UploadPackets
             | C::CancelPacketExtraction
+            | C::SetSensorChannels
     )
 }
 
@@ -1169,6 +1170,8 @@ server_operations! {
             => |h, peer, ()| h.get_detection_scenarios(peer).await,
         ReportScenarioStatus(ScenarioStatusReport) -> ()
             => |h, peer, report| h.report_scenario_status(peer, &report).await,
+        ReportSensorMetrics(Box<SensorMetrics>) -> ()
+            => |h, peer, metrics| h.report_sensor_metrics(peer, &metrics).await,
         ReportSignatureStatus(SignatureStatusReport) -> ()
             => |h, peer, report| h.report_signature_status(peer, &report).await,
         GetConfig(()) -> String
@@ -1527,6 +1530,9 @@ impl AgentRequestStream {
                     request,
                     reply,
                 }))
+            }
+            AgentCommand::SetSensorChannels { request, reply } => {
+                Ok(Some(AgentRequest::SetSensorChannels { request, reply }))
             }
             AgentCommand::Service { request, reply } => {
                 Ok(Some(AgentRequest::Service { request, reply }))
@@ -1923,6 +1929,16 @@ impl AgentRequestStream {
                     },
                 }
             }
+            code if code == u32::from(crate::client::RequestCode::SetSensorChannels) => {
+                let request: Vec<PacketChannel> = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::SetSensorChannels {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<()>,
+                    },
+                }
+            }
             code if code == u32::from(crate::client::RequestCode::DnsStart) => {
                 let request: () = exchange.arguments(code, frame, limit).await?;
                 AgentCommand::DnsStart {
@@ -2279,6 +2295,14 @@ pub enum AgentRequest<'a> {
     CancelPacketExtraction {
         /// The peer-supplied sensor job ID.
         request: Uuid,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
+    /// The complete list of channels that the sensor counts one by one before
+    /// any other, which replaces the sensor's own.
+    SetSensorChannels {
+        /// The peer-supplied complete channel list.
+        request: Vec<PacketChannel>,
         /// The response capability borrowing this request stream.
         reply: Reply<'a, ()>,
     },
@@ -2695,6 +2719,14 @@ pub enum AgentCommand<'a> {
         /// The response capability borrowing this request stream.
         reply: Reply<'a, ()>,
     },
+    /// The complete list of channels that the sensor counts one by one before
+    /// any other, which replaces the sensor's own.
+    SetSensorChannels {
+        /// The peer-supplied complete channel list.
+        request: Vec<PacketChannel>,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, ()>,
+    },
 
     /// The node service family.
     Service {
@@ -2828,6 +2860,7 @@ impl AgentCommand<'_> {
             Self::PacketExtractionStatus { .. } => crate::service_id::PACKET_EXTRACTION_STATUS,
             Self::UploadPackets { .. } => crate::service_id::PACKET_UPLOAD,
             Self::CancelPacketExtraction { .. } => crate::service_id::PACKET_CANCEL_EXTRACTION,
+            Self::SetSensorChannels { .. } => crate::service_id::SENSOR_SET_CHANNELS,
             Self::UpdateConfig { .. } => crate::service_id::COMMON_UPDATE_CONFIG,
             Self::TrainModel { .. } => crate::service_id::ENGINE_TRAIN_MODEL,
             Self::CloneModel { .. } => crate::service_id::ENGINE_CLONE_MODEL,
@@ -3577,6 +3610,24 @@ impl super::AgentHandle {
             .await
     }
 
+    /// Sends the `report_sensor_metrics` sensor operation, what the sensor
+    /// counted and measured in one minute.
+    ///
+    /// The sensor drops the message only after `Ok(())` and sends it again after
+    /// any error, with a new [`age`](SensorMetrics::age). See [`SensorMetrics`]
+    /// for the contract, which is not checked here.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn report_sensor_metrics(&self, metrics: &SensorMetrics) -> Result<(), SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::ReportSensorMetrics),
+                metrics,
+            )
+            .await
+    }
+
     /// Sends the `report_signature_status` engine operation, the status of a
     /// Semi-supervised Engine's rule and indicator matching.
     /// # Errors
@@ -4003,6 +4054,22 @@ impl super::ServerHandle {
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
     pub async fn cancel_packet_extraction(&self, job_id: Uuid) -> Result<(), SessionError> {
         self.push(crate::client::RequestCode::CancelPacketExtraction, job_id)
+            .await
+    }
+
+    /// Replaces the list of channels that the sensor counts one by one before
+    /// any other with the complete list `channels`. An empty list is valid.
+    ///
+    /// The list does not affect what is stored; see [`PacketChannel`] for the
+    /// contract. `Ok(())` means the sensor accepted the list.
+    ///
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn set_sensor_channels(
+        &self,
+        channels: &[PacketChannel],
+    ) -> Result<(), SessionError> {
+        self.push(crate::client::RequestCode::SetSensorChannels, channels)
             .await
     }
 
@@ -4590,8 +4657,8 @@ mod tests {
     /// - the `ServerHandle` method that sends it: the ten configuration and list
     ///   pushes, the four engine commands, the signature rule, indicator list,
     ///   quiet endpoint, site map and detection scenario pushes, the nine packet
-    ///   requests, and the twelve `node_*` families (`NodePackage` also covers
-    ///   `node_package_install`);
+    ///   requests, the sensor channel list push, and the twelve `node_*` families
+    ///   (`NodePackage` also covers `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
     ///   intentionally not provided on `ServerHandle`, because transport
@@ -4629,6 +4696,7 @@ mod tests {
             RequestCode::PacketExtractionStatus => handle!(packet_extraction_status),
             RequestCode::UploadPackets => handle!(upload_packets),
             RequestCode::CancelPacketExtraction => handle!(cancel_packet_extraction),
+            RequestCode::SetSensorChannels => handle!(set_sensor_channels),
             RequestCode::NodeService => handle!(node_service),
             RequestCode::NodeNetworkInterface => handle!(node_network_interface),
             RequestCode::NodeHostname => handle!(node_hostname),
@@ -4678,7 +4746,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 40, "{methods:?}");
+        assert_eq!(methods.len(), 41, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -4976,6 +5044,9 @@ impl AgentRequestStream {
                 }
                 AgentCommand::CancelPacketExtraction { request, reply } => {
                     dispatch!(reply, handler.cancel_packet_extraction(request))
+                }
+                AgentCommand::SetSensorChannels { request, reply } => {
+                    dispatch!(reply, handler.set_sensor_channels(request))
                 }
                 AgentCommand::UpdateConfig { reply, .. } => {
                     dispatch!(reply, handler.update_config())

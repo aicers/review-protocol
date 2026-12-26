@@ -64,8 +64,9 @@ uuid = { version = "1", features = ["serde"] }
 [dev-dependencies]
 # Direct endpoints pin Quinn defaults independently of oinq for loss regression tests.
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
-# Exercise interoperability with the previous public session API.
-review-protocol-previous = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", tag = "0.46.0", features = ["server"] }
+# Exercise interoperability with the previous public session API, and with an
+# agent that predates a request.
+review-protocol-previous = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", tag = "0.46.0", features = ["client", "server"] }
 # Checks `types::RawEventKind`, the Community IDs, and the fields of the host
 # header, Sysmon, log, AMSI, ETW, endpoint verdict, network and macOS copies,
 # and `HostStateValue`, in `types::raw_event`. The module documentation there

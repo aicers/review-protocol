@@ -11,8 +11,9 @@ use crate::types::{
     DetectorStatusReport, DeviceOccupancyAnswer, DeviceOccupancyRequest, EndpointSources,
     EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, HostNetworkGroup,
     IndicatorLists, LabelDb, NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState,
-    RoundFilterReport, ScenarioStatusReport, SignatureRules, SignatureStatusReport, SiteMap,
-    TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrainingFilterReport, UpdateClusterRequest,
+    RoundFilterReport, ScenarioStatusReport, SensorMetrics, SignatureRules, SignatureStatusReport,
+    SiteMap, TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrainingFilterReport,
+    UpdateClusterRequest,
 };
 
 /// A request handler that can handle a request to the server.
@@ -666,6 +667,28 @@ pub trait Handler {
         &self,
         _peer: &str,
         _report: &ScenarioStatusReport,
+    ) -> Result<(), String> {
+        Err("not supported".to_string())
+    }
+
+    /// Stores what the sensor `peer` counted and measured in one minute, which
+    /// it reports with request `ReportSensorMetrics`.
+    ///
+    /// The sensor drops a message only after a successful answer and sends it
+    /// again after any error. While the manager cannot store, it therefore
+    /// answers with an error. The same message can arrive twice: two messages of
+    /// one sensor with the same `process_start` and `end` are the same, and the
+    /// manager answers a repeated one with success. See [`SensorMetrics`] for
+    /// the contract; dispatch does not validate it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or the
+    /// Central Manager cannot store the message.
+    async fn report_sensor_metrics(
+        &self,
+        _peer: &str,
+        _metrics: &SensorMetrics,
     ) -> Result<(), String> {
         Err("not supported".to_string())
     }

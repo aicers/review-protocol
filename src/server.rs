@@ -192,6 +192,9 @@ pub(crate) enum RequestCode {
     /// Reports the status of a Semi-supervised Engine's detection scenarios.
     /// See [`crate::types::ScenarioStatusReport`].
     ReportScenarioStatus = 69,
+    /// Reports what a sensor counted and measured in one minute.
+    /// See [`crate::types::SensorMetrics`].
+    ReportSensorMetrics = 70,
 
     /// Unknown request
     #[num_enum(default)]
@@ -292,7 +295,16 @@ mod request_code_tests {
             assert_eq!(u32::from(code), num);
             assert_eq!(RequestCode::from_primitive(num), code);
         }
-        assert_eq!(RequestCode::from_primitive(70), RequestCode::Unknown);
+    }
+
+    #[test]
+    fn sensor_metrics_request_code() {
+        assert_eq!(u32::from(RequestCode::ReportSensorMetrics), 70);
+        assert_eq!(
+            RequestCode::from_primitive(70),
+            RequestCode::ReportSensorMetrics
+        );
+        assert_eq!(RequestCode::from_primitive(71), RequestCode::Unknown);
     }
 
     #[test]

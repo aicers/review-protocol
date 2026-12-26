@@ -102,6 +102,7 @@ pub fn original_agent_request_name(
         AgentRequest::PacketExtractionStatus { .. } => "packet extraction status",
         AgentRequest::UploadPackets { .. } => "upload packets",
         AgentRequest::CancelPacketExtraction { .. } => "cancel packet extraction",
+        AgentRequest::SetSensorChannels { .. } => "set sensor channels",
         AgentRequest::Service { .. } => "service",
         AgentRequest::NetworkInterface { .. } => "network",
         AgentRequest::Hostname { .. } => "hostname",
@@ -205,6 +206,7 @@ pub async fn server(
             | ServerRequest::GetDeviceOccupancies { .. }
             | ServerRequest::GetDetectionScenarios { .. }
             | ServerRequest::ReportScenarioStatus { .. }
+            | ServerRequest::ReportSensorMetrics { .. }
             | ServerRequest::GetEndpointSources { .. }
             | ServerRequest::ReportTrainingFilter { .. }
             | ServerRequest::ReportRoundFilter { .. }
@@ -922,6 +924,103 @@ pub fn packet_types(
     let _: fn(String) -> PacketUploadUrl = PacketUploadUrl::new;
     let _: fn(&PacketUploadUrl) -> &str = PacketUploadUrl::expose;
     (status.unlisted_holds.len(), upload.parts.len())
+}
+
+/// The sensor metrics and the file system list need no optional feature.
+pub fn sensor_metrics_schema(
+    channel: review_protocol::types::PacketChannel,
+    filesystem: &review_protocol::types::node::FilesystemUsage,
+) -> review_protocol::types::SensorMetrics {
+    use std::time::Duration;
+
+    use review_protocol::types::{
+        ChannelMetrics, ChannelStorage, LinkState, PortMetrics, RecordMetrics, SensorMetrics,
+        SensorRole, StorageMetrics,
+        node::{NodeObservationRequest, NodeObservationResponse},
+    };
+    let _ = (
+        NodeObservationRequest::Filesystems,
+        NodeObservationResponse::Filesystems {
+            filesystems: vec![filesystem.clone()],
+        },
+        [SensorRole::Integrated, SensorRole::Collector],
+        [LinkState::Up, LinkState::Down],
+    );
+    SensorMetrics {
+        process_start: 0,
+        start: 1,
+        end: 2,
+        length: Duration::from_secs(60),
+        age: Duration::ZERO,
+        role: SensorRole::Storage,
+        ports: vec![PortMetrics {
+            input_port: channel.input_port.clone(),
+            link: LinkState::Unknown,
+            link_down: None,
+            link_changes: None,
+            rx_packets: None,
+            rx_bytes: None,
+            ierrors: None,
+            imissed: None,
+            rx_nombuf: None,
+            ring_dropped: 0,
+            duplicates: 0,
+            excess_vlan_tags: 0,
+            unparsed: 0,
+            malformed: 0,
+            files_not_stored: 0,
+        }],
+        channels: vec![ChannelMetrics {
+            channel: channel.clone(),
+            rx_packets: 0,
+            rx_bytes: 0,
+            ring_dropped: 0,
+            stored_packets: 0,
+            stored_bytes: 0,
+            not_stored_packets: 0,
+            storing: true,
+        }],
+        records: RecordMetrics {
+            created: 0,
+            unsent: 0,
+            not_created: 0,
+            pending_memory_percent: None,
+            giganto_name: None,
+            disconnected: false,
+        },
+        storage: Some(StorageMetrics {
+            path: filesystem.path.clone(),
+            device: filesystem.device,
+            total_bytes: filesystem.total_bytes,
+            used_bytes: filesystem.used_bytes,
+            packet_bytes: None,
+            expired_file_bytes: None,
+            held_bytes: None,
+            written_bytes: 0,
+            retention_hours: 24,
+            first_stored: None,
+            oldest_packet: None,
+            last_early_deletion: None,
+            channels: vec![ChannelStorage { channel, bytes: 0 }],
+            unknown_channel_bytes: None,
+        }),
+    }
+}
+
+#[cfg(feature = "client")]
+pub async fn sensor_metrics_report(
+    handle: &review_protocol::session::AgentHandle,
+    metrics: &review_protocol::types::SensorMetrics,
+) -> Result<(), review_protocol::session::SessionError> {
+    handle.report_sensor_metrics(metrics).await
+}
+
+#[cfg(feature = "server")]
+pub async fn sensor_channel_push(
+    handle: &review_protocol::session::ServerHandle,
+    channels: &[review_protocol::types::PacketChannel],
+) -> Result<(), review_protocol::session::SessionError> {
+    handle.set_sensor_channels(channels).await
 }
 
 #[cfg(feature = "client")]

@@ -19,6 +19,9 @@ pub use self::packet::{
     packet_job_statuses, packet_storage_rules, packet_storage_statuses, packet_upload_fields,
     packet_upload_requests,
 };
+pub use self::sensor::{
+    filesystem_lists, large_sensor_metrics, sensor_channel_lists, sensor_metrics,
+};
 #[cfg(all(feature = "client", feature = "server"))]
 use crate::types::{
     CounterpartScope, DataSource, DataSourceKey, DataType, EventCategory, GroupByUnit,
@@ -4661,5 +4664,6 @@ pub fn endpoint_answer(
 #[cfg(all(test, feature = "client", feature = "server"))]
 mod client_operations;
 mod packet;
+mod sensor;
 #[cfg(all(test, feature = "client", feature = "server"))]
 mod server_operations;

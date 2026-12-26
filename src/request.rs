@@ -11,9 +11,9 @@ use uuid::Uuid;
 
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionRequest, DetectionScenarios, HostNetworkGroup,
-    IndicatorLists, NetworkListItem, PacketExtractionRequest, PacketHold, PacketHoldAnswer,
-    PacketJobStatus, PacketStorageRule, PacketStorageStatus, PacketUploadRequest, Process,
-    QuietEndpoints, ResourceUsage, SignatureRules, SiteMap, TimeSeriesGenerationPolicy,
+    IndicatorLists, NetworkListItem, PacketChannel, PacketExtractionRequest, PacketHold,
+    PacketHoldAnswer, PacketJobStatus, PacketStorageRule, PacketStorageStatus, PacketUploadRequest,
+    Process, QuietEndpoints, ResourceUsage, SignatureRules, SiteMap, TimeSeriesGenerationPolicy,
     TrafficFilterRule, TrainModelRequest,
     node::{
         InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
@@ -869,6 +869,24 @@ pub trait Handler: Send {
         return Err("not supported".to_string());
     }
 
+    // ── sensor methods ─────────────────────────────────────────
+
+    /// Replaces the list of channels that the sensor counts one by one before
+    /// any other with the complete list the manager sent.
+    ///
+    /// The list is never a difference, and an empty one is valid. If a port has
+    /// more channels in it than the sensor counts, the earlier ones come first.
+    /// It does not affect what is stored; see [`PacketChannel`] for the
+    /// contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the sensor refuses the list.
+    async fn set_sensor_channels(&mut self, _channels: Vec<PacketChannel>) -> Result<(), String> {
+        return Err("not supported".to_string());
+    }
+
     // ── grouped node handler methods ───────────────────────────
     //
     // One method per node feature family. Default implementations
@@ -998,7 +1016,9 @@ pub trait Handler: Send {
     /// `process_list` and `resource_usage` methods for backward
     /// compatibility. Agents that implement those flat methods will
     /// automatically support the corresponding `node_observation`
-    /// requests without changes.
+    /// requests without changes. It answers the other requests `not
+    /// supported`. [`NodeObservationResponse::Filesystems`] says which
+    /// file systems belong in that answer.
     ///
     /// # Errors
     ///
@@ -1023,7 +1043,9 @@ pub trait Handler: Send {
                         },
                     )
             }
-            NodeObservationRequest::Uptime => Err("not supported".to_string()),
+            NodeObservationRequest::Uptime | NodeObservationRequest::Filesystems => {
+                Err("not supported".to_string())
+            }
         }
     }
 
@@ -1278,6 +1300,15 @@ mod tests {
     }
 
     #[test]
+    fn sensor_channels_request_code() {
+        assert_eq!(u32::from(RequestCode::SetSensorChannels), 41);
+        assert_eq!(
+            RequestCode::from_primitive(41),
+            RequestCode::SetSensorChannels
+        );
+    }
+
+    #[test]
     fn packet_request_codes() {
         for (code, number) in [
             (RequestCode::SetPacketStorageRules, 31),
@@ -1323,7 +1354,7 @@ mod tests {
     /// (non-node) codes and that unknown values still map to `Unknown`.
     #[test]
     fn node_request_codes_no_collision() {
-        // All existing non-node codes live in 0..=40; node codes
+        // All existing non-node codes live in 0..=41; node codes
         // start at 100. Verify that the gap maps to Unknown.
         assert_eq!(
             RequestCode::from_primitive(27),
@@ -1341,7 +1372,11 @@ mod tests {
             RequestCode::from_primitive(40),
             RequestCode::DetectionScenarios
         );
-        assert_eq!(RequestCode::from_primitive(41), RequestCode::Unknown);
+        assert_eq!(
+            RequestCode::from_primitive(41),
+            RequestCode::SetSensorChannels
+        );
+        assert_eq!(RequestCode::from_primitive(42), RequestCode::Unknown);
         // The gaps below the highest non-node code stay unknown.
         assert_eq!(RequestCode::from_primitive(3), RequestCode::Unknown);
         assert_eq!(RequestCode::from_primitive(11), RequestCode::Unknown);
@@ -1521,6 +1556,31 @@ mod tests {
                 "not supported"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sensor_channels_and_filesystems_default_not_supported() {
+        struct DefaultHandler;
+        #[async_trait::async_trait]
+        impl super::Handler for DefaultHandler {}
+
+        for channels in crate::test::sensor_channel_lists() {
+            assert_eq!(
+                super::Handler::set_sensor_channels(&mut DefaultHandler, channels)
+                    .await
+                    .unwrap_err(),
+                "not supported"
+            );
+        }
+        assert_eq!(
+            super::Handler::node_observation(
+                &mut DefaultHandler,
+                super::NodeObservationRequest::Filesystems
+            )
+            .await
+            .unwrap_err(),
+            "not supported"
+        );
     }
 
     #[tokio::test]
