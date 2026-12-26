@@ -5,6 +5,13 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.59.0](https://github.com/aicers/review-protocol/compare/0.58.0...0.59.0) - 2026-12-26
+
+### Added
+
+- [**breaking**] add the sensor metrics report, the channel list for sensors and the file system list of a host ([#502](https://github.com/aicers/review-protocol/pull/502))
+- [**breaking**] add refused login counts to FTP brute-force detections ([#500](https://github.com/aicers/review-protocol/pull/500))
+
 ## [0.58.0](https://github.com/aicers/review-protocol/compare/0.57.0...0.58.0) - 2026-12-25
 
 ### Added
