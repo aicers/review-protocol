@@ -409,13 +409,15 @@ Every other byte is unchanged:
 
 No other file holds one of these bodies, and every other file is unchanged.
 
-## Account and IPv6 detections in protocol 0.84.0
+## Account and IPv6 detections in protocol 0.85.0
 
-Protocol 0.84.0 removes `LdapBruteForce`, leaving model number 9 unused.
+Protocol 0.85.0 removes `LdapBruteForce`, leaving model number 9 unused.
 Every later detail tag decreases by one; model numbers stay unchanged.
 Detection events stored with the earlier encoding must not be read.
 
-The detection fixtures were composed from the preceding bytes, changing only
+The detection fixtures were compared against release 0.63.0, which left all
+fixture files unchanged from release 0.62.0. They keep the bytes from before
+the rebase and were composed from the preceding bytes, changing only
 these spans (offsets refer to the preceding files, starting at zero):
 
 - `0.32.0/detection-events.bin`: remove the 77-byte event at offset 730;

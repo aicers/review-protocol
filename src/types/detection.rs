@@ -891,7 +891,7 @@ pub enum DetectionModel {
     /// For `Prefix`, primary is the address with most failures, or the first address of the /64 if none has.
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
-    NetworkPasswordSpray = 57,
+    NetworkPasswordSpray = 58,
     /// Wrong passwords were tried again and again on one account.
     ///
     /// Producer contract (only the host-subject target is checked by rule 15):
@@ -911,7 +911,7 @@ pub enum DetectionModel {
     /// For `AllSources`, primary is the source with most failures.
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
-    NetworkPasswordGuessing = 58,
+    NetworkPasswordGuessing = 59,
     /// One source probed which accounts exist.
     ///
     /// Producer contract (only the host-subject target is checked by rule 15):
@@ -931,7 +931,7 @@ pub enum DetectionModel {
     /// For `Prefix`, primary is the address with most names, or the first address of the /64 if none has.
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
-    AccountEnumeration = 59,
+    AccountEnumeration = 60,
     /// One account collected Kerberos service tickets.
     ///
     /// Producer contract (only the host-subject target is checked by rule 15):
@@ -949,7 +949,7 @@ pub enum DetectionModel {
     /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
-    NetworkKerberoasting = 60,
+    NetworkKerberoasting = 61,
     /// A source received Kerberos AS replies without pre-authentication.
     ///
     /// Producer contract (only the host-subject target is checked by rule 15):
@@ -969,7 +969,7 @@ pub enum DetectionModel {
     /// For `WholeRealm`, primary is that of the latest record counted.
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
-    AsRepRoasting = 61,
+    AsRepRoasting = 62,
     /// An unknown or changed IPv6 router or `DHCPv6` server.
     ///
     /// Producer contract (only the host-subject target is checked by rule 15):
@@ -991,7 +991,7 @@ pub enum DetectionModel {
     /// A sender can write another device's address, so an address in this detection is no proof of who sent it.
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
-    RogueIpv6Router = 62,
+    RogueIpv6Router = 63,
     /// A device claims an IPv6 address that another device uses.
     ///
     /// Producer contract (only the host-subject target is checked by rule 15):
@@ -1013,7 +1013,7 @@ pub enum DetectionModel {
     /// A sender can write another device's address, so an address in this detection is no proof of who sent it.
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
-    Ipv6AddressConflict = 63,
+    Ipv6AddressConflict = 64,
 }
 
 /// One entry per address, port and authentication protocol.
@@ -5025,13 +5025,13 @@ mod tests {
         (DetectionModel::RoastedAccountLogon, 55),
         (DetectionModel::SnortSignature, 56),
         (DetectionModel::YaraSignature, 57),
-        (DetectionModel::NetworkPasswordSpray, 57),
-        (DetectionModel::NetworkPasswordGuessing, 58),
-        (DetectionModel::AccountEnumeration, 59),
-        (DetectionModel::NetworkKerberoasting, 60),
-        (DetectionModel::AsRepRoasting, 61),
-        (DetectionModel::RogueIpv6Router, 62),
-        (DetectionModel::Ipv6AddressConflict, 63),
+        (DetectionModel::NetworkPasswordSpray, 58),
+        (DetectionModel::NetworkPasswordGuessing, 59),
+        (DetectionModel::AccountEnumeration, 60),
+        (DetectionModel::NetworkKerberoasting, 61),
+        (DetectionModel::AsRepRoasting, 62),
+        (DetectionModel::RogueIpv6Router, 63),
+        (DetectionModel::Ipv6AddressConflict, 64),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -6338,7 +6338,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(64_u32).is_err());
+        assert!(DetectionModel::try_from(65_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -6416,7 +6416,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("64").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("65").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -8240,7 +8240,7 @@ mod tests {
             .chain(
                 crate::test::detection_events()
                     .into_iter()
-                    .filter(|e| u32::from(e.detection_model) >= 57)
+                    .filter(|e| u32::from(e.detection_model) >= 58)
                     .map(|e| e.detail),
             )
             .collect();
@@ -10253,7 +10253,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&64_u32),
+                &encode(&65_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -10284,7 +10284,10 @@ mod bincode_tests {
 
     #[test]
     fn yara_signature_contract_and_wire_layout() {
-        let mut event = crate::test::detection_events().pop().unwrap();
+        let mut event = crate::test::detection_events()
+            .into_iter()
+            .find(|e| e.detection_model == DetectionModel::YaraSignature)
+            .unwrap();
         assert_eq!(event.detection_model, DetectionModel::YaraSignature);
         assert_eq!(event.raw_event_kind, RawEventKind::Amsi);
         assert_eq!(event.category, Some(EventCategory::Execution));
@@ -10308,7 +10311,7 @@ mod bincode_tests {
         };
         assert_eq!(detail.rules.len(), 16);
         assert_eq!(detail.source, SignatureSource::YaraForge);
-        let mut expected = vec![57];
+        let mut expected = vec![56];
         expected.extend(encode(&detail));
         assert_eq!(encode(&event.detail), expected);
         assert_eq!(decode::<Detail>(&expected), event.detail);
@@ -10379,9 +10382,12 @@ mod bincode_tests {
 
     #[test]
     fn yara_detail_preserves_optional_fields_and_string_boundaries() {
-        let mut event = crate::test::detection_events().pop().unwrap();
+        let mut event = crate::test::detection_events()
+            .into_iter()
+            .find(|e| e.detection_model == DetectionModel::YaraSignature)
+            .unwrap();
         let Detail::YaraSignature(detail) = &mut event.detail else {
-            panic!("the last event must have a YARA detail");
+            panic!("the selected event must have a YARA detail");
         };
         let rule = detail.rules.first_mut().unwrap();
         rule.id = "SyntheticRule".repeat(32);
@@ -11526,7 +11532,7 @@ mod bincode_tests {
     fn shared_detection_events_include_connection_models() {
         let events: Vec<_> = crate::test::detection_events()
             .into_iter()
-            .filter(|e| u32::from(e.detection_model) < 57)
+            .filter(|e| u32::from(e.detection_model) < 58)
             .collect();
         let last = &events[events.len() - 10..events.len() - 4];
         let expected = [
@@ -11618,7 +11624,7 @@ mod bincode_tests {
     fn shared_detection_events_include_emerging_pattern() {
         let events: Vec<_> = crate::test::detection_events()
             .into_iter()
-            .filter(|e| u32::from(e.detection_model) < 57)
+            .filter(|e| u32::from(e.detection_model) < 58)
             .collect();
         let last = events
             .iter()
@@ -11657,7 +11663,7 @@ mod bincode_tests {
     fn shared_detection_events_are_valid_and_carry_window_outlier() {
         let events: Vec<_> = crate::test::detection_events()
             .into_iter()
-            .filter(|e| u32::from(e.detection_model) < 57)
+            .filter(|e| u32::from(e.detection_model) < 58)
             .collect();
         for (index, event) in events.iter().enumerate() {
             assert_eq!(
@@ -12413,7 +12419,7 @@ mod connection_tests {
             assert_eq!(encode(&detail.detection_model()), [tag + 1]);
         }
         assert!(
-            bincode::serde::decode_from_slice::<Detail, _>(&[63], bincode::config::standard())
+            bincode::serde::decode_from_slice::<Detail, _>(&[64], bincode::config::standard())
                 .is_err()
         );
     }
@@ -14174,7 +14180,7 @@ mod account_ipv6_tests {
     fn account_ipv6_list_limits_remain_producer_obligations() {
         let events = crate::test::detection_events()
             .into_iter()
-            .filter(|event| u32::from(event.detection_model) >= 57);
+            .filter(|event| u32::from(event.detection_model) >= 58);
         let mut checked = 0;
         for mut event in events {
             match &mut event.detail {
@@ -14235,9 +14241,9 @@ mod account_ipv6_tests {
     #[allow(clippy::too_many_lines)] // Every model uses each forbidden target and its wire tag.
     fn account_ipv6_targets_and_number_gap() {
         assert!(serde_json::from_str::<DetectionModel>("9").is_err());
-        assert!(serde_json::from_str::<DetectionModel>("64").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("65").is_err());
         #[cfg(any(feature = "client", feature = "server"))]
-        for n in [9_u32, 64] {
+        for n in [9_u32, 65] {
             assert!(
                 bincode::serde::decode_from_slice::<DetectionModel, _>(
                     &encode(&n),
@@ -14254,18 +14260,18 @@ mod account_ipv6_tests {
                 .collect();
             tags.sort_unstable();
             tags.dedup();
-            assert_eq!(tags, (0..63).collect::<Vec<u8>>());
+            assert_eq!(tags, (0..64).collect::<Vec<u8>>());
         }
         let events: Vec<_> = crate::test::detection_events()
             .into_iter()
-            .filter(|e| u32::from(e.detection_model) >= 57)
+            .filter(|e| u32::from(e.detection_model) >= 58)
             .collect();
         assert_eq!(events.len(), 7);
         for (i, mut event) in events.into_iter().enumerate() {
             assert_eq!(event.validate(), Ok(()));
             assert_eq!(
                 u32::from(event.detection_model),
-                57 + u32::try_from(i).unwrap()
+                58 + u32::try_from(i).unwrap()
             );
             assert_eq!(event.detail.time_series_id(), None);
             let json = serde_json::to_string(&event.detail).unwrap();
@@ -14273,7 +14279,7 @@ mod account_ipv6_tests {
             #[cfg(any(feature = "client", feature = "server"))]
             assert_eq!(
                 encode(&event.detail).first(),
-                Some(&u8::try_from(56 + i).unwrap())
+                Some(&u8::try_from(57 + i).unwrap())
             );
             let mut endpoint_raw = crate::test::detection_events()
                 .into_iter()

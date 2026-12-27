@@ -77,8 +77,8 @@ pub use self::detection::{
     TicketRequester, TimeOfWeekDeviationDetail, TimeSeriesDetailViolation,
     TimeSeriesFirstSeenDetail, TimeWindow, TransferBasis, UnusualDestinationPatternDetail,
     WatchlistMatchDetail, WindowClusterNoveltyDetail, WindowClusterShiftDetail,
-    WindowOutlierDetail, WindowOutlierViolation,
-    YaraMatchedRule, YaraMatchedString, YaraRulesByAuthor, YaraSignatureDetail,
+    WindowOutlierDetail, WindowOutlierViolation, YaraMatchedRule, YaraMatchedString,
+    YaraRulesByAuthor, YaraSignatureDetail,
 };
 pub use self::network_series::{decode_network_series, encode_network_series};
 pub use self::occupancy::{

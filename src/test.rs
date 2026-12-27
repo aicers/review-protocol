@@ -1246,7 +1246,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         }),
         ..template.clone()
     });
-    events.push(yara_detection_event(template.clone()));
+    events.push(yara_detection_event(template));
     events.extend(account_ipv6_detection_events());
     events
 }
