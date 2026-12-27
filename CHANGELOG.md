@@ -5,6 +5,17 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.61.0](https://github.com/aicers/review-protocol/compare/0.60.0...0.61.0) - 2026-12-27
+
+### Added
+
+- [**breaking**] expand Kerberoasting details and add logon models and status counts ([#512](https://github.com/aicers/review-protocol/pull/512))
+- [**breaking**] add six detection models for periodic connections, outbound transfers and remote administration ([#509](https://github.com/aicers/review-protocol/pull/509))
+
+### Other
+
+- clarify shared detection event sites ([#513](https://github.com/aicers/review-protocol/pull/513))
+
 ## [0.60.0](https://github.com/aicers/review-protocol/compare/0.59.0...0.60.0) - 2026-12-27
 
 ### Added
