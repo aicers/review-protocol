@@ -693,8 +693,8 @@ pub trait Handler {
         Err("not supported".to_string())
     }
 
-    /// Records the shared rule and indicator matching status the Semi-supervised
-    /// Engine `peer` reports with request 57.
+    /// Records the matching, queue-drop and script-content status the
+    /// Semi-supervised Engine `peer` reports with request 57.
     ///
     /// # Errors
     ///
