@@ -977,7 +977,7 @@ pub enum DetectionModel {
     /// - `detail` is [`Detail::RogueIpv6Router`], carrying [`RogueIpv6RouterDetail`].
     /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
     /// - `primary`: The sender, with [`ThreatRole::Actor`].
-    /// - `related_ips`: Empty; at most [`MAX_RELATED_IPS`].
+    /// - `related_ips`: Empty.
     /// - `window`: first to last counted record; only the last 24 hours when longer.
     /// - `time`: when the engine sent the detection.
     /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
@@ -1188,7 +1188,7 @@ pub struct AccountEnumerationDetail {
 pub struct RequestedServiceTicket {
     /// The service name (SPN), as in the record.
     pub name: String,
-    /// Of the ticket, as Kerberos numbers it; 0 if the record has none.
+    /// The ticket encryption type, as Kerberos numbers it; 0 if the record has none.
     pub encryption_type: i32,
     /// When the account first received it, among the tickets counted. Time is nanoseconds since the Unix epoch, UTC.
     pub first: i64,
@@ -1200,21 +1200,21 @@ pub struct RequestedServiceTicket {
 /// [`DetectionEvent::validate`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NetworkKerberoastingDetail {
-    /// As in the record.
+    /// The account name as in the record.
     pub account: String,
     /// The Kerberos realm, if present.
     pub realm: Option<String>,
     /// Distinct services counted.
     pub services: u64,
-    /// At most 64.
+    /// The requested service tickets, at most 64.
     pub service_list: Vec<RequestedServiceTicket>,
     /// Of `services`, those with an RC4 ticket.
     pub weak_services: u64,
     /// Services left out of `service_list`.
     pub truncated_services: u64,
-    /// That received the tickets, at most 64.
+    /// The source addresses that received the tickets, at most 64.
     pub sources: Vec<IpAddr>,
-    /// Servers, at most 64; one entry per address, port and protocol, ordered by most failures. `failures` is 0.
+    /// The ticket servers, at most 64; one entry per address, port and protocol, with `failures` set to 0.
     pub servers: Vec<AuthServer>,
     /// Servers omitted from `servers`.
     pub truncated_servers: u64,
@@ -1240,9 +1240,9 @@ pub struct AsRepRoastingDetail {
     pub accounts: u64,
     /// Accounts, at most 64; those with `correct_credential_at` first, then those with the most failures.
     pub account_list: Vec<AuthAccount>,
-    /// Of the replies' encrypted part, each once, as Kerberos numbers them.
+    /// The encryption types of the replies' encrypted part, each once, as Kerberos numbers them.
     pub encryption_types: Vec<i32>,
-    /// Servers, at most 64; one entry per address, port and protocol, ordered by most failures. `failures` is 0.
+    /// The ticket servers, at most 64; one entry per address, port and protocol, with `failures` set to 0.
     pub servers: Vec<AuthServer>,
     /// Accounts of the realm that the engine saw receive a ticket.
     pub realm_accounts: u64,
@@ -1289,33 +1289,33 @@ pub struct RogueIpv6RouterDetail {
     pub role: RouterRole,
     /// The router's or server's link-local address.
     pub address: Option<Ipv6Addr>,
-    /// From the Ethernet header.
+    /// The sender MAC address from the Ethernet header.
     pub mac: Option<[u8; 6]>,
-    /// From the advertisement's source link-layer address option.
+    /// The MAC address from the advertisement's source link-layer address option.
     pub option_mac: Option<[u8; 6]>,
-    /// Of a `DHCPv6` server.
+    /// The `DHCPv6` server identifier.
     pub duid: Option<Vec<u8>>,
-    /// Where it was seen, at most 64.
+    /// The network links where the router or server was seen, at most 64.
     pub segments: Vec<SegmentRef>,
     /// The total number of segments.
     pub segments_total: u64,
     /// Advertised prefixes with their lengths.
     pub prefixes: Vec<(Ipv6Addr, u8)>,
-    /// Advertised or handed out, at most 64.
+    /// The advertised or handed-out DNS servers, at most 64.
     pub dns_servers: Vec<Ipv6Addr>,
-    /// Those the engine knew of this router or server before.
+    /// The DNS servers the engine previously knew for this router or server.
     pub known_dns_servers: Vec<Ipv6Addr>,
     /// The advertisement's M flag.
     pub managed: bool,
-    /// Its O flag.
+    /// The advertisement's O flag.
     pub other_config: bool,
-    /// In seconds; None if not from an advertisement.
+    /// The router lifetime in seconds; `None` if not from an advertisement.
     pub router_lifetime: Option<u16>,
     /// The target of the redirect, if present.
     pub redirect_target: Option<Ipv6Addr>,
     /// Distinct senders; for Flood.
     pub senders: u64,
-    /// Learned only, else empty; at most 256
+    /// The learned routers and servers for `Learned`, otherwise empty; at most 256.
     pub learned: Vec<LearnedRouter>,
     /// The total number of learned routers and servers.
     pub learned_total: u64,
@@ -1340,7 +1340,7 @@ pub struct Ipv6AddressConflictDetail {
     pub address: Ipv6Addr,
     /// The MAC that used it before, if one.
     pub owner_mac: Option<[u8; 6]>,
-    /// For `ManyClaimants` and `AddressDenial`, the last one that claimed.
+    /// The claiming MAC; for `ManyClaimants` and `AddressDenial`, the last one that claimed.
     pub claiming_mac: [u8; 6],
     /// All addresses the detection covers, at most 64.
     pub addresses: Vec<Ipv6Addr>,
@@ -12791,8 +12791,7 @@ mod credential_logon_tests {
                 expected.extend(fields);
                 assert_eq!(encode(&event.detail), expected);
                 assert_eq!(encode(&event.detail.detection_model()), [tag + 1]);
-                let json = serde_json::to_string(&event.detail).unwrap();
-                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), event.detail);
+                round_trip(&event.detail);
             }
         }
     }
@@ -13700,12 +13699,12 @@ mod account_ipv6_tests {
                 assert_eq!(encode(&d), b);
             }
         }
-        {
+        for flag in 0..3 {
             let d = RogueIpv6RouterDetail {
                 role: RouterRole::Router,
                 address: Some("2001:db8::2".parse().unwrap()),
                 mac: Some([2, 3, 4, 5, 6, 7]),
-                option_mac: Some([2, 3, 4, 5, 6, 7]),
+                option_mac: Some([8, 9, 10, 11, 12, 13]),
                 duid: Some(vec![5]),
                 segments: vec![SegmentRef {
                     sensor: "sample-1".into(),
@@ -13717,8 +13716,8 @@ mod account_ipv6_tests {
                 prefixes: vec![("2001:db8::".parse().unwrap(), 64)],
                 dns_servers: vec!["2001:db8::9".parse().unwrap()],
                 known_dns_servers: vec!["2001:db8::10".parse().unwrap()],
-                managed: true,
-                other_config: true,
+                managed: flag == 0,
+                other_config: flag == 1,
                 router_lifetime: Some(13),
                 redirect_target: Some("2001:db8::14".parse().unwrap()),
                 senders: 15,
@@ -13737,7 +13736,7 @@ mod account_ipv6_tests {
                 }],
                 learned_total: 17,
                 basis: RogueIpv6RouterBasis::ToolLike,
-                repeated: true,
+                repeated: flag == 2,
                 suppressed_detections: 20,
                 truncated_related_ips: 21,
             };
@@ -13818,20 +13817,20 @@ mod account_ipv6_tests {
                 assert_eq!(encode(&d), b);
             }
         }
-        {
+        for flag in 0..6 {
             let d = Ipv6AddressConflictDetail {
                 address: "2001:db8::1".parse().unwrap(),
-                owner_mac: Some([2, 3, 4, 5, 6, 7]),
+                owner_mac: Some([8, 9, 10, 11, 12, 13]),
                 claiming_mac: [2, 3, 4, 5, 6, 7],
                 addresses: vec!["2001:db8::4".parse().unwrap()],
                 addresses_total: 5,
                 claims: 6,
                 owner_claims_after: 7,
-                is_router: true,
-                is_dns_server: true,
-                override_seen: true,
-                virtual_mac: true,
-                mixed_segment: true,
+                is_router: flag == 0,
+                is_dns_server: flag == 1,
+                override_seen: flag == 2,
+                virtual_mac: flag == 3,
+                mixed_segment: flag == 4,
                 segment: SegmentRef {
                     sensor: "sample-1".into(),
                     input_port: "sample-2".into(),
@@ -13839,7 +13838,7 @@ mod account_ipv6_tests {
                     vlan: Some(4),
                 },
                 basis: Ipv6AddressConflictBasis::Contested,
-                repeated: true,
+                repeated: flag == 5,
                 suppressed_detections: 16,
                 truncated_related_ips: 17,
             };
