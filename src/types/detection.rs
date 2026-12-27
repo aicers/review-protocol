@@ -1,6 +1,9 @@
 //! Detection events, the findings a detection engine sends to `REview`.
 
-use std::{fmt, net::IpAddr};
+use std::{
+    fmt,
+    net::{IpAddr, Ipv6Addr},
+};
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::{Deserialize, Serialize};
@@ -39,9 +42,6 @@ const MAX_TOP_SLOTS: usize = 3;
 /// The maximum number of slots in [`TimeOfWeekDeviationDetail::slots`].
 const MAX_DEVIATING_SLOTS: usize = 12;
 
-/// What `Debug` prints in place of a captured credential.
-const REDACTED: &str = "<redacted>";
-
 /// The detection model that produced a [`DetectionEvent`].
 ///
 /// A model is serialized as its number in every format, never as its name or
@@ -74,7 +74,6 @@ pub enum DetectionModel {
     ExternalDdos = 6,
     RdpBruteForce = 7,
     FtpBruteForce = 8,
-    LdapBruteForce = 9,
     RepeatedHttpSessions = 10,
     FtpPlainText = 11,
     LdapPlainText = 12,
@@ -873,6 +872,654 @@ pub enum DetectionModel {
     /// counts them. These producer duties are not checked beyond the existing
     /// rules of [`DetectionEvent::validate`].
     YaraSignature = 57,
+    /// One source tried wrong passwords on many accounts.
+    ///
+    /// Producer contract (only the host-subject target is checked by rule 15):
+    ///
+    /// - `detail` is [`Detail::NetworkPasswordSpray`], carrying [`NetworkPasswordSprayDetail`].
+    /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
+    /// - `primary`: The source, with [`ThreatRole::Actor`].
+    /// - `related_ips`: The servers, each with [`EndpointRole::Destination`]; at most [`MAX_RELATED_IPS`].
+    /// - `window`: first to last counted record; only the last 24 hours when longer.
+    /// - `time`: when the engine sent the detection.
+    /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
+    /// - `site`: the site the group was counted for.
+    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos`, `Ldap` or `Ntlm` (see [`RawEventKind`]).
+    /// - `score`: 0 to 1; higher is more suspicious.
+    /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
+    ///
+    /// For `Prefix`, primary is the address with most failures, or the first address of the /64 if none has.
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    NetworkPasswordSpray = 58,
+    /// Wrong passwords were tried again and again on one account.
+    ///
+    /// Producer contract (only the host-subject target is checked by rule 15):
+    ///
+    /// - `detail` is [`Detail::NetworkPasswordGuessing`], carrying [`NetworkPasswordGuessingDetail`].
+    /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
+    /// - `primary`: The source, with [`ThreatRole::Actor`].
+    /// - `related_ips`: The servers, each with [`EndpointRole::Destination`]; at most [`MAX_RELATED_IPS`].
+    /// - `window`: first to last counted record; only the last 24 hours when longer.
+    /// - `time`: when the engine sent the detection.
+    /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
+    /// - `site`: the site the group was counted for.
+    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos`, `Ldap` or `Ntlm` (see [`RawEventKind`]).
+    /// - `score`: 0 to 1; higher is more suspicious.
+    /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
+    ///
+    /// For `AllSources`, primary is the source with most failures.
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    NetworkPasswordGuessing = 59,
+    /// One source probed which accounts exist.
+    ///
+    /// Producer contract (only the host-subject target is checked by rule 15):
+    ///
+    /// - `detail` is [`Detail::AccountEnumeration`], carrying [`AccountEnumerationDetail`].
+    /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
+    /// - `primary`: The source, with [`ThreatRole::Actor`].
+    /// - `related_ips`: The servers, each with [`EndpointRole::Destination`]; at most [`MAX_RELATED_IPS`].
+    /// - `window`: first to last counted record; only the last 24 hours when longer.
+    /// - `time`: when the engine sent the detection.
+    /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
+    /// - `site`: the site the group was counted for.
+    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos`, `Ldap` or `Ntlm` (see [`RawEventKind`]).
+    /// - `score`: 0 to 1; higher is more suspicious.
+    /// - `category`: [`EventCategory::Discovery`], never `None`.
+    ///
+    /// For `Prefix`, primary is the address with most names, or the first address of the /64 if none has.
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    AccountEnumeration = 60,
+    /// One account collected Kerberos service tickets.
+    ///
+    /// Producer contract (only the host-subject target is checked by rule 15):
+    ///
+    /// - `detail` is [`Detail::NetworkKerberoasting`], carrying [`NetworkKerberoastingDetail`].
+    /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
+    /// - `primary`: The source that received the most counted tickets, with [`ThreatRole::Actor`].
+    /// - `related_ips`: The servers, each with [`EndpointRole::Destination`]; at most [`MAX_RELATED_IPS`].
+    /// - `window`: first to last counted record; only the last 24 hours when longer.
+    /// - `time`: when the engine sent the detection.
+    /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
+    /// - `site`: the site the group was counted for.
+    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos` (see [`RawEventKind`]).
+    /// - `score`: 0 to 1; higher is more suspicious.
+    /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    NetworkKerberoasting = 61,
+    /// A source received Kerberos AS replies without pre-authentication.
+    ///
+    /// Producer contract (only the host-subject target is checked by rule 15):
+    ///
+    /// - `detail` is [`Detail::AsRepRoasting`], carrying [`AsRepRoastingDetail`].
+    /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
+    /// - `primary`: The source, with [`ThreatRole::Actor`].
+    /// - `related_ips`: The servers, each with [`EndpointRole::Destination`]; at most [`MAX_RELATED_IPS`].
+    /// - `window`: first to last counted record; only the last 24 hours when longer.
+    /// - `time`: when the engine sent the detection.
+    /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
+    /// - `site`: the site the group was counted for.
+    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos` (see [`RawEventKind`]).
+    /// - `score`: 0 to 1; higher is more suspicious.
+    /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
+    ///
+    /// For `WholeRealm`, primary is that of the latest record counted.
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    AsRepRoasting = 62,
+    /// An unknown or changed IPv6 router or `DHCPv6` server.
+    ///
+    /// Producer contract (only the host-subject target is checked by rule 15):
+    ///
+    /// - `detail` is [`Detail::RogueIpv6Router`], carrying [`RogueIpv6RouterDetail`].
+    /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
+    /// - `primary`: The sender, with [`ThreatRole::Actor`].
+    /// - `related_ips`: Empty.
+    /// - `window`: first to last counted record; only the last 24 hours when longer.
+    /// - `time`: when the engine sent the detection.
+    /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
+    /// - `site`: the site the group was counted for.
+    /// - `raw_event_kind`: the kind of the latest record counted: `Ndp` or `Dhcpv6` (see [`RawEventKind`]).
+    /// - `score`: 0 to 1; higher is more suspicious.
+    /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
+    ///
+    /// For `Flood` and `Learned`, primary is that of the latest record counted.
+    ///
+    /// A sender can write another device's address, so an address in this detection is no proof of who sent it.
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    RogueIpv6Router = 63,
+    /// A device claims an IPv6 address that another device uses.
+    ///
+    /// Producer contract (only the host-subject target is checked by rule 15):
+    ///
+    /// - `detail` is [`Detail::Ipv6AddressConflict`], carrying [`Ipv6AddressConflictDetail`].
+    /// - `target` is [`Target::Subject`] with [`PrimarySubject::Host`].
+    /// - `primary`: The claimed address, with [`ThreatRole::Target`].
+    /// - `related_ips`: The other claimed addresses, each with [`EndpointRole::Source`], as for [`Self::ArpDhcpMismatch`]; at most [`MAX_RELATED_IPS`].
+    /// - `window`: first to last counted record; only the last 24 hours when longer.
+    /// - `time`: when the engine sent the detection.
+    /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
+    /// - `site`: the site the group was counted for.
+    /// - `raw_event_kind`: the kind of the latest record counted: `Ndp` (see [`RawEventKind`]).
+    /// - `score`: 0 to 1; higher is more suspicious.
+    /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
+    ///
+    /// For `ManyClaimants` and `AddressDenial`, primary is that of the latest record counted.
+    ///
+    /// A sender can write another device's address, so an address in this detection is no proof of who sent it.
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    Ipv6AddressConflict = 64,
+}
+
+/// One entry per address, port and authentication protocol.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuthServer {
+    /// The server address.
+    pub ip: IpAddr,
+    /// The server port.
+    pub port: u16,
+    /// The authentication protocol.
+    pub protocol: AuthProtocol,
+    /// Everything counted at this server came over UDP. A sender can write another device's address, so an address is no proof of who sent it.
+    pub udp: bool,
+    /// The sensor of the latest record counted at this server.
+    pub sensor: String,
+    /// Of the counted failures, those at this server.
+    pub failures: u64,
+}
+
+/// An account as written in a record; different name forms are different accounts, even if they may belong to one person.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuthAccount {
+    /// The account name as in the record, at most 256 bytes.
+    pub name: String,
+    /// How the record wrote the name.
+    pub form: AccountForm,
+    /// The domain or realm, if present; `None` for a distinguished name.
+    pub domain: Option<String>,
+    /// Attempts answered with "wrong password".
+    pub wrong_password: u64,
+    /// Attempts answered with "account locked".
+    pub locked: u64,
+    /// Attempts answered with "no such account".
+    pub unknown: u64,
+    /// The latest attempt counted. Time is nanoseconds since the Unix epoch, UTC.
+    pub last: i64,
+    /// When a logon with valid credentials was seen; these can be a certificate, not only a password. Time is nanoseconds since the Unix epoch, UTC.
+    pub correct_credential_at: Option<i64>,
+    /// An answer was seen that some servers give only for valid credentials.
+    pub possibly_correct: bool,
+}
+
+/// A network link as a sensor sees it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SegmentRef {
+    /// The sensor that sees this link.
+    pub sensor: String,
+    /// As in `DetectionOrigin`.
+    pub input_port: String,
+    /// As in `DetectionOrigin`.
+    pub channel_vlan: Option<u16>,
+    /// The VLAN of the traffic itself.
+    pub vlan: Option<u16>,
+}
+
+/// The detail of a [`DetectionModel::NetworkPasswordSpray`] detection.
+///
+/// List limits and the remaining producer contract are not checked by
+/// [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NetworkPasswordSprayDetail {
+    /// Distinct accounts with a failure.
+    pub accounts: u64,
+    /// Accounts, at most 64; those with `correct_credential_at` first, then those with the most failures.
+    pub account_list: Vec<AuthAccount>,
+    /// Servers, at most 64; one entry per address, port and protocol, ordered by most failures.
+    pub servers: Vec<AuthServer>,
+    /// Attempts answered with "wrong password" or "account locked".
+    pub failures: u64,
+    /// Failures whose account the records do not show.
+    pub unattributed_failures: u64,
+    /// The source's own usual value of the number judged; `None` if not used.
+    pub usual_level: Option<f64>,
+    /// Days that `usual_level` rests on.
+    pub history_days: u32,
+    /// Share of the accounts that failed only a few times each, 0 to 1.
+    pub low_per_account_share: f64,
+    /// For `Prefix`, the first address of the IPv6 /64; otherwise `None`.
+    pub prefix: Option<IpAddr>,
+    /// Accounts omitted from `account_list`.
+    pub truncated_accounts: u64,
+    /// Servers omitted from `servers`.
+    pub truncated_servers: u64,
+    /// Why the engine reported this detection.
+    pub basis: NetworkPasswordSprayBasis,
+    /// Reports again something already reported, because it grew, changed or went on.
+    pub repeated: bool,
+    /// Detections of this model dropped by the engine's output limit since the last one sent.
+    pub suppressed_detections: u64,
+    /// Related IPs omitted because of [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+}
+
+/// The detail of a [`DetectionModel::NetworkPasswordGuessing`] detection.
+///
+/// List limits and the remaining producer contract are not checked by
+/// [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NetworkPasswordGuessingDetail {
+    /// More than 1 only for `NameForms` and `Grouped`.
+    pub accounts: u64,
+    /// Accounts, at most 64; those with `correct_credential_at` first, then those with the most failures.
+    pub account_list: Vec<AuthAccount>,
+    /// Servers, at most 64; one entry per address, port and protocol, ordered by most failures.
+    pub servers: Vec<AuthServer>,
+    /// Attempts answered with "wrong password" or "account locked".
+    pub failures: u64,
+    /// Distinct sources of the failures.
+    pub sources: u64,
+    /// The first "account locked" answer. Time is nanoseconds since the Unix epoch, UTC.
+    pub locked_at: Option<i64>,
+    /// Looks like a client that keeps sending an old password.
+    pub stale: bool,
+    /// Whether all attempts sent one password; None if the records do not show it.
+    pub same_password: Option<bool>,
+    /// The last successful logon before the failures that the engine remembers. Time is nanoseconds since the Unix epoch, UTC.
+    pub last_success_before: Option<i64>,
+    /// Failures per hour.
+    pub per_hour: f64,
+    /// Accounts omitted from `account_list`.
+    pub truncated_accounts: u64,
+    /// Servers omitted from `servers`.
+    pub truncated_servers: u64,
+    /// Why the engine reported this detection.
+    pub basis: NetworkPasswordGuessingBasis,
+    /// Reports again something already reported, because it grew, changed or went on.
+    pub repeated: bool,
+    /// Detections of this model dropped by the engine's output limit since the last one sent.
+    pub suppressed_detections: u64,
+    /// Related IPs omitted because of [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+}
+
+/// The detail of a [`DetectionModel::AccountEnumeration`] detection.
+///
+/// List limits and the remaining producer contract are not checked by
+/// [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AccountEnumerationDetail {
+    /// Distinct names counted.
+    pub names: u64,
+    /// Of them, those answered with "no such account".
+    pub unknown_names: u64,
+    /// Of them, those whose answer shows that the account exists, without a logon after it.
+    pub existing_names: u64,
+    /// Accounts, at most 64; those with `correct_credential_at` first, then those with the most failures.
+    pub account_list: Vec<AuthAccount>,
+    /// Servers, at most 64; one entry per address, port and protocol, ordered by most failures.
+    pub servers: Vec<AuthServer>,
+    /// The source's own usual value of the number judged; `None` if not used.
+    pub usual_level: Option<f64>,
+    /// Days that `usual_level` rests on.
+    pub history_days: u32,
+    /// For `Prefix`, the first address of the IPv6 /64; otherwise `None`.
+    pub prefix: Option<IpAddr>,
+    /// Accounts omitted from `account_list`.
+    pub truncated_accounts: u64,
+    /// Servers omitted from `servers`.
+    pub truncated_servers: u64,
+    /// Why the engine reported this detection.
+    pub basis: AccountEnumerationBasis,
+    /// Reports again something already reported, because it grew, changed or went on.
+    pub repeated: bool,
+    /// Detections of this model dropped by the engine's output limit since the last one sent.
+    pub suppressed_detections: u64,
+    /// Related IPs omitted because of [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+}
+
+/// A service ticket received by an account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RequestedServiceTicket {
+    /// The service name (SPN), as in the record.
+    pub name: String,
+    /// The ticket encryption type, as Kerberos numbers it; 0 if the record has none.
+    pub encryption_type: i32,
+    /// When the account first received it, among the tickets counted. Time is nanoseconds since the Unix epoch, UTC.
+    pub first: i64,
+}
+
+/// The detail of a [`DetectionModel::NetworkKerberoasting`] detection.
+///
+/// List limits and the remaining producer contract are not checked by
+/// [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NetworkKerberoastingDetail {
+    /// The account name as in the record.
+    pub account: String,
+    /// The Kerberos realm, if present.
+    pub realm: Option<String>,
+    /// Distinct services counted.
+    pub services: u64,
+    /// The requested service tickets, at most 64.
+    pub service_list: Vec<RequestedServiceTicket>,
+    /// Of `services`, those with an RC4 ticket.
+    pub weak_services: u64,
+    /// Services left out of `service_list`.
+    pub truncated_services: u64,
+    /// The source addresses that received the tickets, at most 64.
+    pub sources: Vec<IpAddr>,
+    /// The ticket servers, at most 64; one entry per address, port and protocol, with `failures` set to 0.
+    pub servers: Vec<AuthServer>,
+    /// Servers omitted from `servers`.
+    pub truncated_servers: u64,
+    /// Why the engine reported this detection.
+    pub basis: NetworkKerberoastingBasis,
+    /// Reports again something already reported, because it grew, changed or went on.
+    pub repeated: bool,
+    /// Detections of this model dropped by the engine's output limit since the last one sent.
+    pub suppressed_detections: u64,
+    /// Related IPs omitted because of [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+}
+
+/// The detail of a [`DetectionModel::AsRepRoasting`] detection.
+///
+/// List limits and the remaining producer contract are not checked by
+/// [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AsRepRoastingDetail {
+    /// The Kerberos realm, if present.
+    pub realm: Option<String>,
+    /// Distinct accounts with such a reply.
+    pub accounts: u64,
+    /// Accounts, at most 64; those with `correct_credential_at` first, then those with the most failures.
+    pub account_list: Vec<AuthAccount>,
+    /// The encryption types of the replies' encrypted part, each once, as Kerberos numbers them.
+    pub encryption_types: Vec<i32>,
+    /// The ticket servers, at most 64; one entry per address, port and protocol, with `failures` set to 0.
+    pub servers: Vec<AuthServer>,
+    /// Accounts of the realm that the engine saw receive a ticket.
+    pub realm_accounts: u64,
+    /// Of them, those that received one without pre-authentication.
+    pub realm_without_preauth: u64,
+    /// Accounts omitted from `account_list`.
+    pub truncated_accounts: u64,
+    /// Servers omitted from `servers`.
+    pub truncated_servers: u64,
+    /// Why the engine reported this detection.
+    pub basis: AsRepRoastingBasis,
+    /// Reports again something already reported, because it grew, changed or went on.
+    pub repeated: bool,
+    /// Detections of this model dropped by the engine's output limit since the last one sent.
+    pub suppressed_detections: u64,
+    /// Related IPs omitted because of [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+}
+
+/// A router or `DHCPv6` server learned on a network link.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LearnedRouter {
+    /// The router or `DHCPv6` server role.
+    pub role: RouterRole,
+    /// The IPv6 address, if known.
+    pub address: Option<Ipv6Addr>,
+    /// The Ethernet MAC address, if known.
+    pub mac: Option<[u8; 6]>,
+    /// The `DHCPv6` server identifier, if known.
+    pub duid: Option<Vec<u8>>,
+    /// The advertised or handed-out DNS servers.
+    pub dns_servers: Vec<Ipv6Addr>,
+    /// The network link as seen by the sensor.
+    pub segment: SegmentRef,
+}
+
+/// The detail of a [`DetectionModel::RogueIpv6Router`] detection.
+///
+/// List limits and the remaining producer contract are not checked by
+/// [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RogueIpv6RouterDetail {
+    /// The router or `DHCPv6` server role.
+    pub role: RouterRole,
+    /// The router's or server's link-local address.
+    pub address: Option<Ipv6Addr>,
+    /// The sender MAC address from the Ethernet header.
+    pub mac: Option<[u8; 6]>,
+    /// The MAC address from the advertisement's source link-layer address option.
+    pub option_mac: Option<[u8; 6]>,
+    /// The `DHCPv6` server identifier.
+    pub duid: Option<Vec<u8>>,
+    /// The network links where the router or server was seen, at most 64.
+    pub segments: Vec<SegmentRef>,
+    /// The total number of segments.
+    pub segments_total: u64,
+    /// Advertised prefixes with their lengths.
+    pub prefixes: Vec<(Ipv6Addr, u8)>,
+    /// The advertised or handed-out DNS servers, at most 64.
+    pub dns_servers: Vec<Ipv6Addr>,
+    /// The DNS servers the engine previously knew for this router or server.
+    pub known_dns_servers: Vec<Ipv6Addr>,
+    /// The advertisement's M flag.
+    pub managed: bool,
+    /// The advertisement's O flag.
+    pub other_config: bool,
+    /// The router lifetime in seconds; `None` if not from an advertisement.
+    pub router_lifetime: Option<u16>,
+    /// The target of the redirect, if present.
+    pub redirect_target: Option<Ipv6Addr>,
+    /// Distinct senders; for Flood.
+    pub senders: u64,
+    /// The learned routers and servers for `Learned`, otherwise empty; at most 256.
+    pub learned: Vec<LearnedRouter>,
+    /// The total number of learned routers and servers.
+    pub learned_total: u64,
+    /// Why the engine reported this detection.
+    pub basis: RogueIpv6RouterBasis,
+    /// Reports again something already reported, because it grew, changed or went on.
+    pub repeated: bool,
+    /// Detections of this model dropped by the engine's output limit since the last one sent.
+    pub suppressed_detections: u64,
+    /// Related IPs omitted because of [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+}
+
+/// The detail of a [`DetectionModel::Ipv6AddressConflict`] detection.
+///
+/// List limits and the remaining producer contract are not checked by
+/// [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent wire flags describe simultaneous observations.
+pub struct Ipv6AddressConflictDetail {
+    /// The claimed address.
+    pub address: Ipv6Addr,
+    /// The MAC that used it before, if one.
+    pub owner_mac: Option<[u8; 6]>,
+    /// The claiming MAC; for `ManyClaimants` and `AddressDenial`, the last one that claimed.
+    pub claiming_mac: [u8; 6],
+    /// All addresses the detection covers, at most 64.
+    pub addresses: Vec<Ipv6Addr>,
+    /// The total number of covered addresses.
+    pub addresses_total: u64,
+    /// Claims counted against the owner.
+    pub claims: u64,
+    /// The owner's claims after the first of them.
+    pub owner_claims_after: u64,
+    /// The address is that of a known router.
+    pub is_router: bool,
+    /// The address is that of a known DNS server.
+    pub is_dns_server: bool,
+    /// A counted advertisement had the Override flag.
+    pub override_seen: bool,
+    /// The claiming MAC is in a range reserved for VRRP or HSRP.
+    pub virtual_mac: bool,
+    /// Several networks look like one segment, as when a mirror removes VLAN tags.
+    pub mixed_segment: bool,
+    /// The network link as seen by the sensor.
+    pub segment: SegmentRef,
+    /// Why the engine reported this detection.
+    pub basis: Ipv6AddressConflictBasis,
+    /// Reports again something already reported, because it grew, changed or went on.
+    pub repeated: bool,
+    /// Detections of this model dropped by the engine's output limit since the last one sent.
+    pub suppressed_detections: u64,
+    /// Related IPs omitted because of [`MAX_RELATED_IPS`].
+    pub truncated_related_ips: u64,
+}
+
+/// The authentication protocol of a network record.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AuthProtocol {
+    /// Kerberos authentication.
+    Kerberos,
+    /// `LdapSimple` authentication.
+    LdapSimple,
+    /// `LdapNtlm` authentication.
+    LdapNtlm,
+    /// `HttpNtlm` authentication.
+    HttpNtlm,
+    /// `SmbNtlm` authentication.
+    SmbNtlm,
+}
+
+/// How a record wrote an account name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AccountForm {
+    /// A name with or without a domain, such as `DOMAIN\name`, or a Kerberos name and realm.
+    Sam,
+    /// A name in `name@domain` form.
+    Upn,
+    /// An LDAP distinguished name, whole in `name`; `domain` is `None`.
+    Dn,
+}
+
+/// The role of an IPv6 sender.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RouterRole {
+    /// An IPv6 router.
+    Router,
+    /// A `DHCPv6` server.
+    Dhcpv6Server,
+}
+
+/// The reason for a [`NetworkPasswordSprayDetail`] detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum NetworkPasswordSprayBasis {
+    /// Many accounts within minutes.
+    Burst,
+    /// Many accounts within an hour.
+    Hour,
+    /// Many accounts within a day.
+    Day,
+    /// Addresses of one IPv6 /64 counted together.
+    Prefix,
+    /// Many failures without a known account.
+    Unattributed,
+    /// Many accounts, but not more than usual for this source; something to check, not an attack.
+    HighBaseline,
+}
+
+/// The reason for a [`NetworkPasswordGuessingDetail`] detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum NetworkPasswordGuessingBasis {
+    /// Failures within an hour.
+    Hour,
+    /// Failures within a day.
+    Day,
+    /// Names beginning alike but differing in form or domain, counted together; this does not say they are one person.
+    NameForms,
+    /// One account, from all sources together.
+    AllSources,
+    /// Further accounts of a source, reported as one.
+    Grouped,
+}
+
+/// The reason for a [`AccountEnumerationDetail`] detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AccountEnumerationBasis {
+    /// Names within an hour.
+    Hour,
+    /// Names within a day.
+    Day,
+    /// Addresses of one IPv6 /64 counted together.
+    Prefix,
+    /// Many names, but not more than usual for this source; something to check, not an attack.
+    HighBaseline,
+}
+
+/// The reason for a [`NetworkKerberoastingDetail`] detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum NetworkKerberoastingBasis {
+    /// RC4 tickets for services new to the account.
+    WeakTickets,
+    /// Tickets for many services new to the account.
+    NewServices,
+    /// Tickets for many web and database services new to the account, counted apart.
+    NewWebAndSqlServices,
+    /// Tickets requested by account name instead of service name.
+    AccountNames,
+    /// A service ticket issued directly in an AS exchange.
+    TicketWithoutTgt,
+    /// One RC4 ticket for a service whose other tickets use AES.
+    SingleWeakTicket,
+}
+
+/// The reason for a [`AsRepRoastingDetail`] detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AsRepRoastingBasis {
+    /// One account.
+    Account,
+    /// Several accounts from one source.
+    Several,
+    /// A realm that seems not to require pre-authentication, reported once instead of each account; something to check, not an attack.
+    WholeRealm,
+}
+
+/// The reason for a [`RogueIpv6RouterDetail`] detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RogueIpv6RouterBasis {
+    /// A message of the kind attack tools send.
+    ToolLike,
+    /// A DNS server new for a known router or server.
+    NewDns,
+    /// A known router's lifetime keeps changing between zero and nonzero.
+    LifetimeFlapping,
+    /// An unknown router or server.
+    Unknown,
+    /// A known router's new prefix or changed M or O flag.
+    ContentChanged,
+    /// An unknown router that advertises only a prefix.
+    LocalOnly,
+    /// A suspicious redirect.
+    Redirect,
+    /// A `DHCPv6` server learned later than the segment's routers.
+    LateServer,
+    /// Two servers answered one request.
+    TwoServers,
+    /// Many unknown routers in a short time.
+    Flood,
+    /// What the engine has learned, for the operator to check; not an attack.
+    Learned,
+}
+
+/// The reason for a [`Ipv6AddressConflictDetail`] detection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Ipv6AddressConflictBasis {
+    /// Another device keeps claiming the address while the owner claims it too.
+    Contested,
+    /// Two devices claimed it in turn.
+    Alternating,
+    /// The address of a router or DNS server moved to another device.
+    Taken,
+    /// Many MACs claimed one address.
+    ManyClaimants,
+    /// Checks whether an address is free were answered or repeated by another device, so that hosts give the address up.
+    AddressDenial,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -1127,6 +1774,12 @@ pub enum EndpointRole {
 
 /// The model-specific detail of a [`DetectionEvent`], one variant per
 /// [`DetectionModel`] with the same name.
+///
+/// Bincode uses the declaration position as the tag, independently of the model
+/// number. Model number 9 is unused. Removing its detail lowered every later
+/// tag by one relative to the preceding encoding; a detail tag need not equal
+/// its model number. The seven account-attack and IPv6 detail tags are one
+/// lower than their model numbers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Detail {
     WatchlistMatch(WatchlistMatchDetail),
@@ -1138,7 +1791,6 @@ pub enum Detail {
     ExternalDdos(ExternalDdosDetail),
     RdpBruteForce(RdpBruteForceDetail),
     FtpBruteForce(FtpBruteForceDetail),
-    LdapBruteForce(LdapBruteForceDetail),
     RepeatedHttpSessions(RepeatedHttpSessionsDetail),
     FtpPlainText,
     LdapPlainText,
@@ -1197,6 +1849,20 @@ pub enum Detail {
     SnortSignature(SignatureMatchDetail),
     /// The YARA script detection detail; its producer contract applies.
     YaraSignature(YaraSignatureDetail),
+    /// The detail for [`DetectionModel::NetworkPasswordSpray`]; its producer contract applies.
+    NetworkPasswordSpray(NetworkPasswordSprayDetail),
+    /// The detail for [`DetectionModel::NetworkPasswordGuessing`]; its producer contract applies.
+    NetworkPasswordGuessing(NetworkPasswordGuessingDetail),
+    /// The detail for [`DetectionModel::AccountEnumeration`]; its producer contract applies.
+    AccountEnumeration(AccountEnumerationDetail),
+    /// The detail for [`DetectionModel::NetworkKerberoasting`]; its producer contract applies.
+    NetworkKerberoasting(NetworkKerberoastingDetail),
+    /// The detail for [`DetectionModel::AsRepRoasting`]; its producer contract applies.
+    AsRepRoasting(AsRepRoastingDetail),
+    /// The detail for [`DetectionModel::RogueIpv6Router`]; its producer contract applies.
+    RogueIpv6Router(RogueIpv6RouterDetail),
+    /// The detail for [`DetectionModel::Ipv6AddressConflict`]; its producer contract applies.
+    Ipv6AddressConflict(Ipv6AddressConflictDetail),
 }
 
 impl Detail {
@@ -1213,7 +1879,6 @@ impl Detail {
             Self::ExternalDdos(_) => DetectionModel::ExternalDdos,
             Self::RdpBruteForce(_) => DetectionModel::RdpBruteForce,
             Self::FtpBruteForce(_) => DetectionModel::FtpBruteForce,
-            Self::LdapBruteForce(_) => DetectionModel::LdapBruteForce,
             Self::RepeatedHttpSessions(_) => DetectionModel::RepeatedHttpSessions,
             Self::FtpPlainText => DetectionModel::FtpPlainText,
             Self::LdapPlainText => DetectionModel::LdapPlainText,
@@ -1262,6 +1927,13 @@ impl Detail {
             Self::RoastedAccountLogon(_) => DetectionModel::RoastedAccountLogon,
             Self::SnortSignature(_) => DetectionModel::SnortSignature,
             Self::YaraSignature(_) => DetectionModel::YaraSignature,
+            Self::NetworkPasswordSpray(_) => DetectionModel::NetworkPasswordSpray,
+            Self::NetworkPasswordGuessing(_) => DetectionModel::NetworkPasswordGuessing,
+            Self::AccountEnumeration(_) => DetectionModel::AccountEnumeration,
+            Self::NetworkKerberoasting(_) => DetectionModel::NetworkKerberoasting,
+            Self::AsRepRoasting(_) => DetectionModel::AsRepRoasting,
+            Self::RogueIpv6Router(_) => DetectionModel::RogueIpv6Router,
+            Self::Ipv6AddressConflict(_) => DetectionModel::Ipv6AddressConflict,
         }
     }
 
@@ -1295,7 +1967,6 @@ impl Detail {
             | Self::ExternalDdos(_)
             | Self::RdpBruteForce(_)
             | Self::FtpBruteForce(_)
-            | Self::LdapBruteForce(_)
             | Self::RepeatedHttpSessions(_)
             | Self::FtpPlainText
             | Self::LdapPlainText
@@ -1334,6 +2005,13 @@ impl Detail {
             | Self::NewDestinationUpload(_)
             | Self::RemoteExecutionFirstSeen(_)
             | Self::RemoteAdminFirstSeen(_)
+            | Self::NetworkPasswordSpray(_)
+            | Self::NetworkPasswordGuessing(_)
+            | Self::AccountEnumeration(_)
+            | Self::NetworkKerberoasting(_)
+            | Self::AsRepRoasting(_)
+            | Self::RogueIpv6Router(_)
+            | Self::Ipv6AddressConflict(_)
             | Self::RemoteAdminFanOut(_)
             | Self::ListedAddressLogon(_)
             | Self::RoastedAccountLogon(_)
@@ -1607,62 +2285,6 @@ pub struct FtpBruteForceDetail {
     /// What the producer counts is its own matter. The crate neither computes
     /// nor validates this number.
     pub refused_logins: u64,
-}
-
-/// The detail of a [`DetectionModel::LdapBruteForce`] detection.
-///
-/// `Debug` prints every password in `user_pw_list` as `<redacted>`.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-pub struct LdapBruteForceDetail {
-    /// The responder port.
-    pub resp_port: u16,
-    /// The IP protocol number.
-    pub proto: u8,
-    /// The user and password pairs tried.
-    pub user_pw_list: Vec<(String, String)>,
-}
-
-/// The passwords in `user_pw_list` were captured from the session, so they
-/// are redacted rather than derived; the user names and every other field
-/// are printed as a derived `Debug` would print them.
-impl fmt::Debug for LdapBruteForceDetail {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        /// A `(user, password)` pair printed with its password redacted.
-        struct RedactedPair<'a>(&'a str);
-
-        impl fmt::Debug for RedactedPair<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_tuple("")
-                    .field(&self.0)
-                    .field(&format_args!("{REDACTED}"))
-                    .finish()
-            }
-        }
-
-        /// `user_pw_list` printed with every password redacted.
-        struct RedactedList<'a>(&'a [(String, String)]);
-
-        impl fmt::Debug for RedactedList<'_> {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_list()
-                    .entries(self.0.iter().map(|(user, _)| RedactedPair(user)))
-                    .finish()
-            }
-        }
-
-        // Destructured so that a field added to the struct fails to compile
-        // here until it is printed or redacted.
-        let Self {
-            resp_port,
-            proto,
-            user_pw_list,
-        } = self;
-        f.debug_struct("LdapBruteForceDetail")
-            .field("resp_port", resp_port)
-            .field("proto", proto)
-            .field("user_pw_list", &RedactedList(user_pw_list))
-            .finish()
-    }
 }
 
 /// The detail of a [`DetectionModel::RepeatedHttpSessions`] detection.
@@ -3420,6 +4042,9 @@ impl DetectionEvent {
     ///     [`Detail::RemoteAdminFirstSeen`] and [`Detail::RemoteAdminFanOut`]:
     ///     the target is [`Target::Subject`] with a [`PrimarySubject::Host`].
     ///
+    /// The seven network account-attack and IPv6 details also require a host subject
+    /// under rule 15; their other producer obligations are not checked.
+    ///
     /// Rule 16 is checked after rule 15:
     ///
     /// 16. For [`Detail::WindowClusterNovelty`],
@@ -3597,6 +4222,13 @@ fn detail_allows_target(detail: &Detail, target: &Target) -> bool {
         | Detail::NewDestinationUpload(_)
         | Detail::RemoteExecutionFirstSeen(_)
         | Detail::RemoteAdminFirstSeen(_)
+        | Detail::NetworkPasswordSpray(_)
+        | Detail::NetworkPasswordGuessing(_)
+        | Detail::AccountEnumeration(_)
+        | Detail::NetworkKerberoasting(_)
+        | Detail::AsRepRoasting(_)
+        | Detail::RogueIpv6Router(_)
+        | Detail::Ipv6AddressConflict(_)
         | Detail::RemoteAdminFanOut(_) => matches!(primary, Some(PrimarySubject::Host { .. })),
         Detail::SourceConcentratedOutlier(_) => matches!(
             primary,
@@ -4335,7 +4967,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 58] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 64] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -4345,7 +4977,6 @@ mod tests {
         (DetectionModel::ExternalDdos, 6),
         (DetectionModel::RdpBruteForce, 7),
         (DetectionModel::FtpBruteForce, 8),
-        (DetectionModel::LdapBruteForce, 9),
         (DetectionModel::RepeatedHttpSessions, 10),
         (DetectionModel::FtpPlainText, 11),
         (DetectionModel::LdapPlainText, 12),
@@ -4394,6 +5025,13 @@ mod tests {
         (DetectionModel::RoastedAccountLogon, 55),
         (DetectionModel::SnortSignature, 56),
         (DetectionModel::YaraSignature, 57),
+        (DetectionModel::NetworkPasswordSpray, 58),
+        (DetectionModel::NetworkPasswordGuessing, 59),
+        (DetectionModel::AccountEnumeration, 60),
+        (DetectionModel::NetworkKerberoasting, 61),
+        (DetectionModel::AsRepRoasting, 62),
+        (DetectionModel::RogueIpv6Router, 63),
+        (DetectionModel::Ipv6AddressConflict, 64),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -4686,11 +5324,6 @@ mod tests {
                 user_list: vec!["user-a".to_string(), "user-b".to_string()],
                 is_internal: false,
                 refused_logins: 300,
-            }),
-            Detail::LdapBruteForce(LdapBruteForceDetail {
-                resp_port: 389,
-                proto: 6,
-                user_pw_list: vec![("user-a".to_string(), "synthetic".to_string())],
             }),
             Detail::RepeatedHttpSessions(RepeatedHttpSessionsDetail {
                 orig_port: 50_000,
@@ -5658,8 +6291,8 @@ mod tests {
             assert_eq!(u32::from(*model), *number, "{model:?}");
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
-                index,
-                "numbers are contiguous from 0 through 57"
+                index + usize::from(index >= 9),
+                "only model number 9 is unused"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -5705,7 +6338,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(58_u32).is_err());
+        assert!(DetectionModel::try_from(65_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -5783,7 +6416,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("58").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("65").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -7544,7 +8177,10 @@ mod tests {
                 let detail_bytes =
                     bincode::serde::encode_to_vec(&event.detail, bincode::config::standard())
                         .unwrap();
-                assert_eq!(detail_bytes.first(), Some(&u8::try_from(number).unwrap()));
+                assert_eq!(
+                    detail_bytes.first(),
+                    Some(&u8::try_from(number - 1).unwrap())
+                );
             }
             event.sensor = Some(Uuid::nil().to_string());
             assert_eq!(event.validate().unwrap_err().rule(), 12);
@@ -7598,7 +8234,20 @@ mod tests {
     #[test]
     fn detail_names_its_model() {
         let details = details();
+        #[cfg(any(feature = "client", feature = "server"))]
+        let details: Vec<_> = details
+            .into_iter()
+            .chain(
+                crate::test::detection_events()
+                    .into_iter()
+                    .filter(|e| u32::from(e.detection_model) >= 58)
+                    .map(|e| e.detail),
+            )
+            .collect();
+        #[cfg(any(feature = "client", feature = "server"))]
         assert_eq!(details.len(), TABLE.len());
+        #[cfg(not(any(feature = "client", feature = "server")))]
+        assert_eq!(details.len(), TABLE.len() - 7);
         for (detail, (model, _)) in details.iter().zip(TABLE) {
             assert_eq!(detail.detection_model(), model);
         }
@@ -7843,9 +8492,9 @@ mod tests {
         covered.sort_unstable();
         covered.dedup();
         assert_eq!(covered.len(), total, "one body per kind");
-        // Every kind except `HostState`, which has no body.
+        // Every kind that has a body.
         assert!(!covered.contains(&u32::from(RawEventKind::HostState)));
-        assert_eq!(covered.len(), 56, "every raw event kind except HostState");
+        assert_eq!(covered.len(), 56, "every raw event kind with a body");
     }
 
     #[test]
@@ -8596,41 +9245,6 @@ mod tests {
         );
         let decoded: DetectionEvent = serde_json::from_str(&json).expect("deserializes");
         assert_eq!(decoded, subject);
-    }
-
-    #[test]
-    fn ldap_brute_force_debug_redacts_passwords() {
-        const PASSWORD: &str = "synthetic-password";
-        let detail = LdapBruteForceDetail {
-            resp_port: 389,
-            proto: 6,
-            user_pw_list: vec![
-                ("user-a".to_string(), PASSWORD.to_string()),
-                ("user-b".to_string(), PASSWORD.to_string()),
-            ],
-        };
-        let mut event = subject(host());
-        event.detection_model = DetectionModel::LdapBruteForce;
-        event.detail = Detail::LdapBruteForce(detail.clone());
-
-        for rendered in [format!("{event:?}"), format!("{event:#?}")] {
-            assert!(!rendered.contains(PASSWORD), "{rendered}");
-        }
-        assert_eq!(
-            format!("{detail:?}"),
-            r#"LdapBruteForceDetail { resp_port: 389, proto: 6, user_pw_list: [("user-a", <redacted>), ("user-b", <redacted>)] }"#
-        );
-        let rendered = format!("{event:?}");
-        assert!(
-            rendered.contains(r#"user_pw_list: [("user-a", <redacted>), ("user-b", <redacted>)]"#),
-            "{rendered}"
-        );
-
-        // Redaction is `Debug` only: the password is still on the wire.
-        let json = serde_json::to_string(&event).expect("serializes");
-        assert!(json.contains(PASSWORD), "{json}");
-        let decoded: DetectionEvent = serde_json::from_str(&json).expect("deserializes");
-        assert_eq!(decoded, event);
     }
 
     #[test]
@@ -9420,7 +10034,7 @@ mod bincode_tests {
         events.truncate(crate::test::RELEASED_DETECTION_EVENTS);
         // The others carry a network body, whose bytes protocol 0.67.0 changes.
         events.retain(|event| matches!(event.target, Target::Subject { .. }));
-        assert_eq!(events.len(), 10);
+        assert_eq!(events.len(), 9);
         assert_encodes_to_released(&events, RELEASED_EVENTS);
     }
 
@@ -9555,7 +10169,7 @@ mod bincode_tests {
             http.origin.vlan,
         )));
         tail.extend(0.75_f64.to_le_bytes());
-        tail.extend([13, 0, 0]);
+        tail.extend([12, 0, 0]);
         assert!(HTTP_EVENT.ends_with(&tail));
     }
 
@@ -9639,7 +10253,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&58_u32),
+                &encode(&65_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -9670,7 +10284,10 @@ mod bincode_tests {
 
     #[test]
     fn yara_signature_contract_and_wire_layout() {
-        let mut event = crate::test::detection_events().pop().unwrap();
+        let mut event = crate::test::detection_events()
+            .into_iter()
+            .find(|e| e.detection_model == DetectionModel::YaraSignature)
+            .unwrap();
         assert_eq!(event.detection_model, DetectionModel::YaraSignature);
         assert_eq!(event.raw_event_kind, RawEventKind::Amsi);
         assert_eq!(event.category, Some(EventCategory::Execution));
@@ -9694,7 +10311,7 @@ mod bincode_tests {
         };
         assert_eq!(detail.rules.len(), 16);
         assert_eq!(detail.source, SignatureSource::YaraForge);
-        let mut expected = vec![57];
+        let mut expected = vec![56];
         expected.extend(encode(&detail));
         assert_eq!(encode(&event.detail), expected);
         assert_eq!(decode::<Detail>(&expected), event.detail);
@@ -9765,9 +10382,12 @@ mod bincode_tests {
 
     #[test]
     fn yara_detail_preserves_optional_fields_and_string_boundaries() {
-        let mut event = crate::test::detection_events().pop().unwrap();
+        let mut event = crate::test::detection_events()
+            .into_iter()
+            .find(|e| e.detection_model == DetectionModel::YaraSignature)
+            .unwrap();
         let Detail::YaraSignature(detail) = &mut event.detail else {
-            panic!("the last event must have a YARA detail");
+            panic!("the selected event must have a YARA detail");
         };
         let rule = detail.rules.first_mut().unwrap();
         rule.id = "SyntheticRule".repeat(32);
@@ -9888,7 +10508,7 @@ mod bincode_tests {
         assert_eq!(detail.rule_id, "1000001");
         assert_eq!(detail.rule_revision.as_deref(), Some("1"));
         assert_eq!(detail.severity, "Major");
-        let mut expected = vec![56];
+        let mut expected = vec![55];
         expected.extend(encode(detail));
         assert_eq!(encode(&event.detail), expected);
         assert_eq!(decode::<Detail>(&expected), event.detail);
@@ -9953,11 +10573,11 @@ mod bincode_tests {
     fn indicator_details_append_after_arp_and_dhcp() {
         use super::tests::{agentic_signature, indicator_match};
         for (tag, detail) in [
-            (24, Detail::ArpDhcpMismatch(arp_dhcp_mismatch())),
-            (25, Detail::RogueDhcpServer(rogue_dhcp_server())),
-            (26, Detail::ThreatFeedMatch(indicator_match())),
-            (27, Detail::AgenticAttackSignature(agentic_signature())),
-            (28, Detail::AgenticAttackIndicator(indicator_match())),
+            (23, Detail::ArpDhcpMismatch(arp_dhcp_mismatch())),
+            (24, Detail::RogueDhcpServer(rogue_dhcp_server())),
+            (25, Detail::ThreatFeedMatch(indicator_match())),
+            (26, Detail::AgenticAttackSignature(agentic_signature())),
+            (27, Detail::AgenticAttackIndicator(indicator_match())),
         ] {
             let bytes = encode(&detail);
             assert_eq!(bytes.first(), Some(&tag));
@@ -9982,7 +10602,7 @@ mod bincode_tests {
         let gap = endpoint_telemetry_gap();
         for (tag, detail, fields) in [
             (
-                29_u8,
+                28_u8,
                 Detail::HostLogonBruteForce(logon.clone()),
                 encode(&(
                     &logon.os_family,
@@ -9995,7 +10615,7 @@ mod bincode_tests {
                 )),
             ),
             (
-                30,
+                29,
                 Detail::PasswordSpray(spray.clone()),
                 encode(&(
                     spray.accounts,
@@ -10012,7 +10632,7 @@ mod bincode_tests {
                 )),
             ),
             (
-                31,
+                30,
                 Detail::DefenderAlert(defender.clone()),
                 encode(&(
                     defender.event_id,
@@ -10036,7 +10656,7 @@ mod bincode_tests {
                 )),
             ),
             (
-                32,
+                31,
                 Detail::Kerberoasting(kerberos.clone()),
                 encode(&(
                     &kerberos.dc_endpoint_ids,
@@ -10050,7 +10670,7 @@ mod bincode_tests {
                 )),
             ),
             (
-                33,
+                32,
                 Detail::HostStateChange(state.clone()),
                 encode(&(
                     &state.table,
@@ -10065,7 +10685,7 @@ mod bincode_tests {
                 )),
             ),
             (
-                34,
+                33,
                 Detail::EndpointTelemetryGap(gap.clone()),
                 encode(&(
                     gap.last_received,
@@ -10127,7 +10747,7 @@ mod bincode_tests {
         let detail = sigma_signature();
         assert_eq!(encode(&detail), sigma[1..]);
         assert_eq!(decode::<SignatureMatchDetail>(&sigma[1..]), detail);
-        sigma[0] = 23;
+        sigma[0] = 22;
         let detail = Detail::SigmaSignature(sigma_signature());
         assert_eq!(encode(&detail), sigma);
         assert_eq!(decode::<Detail>(&sigma), detail);
@@ -10158,8 +10778,8 @@ mod bincode_tests {
         assert_eq!(encode(&detail), et);
         assert_eq!(decode::<SignatureMatchDetail>(&et), detail);
         for (tag, detail) in [
-            (21, Detail::EtSignature(et_signature())),
-            (22, Detail::EtPolicySignature(et_signature())),
+            (20, Detail::EtSignature(et_signature())),
+            (21, Detail::EtPolicySignature(et_signature())),
         ] {
             let mut expected = vec![tag];
             expected.extend(&et);
@@ -10286,7 +10906,7 @@ mod bincode_tests {
     fn detail_encodings_match_the_protocol() {
         // The protocol encodings: each variant's tag is its declaration
         // index, a one-byte varint, followed by its payload.
-        let expected: [&[u8]; 18] = [
+        let expected: [&[u8]; 17] = [
             &[
                 0, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 12, 3, 1,
             ],
@@ -10301,19 +10921,15 @@ mod bincode_tests {
                 8, 21, 6, 2, 6, b'u', b's', b'e', b'r', b'-', b'a', 6, b'u', b's', b'e', b'r',
                 b'-', b'b', 0, 0xfb, 0x2c, 0x01,
             ],
-            &[
-                9, 0xfb, 0x85, 0x01, 6, 1, 6, b'u', b's', b'e', b'r', b'-', b'a', 9, b's', b'y',
-                b'n', b't', b'h', b'e', b't', b'i', b'c',
-            ],
-            &[10, 0xfb, 0x50, 0xc3, 0xfb, 0x90, 0x1f, 6],
+            &[9, 0xfb, 0x50, 0xc3, 0xfb, 0x90, 0x1f, 6],
+            &[10],
             &[11],
             &[12],
             &[13],
             &[14],
             &[15],
-            &[16],
             &[
-                17, 40, 0, 0, 0, 0, 0, 0, 0x04, 0x40, 0, 0, 0, 0, 0, 0, 0xf4, 0x3f, 0, 0, 0, 0, 0,
+                16, 40, 0, 0, 0, 0, 0, 0, 0x04, 0x40, 0, 0, 0, 0, 0, 0, 0xf4, 0x3f, 0, 0, 0, 0, 0,
                 0, 0x3e, 0x40, 2,
             ],
         ];
@@ -10330,7 +10946,7 @@ mod bincode_tests {
             (
                 Detail::LabelDbMatch(label_db_match()),
                 &[
-                    18, 3, b'l', b'd', b'b', 0xfb, 0x2c, 0x01, 1, b'r', 3, b's', b'i', b'g', 7, 1,
+                    17, 3, b'l', b'd', b'b', 0xfb, 0x2c, 0x01, 1, b'r', 3, b's', b'i', b'g', 7, 1,
                     0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x80, 0x3f,
                 ][..],
             ),
@@ -10340,19 +10956,19 @@ mod bincode_tests {
                     ..label_db_match()
                 }),
                 &[
-                    18, 3, b'l', b'd', b'b', 0xfb, 0x2c, 0x01, 1, b'r', 3, b's', b'i', b'g', 7, 0,
+                    17, 3, b'l', b'd', b'b', 0xfb, 0x2c, 0x01, 1, b'r', 3, b's', b'i', b'g', 7, 0,
                     0x00, 0x00, 0x80, 0x3f,
                 ][..],
             ),
             (
                 Detail::FarOutlier(far_outlier()),
                 &[
-                    19, 0, 1, 5, 1, 2, b'a', b'b', 2, 4, 1, 1, b'x', 0xfb, 0xe8, 0x03, 3,
+                    18, 0, 1, 5, 1, 2, b'a', b'b', 2, 4, 1, 1, b'x', 0xfb, 0xe8, 0x03, 3,
                 ][..],
             ),
             (
                 Detail::FarOutlier(far_outlier_without_prefix()),
-                &[19, 0, 0, 0, 0, 0, 0, 1, 0][..],
+                &[18, 0, 0, 0, 0, 0, 0, 1, 0][..],
             ),
         ] {
             assert_eq!(encode(&detail), bytes, "{detail:?}");
@@ -10368,7 +10984,7 @@ mod bincode_tests {
             bytes.extend(centroid_value.to_le_bytes());
             bytes
         };
-        let mut prefix = vec![20, 11];
+        let mut prefix = vec![19, 11];
         prefix.extend(b"7/192.0.2.9");
         prefix.extend(NANOS_BYTES);
         prefix.push(5);
@@ -10400,7 +11016,7 @@ mod bincode_tests {
         detail.window_start = at(WIDE_NANOS);
         detail.top_slots.truncate(1);
         detail.top_slots[0].slot_start = at(WIDE_NANOS);
-        let mut expected = vec![20, 11];
+        let mut expected = vec![19, 11];
         expected.extend(b"7/192.0.2.9");
         expected.extend(WIDE_NANOS_BYTES);
         expected.push(5);
@@ -10444,7 +11060,7 @@ mod bincode_tests {
                         assert_eq!(decode::<ArpDhcpLease>(&encode(lease)), *lease);
                     }
                     let arp = &detail.representative;
-                    let mut expected = vec![24];
+                    let mut expected = vec![23];
                     expected.extend(encode(&(
                         detail.lease_conflict,
                         detail.role_ip_conflict,
@@ -10542,7 +11158,7 @@ mod bincode_tests {
                     closed_early,
                     ..rogue_dhcp_server()
                 };
-                let mut expected = vec![25];
+                let mut expected = vec![24];
                 expected.extend(encode(&(
                     detail.server_ip,
                     detail.src_mac,
@@ -10629,14 +11245,14 @@ mod bincode_tests {
     }
 
     #[test]
-    fn emerging_pattern_appends_variant_47_with_fields_in_wire_order() {
+    fn emerging_pattern_keeps_shifted_tag_and_fields_in_wire_order() {
         use super::tests::emerging_pattern;
 
         let mut detail = emerging_pattern();
         // Exercise nanoseconds on both sides of the epoch and above i64's range.
         for nanos in [-1, 1_773_600_000_000_000_001, i128::from(i64::MAX) + 1] {
             detail.known_since = jiff::Timestamp::from_nanosecond(nanos).expect("in range");
-            let mut expected = vec![47];
+            let mut expected = vec![46];
             expected.extend(encode(&(
                 detail.records,
                 detail.usual_records,
@@ -10736,7 +11352,7 @@ mod bincode_tests {
         source_fields.extend(representatives(&source.representatives));
         for (tag, detail, fields) in [
             (
-                35_u8,
+                34_u8,
                 Detail::RepeatedOutlier(repeated.clone()),
                 encode(&(
                     &repeated.pattern,
@@ -10750,12 +11366,12 @@ mod bincode_tests {
                 )),
             ),
             (
-                36,
+                35,
                 Detail::SourceConcentratedOutlier(source.clone()),
                 source_fields,
             ),
-            (37, Detail::ClusterNovelty(novelty.clone()), novelty_fields),
-            (38, Detail::ClusterInflowSurge(surge.clone()), surge_fields),
+            (36, Detail::ClusterNovelty(novelty.clone()), novelty_fields),
+            (37, Detail::ClusterInflowSurge(surge.clone()), surge_fields),
         ] {
             let mut expected = vec![tag];
             expected.extend(fields);
@@ -10853,7 +11469,7 @@ mod bincode_tests {
             expected.extend(fields);
             assert_eq!(encode(&form), expected, "{form:?}");
             assert_eq!(decode::<FarOutlierDetail>(&expected), form);
-            let mut wrapped = vec![19];
+            let mut wrapped = vec![18];
             wrapped.extend(&expected);
             let detail = Detail::FarOutlier(form);
             assert_eq!(encode(&detail), wrapped);
@@ -10862,11 +11478,11 @@ mod bincode_tests {
         assert_eq!(tags, [0, 0, 1, 1, 2, 2]);
 
         // Byte by byte, with no nearest cluster and no columns.
-        let mut centroid = vec![19, 1, 0];
+        let mut centroid = vec![18, 1, 0];
         centroid.extend(0.0_f64.to_le_bytes());
         centroid.extend(0.5_f64.to_le_bytes());
         centroid.push(0);
-        let mut joint = vec![19, 2, 1, 7];
+        let mut joint = vec![18, 2, 1, 7];
         joint.extend(1.0_f64.to_le_bytes());
         joint.extend(0.25_f64.to_le_bytes());
         joint.extend(1.0_f64.to_le_bytes());
@@ -10914,7 +11530,10 @@ mod bincode_tests {
 
     #[test]
     fn shared_detection_events_include_connection_models() {
-        let events = crate::test::detection_events();
+        let events: Vec<_> = crate::test::detection_events()
+            .into_iter()
+            .filter(|e| u32::from(e.detection_model) < 58)
+            .collect();
         let last = &events[events.len() - 10..events.len() - 4];
         let expected = [
             (
@@ -11003,7 +11622,10 @@ mod bincode_tests {
 
     #[test]
     fn shared_detection_events_include_emerging_pattern() {
-        let events = crate::test::detection_events();
+        let events: Vec<_> = crate::test::detection_events()
+            .into_iter()
+            .filter(|e| u32::from(e.detection_model) < 58)
+            .collect();
         let last = events
             .iter()
             .find(|event| matches!(event.detail, Detail::EmergingPattern(_)))
@@ -11039,7 +11661,10 @@ mod bincode_tests {
 
     #[test]
     fn shared_detection_events_are_valid_and_carry_window_outlier() {
-        let events = crate::test::detection_events();
+        let events: Vec<_> = crate::test::detection_events()
+            .into_iter()
+            .filter(|e| u32::from(e.detection_model) < 58)
+            .collect();
         for (index, event) in events.iter().enumerate() {
             assert_eq!(
                 event.validate().is_err(),
@@ -11085,7 +11710,7 @@ mod bincode_tests {
             [15, 14, 13, 10, 9, 8, 7, 6, 5].map(|from_end| (events.len() - from_end, "seoul"))
         );
 
-        // Every primary subject variant appears, by its encoded tag.
+        // The removed LDAP event was the only sensor subject in the batch.
         let mut subjects = Vec::new();
         for event in &events {
             if let Target::Subject { primary, .. } = &event.target {
@@ -11096,7 +11721,7 @@ mod bincode_tests {
             }
         }
         subjects.sort_unstable();
-        assert_eq!(subjects, [Some(0), Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(subjects, [Some(0), Some(1), Some(3), Some(4)]);
         assert!(matches!(
             events.get(crate::test::RELEASED_DETECTION_EVENTS),
             Some(DetectionEvent {
@@ -11122,16 +11747,16 @@ mod bincode_tests {
         let appended = tags.split_off(crate::test::RELEASED_DETECTION_EVENTS + 1);
         assert_eq!(
             appended,
-            (21..45)
-                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57])
+            (20..44)
+                .chain([42, 44, 45, 0, 0, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56])
                 .map(Some)
                 .collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..58).map(Some).collect::<Vec<_>>());
-        assert_eq!(tags.len(), TABLE.len());
+        assert_eq!(tags, (0..57).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags.len(), TABLE.len() - 7);
     }
 
     /// The time-series details are declared after every existing variant, in
@@ -11164,31 +11789,31 @@ mod bincode_tests {
         };
         let f = |value: f64| value.to_le_bytes();
 
-        let mut novelty = id(41);
+        let mut novelty = id(40);
         novelty.push(5);
         novelty.extend(f(3.0));
         novelty.extend(f(1.5));
         novelty.extend([6, 2]);
         novelty.extend(top_slots());
         novelty.extend([4, 3, 1, 250]);
-        let mut novelty_none = id(41);
+        let mut novelty_none = id(40);
         novelty_none.push(5);
         novelty_none.extend(f(3.0));
         novelty_none.extend(f(1.5));
         novelty_none.extend([6, 2, 0, 4, 3, 0]);
 
-        let mut shift = id(42);
+        let mut shift = id(41);
         shift.extend([5, 12, 14, 1, 8]);
         shift.extend(f(2.5));
         shift.extend(top_slots());
         shift.extend([3, 1, 250, 0]);
-        let mut shift_none = id(42);
+        let mut shift_none = id(41);
         shift_none.extend([5, 12, 14, 0]);
         shift_none.extend(f(2.5));
         shift_none.extend([0, 3, 0, 0]);
 
         let deviation_head = |basis: u8, history: u8| {
-            let mut bytes = id(43);
+            let mut bytes = id(42);
             bytes.extend([basis, history, 3]);
             bytes.extend(f(40.0));
             bytes.extend(f(2.0));
@@ -11220,7 +11845,7 @@ mod bincode_tests {
         let mut deviation_without_total = deviation_head(0, 0);
         deviation_without_total.extend([0, 5, 0, 7, 3, 1, 250, 0, 0]);
 
-        let mut first_seen = id(44);
+        let mut first_seen = id(43);
         first_seen.push(1);
         first_seen.extend(encode(&(NANOS - 1_728_000_000_000_000)));
         first_seen.push(19);
@@ -11228,7 +11853,7 @@ mod bincode_tests {
         first_seen.push(4);
         first_seen.extend(f(12.0));
         first_seen.extend([2, 3, 1, 250, 0]);
-        let mut first_seen_none = id(44);
+        let mut first_seen_none = id(43);
         first_seen_none.extend([0, 19]);
         first_seen_none.extend(encode(&(NANOS + 60_000_000_000)));
         first_seen_none.push(4);
@@ -11370,7 +11995,7 @@ mod bincode_tests {
         fields.extend([3, 1, b's', 2, 1, 10]);
         fields.extend(b"orig_bytes");
         fields.extend([2, 60, 100, 200, 1, 5, 6, 0]);
-        for (tag, detail) in [45_u8, 46]
+        for (tag, detail) in [44_u8, 45]
             .into_iter()
             .zip(scenario_details(&scenario_match()))
         {
@@ -11781,20 +12406,20 @@ mod connection_tests {
                 _ => unreachable!(),
             };
             let tag = match detail {
-                Detail::PeriodicConnections(_) => 48,
-                Detail::LargeOutboundTransfer(_) => 49,
-                Detail::NewDestinationUpload(_) => 50,
-                Detail::RemoteExecutionFirstSeen(_) => 51,
-                Detail::RemoteAdminFirstSeen(_) => 52,
-                Detail::RemoteAdminFanOut(_) => 53,
+                Detail::PeriodicConnections(_) => 47,
+                Detail::LargeOutboundTransfer(_) => 48,
+                Detail::NewDestinationUpload(_) => 49,
+                Detail::RemoteExecutionFirstSeen(_) => 50,
+                Detail::RemoteAdminFirstSeen(_) => 51,
+                Detail::RemoteAdminFanOut(_) => 52,
                 _ => unreachable!(),
             };
             bytes.insert(0, tag);
             assert_eq!(encode(&detail), bytes);
-            assert_eq!(encode(&detail.detection_model()), [tag]);
+            assert_eq!(encode(&detail.detection_model()), [tag + 1]);
         }
         assert!(
-            bincode::serde::decode_from_slice::<Detail, _>(&[57], bincode::config::standard())
+            bincode::serde::decode_from_slice::<Detail, _>(&[64], bincode::config::standard())
                 .is_err()
         );
     }
@@ -12070,7 +12695,7 @@ mod credential_logon_tests {
                             .map(|s| (&s.name, s.first_time, &s.encryption_type, s.reported_before))
                             .collect();
                         (
-                            32,
+                            31,
                             encode(&(
                                 &d.dc_endpoint_ids,
                                 &d.account,
@@ -12111,7 +12736,7 @@ mod credential_logon_tests {
                             })
                             .collect();
                         (
-                            54,
+                            53,
                             encode(&(
                                 &d.account,
                                 d.logon_kind,
@@ -12147,7 +12772,7 @@ mod credential_logon_tests {
                             .map(|r| (&r.account, r.client, r.first_time, r.last_time))
                             .collect();
                         (
-                            55,
+                            54,
                             encode(&(
                                 &d.account,
                                 &d.domains,
@@ -12171,7 +12796,7 @@ mod credential_logon_tests {
                 let mut expected = vec![tag];
                 expected.extend(fields);
                 assert_eq!(encode(&event.detail), expected);
-                assert_eq!(encode(&event.detail.detection_model()), [tag]);
+                assert_eq!(encode(&event.detail.detection_model()), [tag + 1]);
                 round_trip(&event.detail);
             }
         }
@@ -12203,7 +12828,7 @@ mod credential_logon_tests {
                     truncated: 7,
                 }),
                 vec![
-                    32, 0, 1, 97, 5, 1, 1, 98, 1, 1, 1, 99, 1, 4, 3, 1, 3, 1, 1, 100, 7,
+                    31, 0, 1, 97, 5, 1, 1, 98, 1, 1, 1, 99, 1, 4, 3, 1, 3, 1, 1, 100, 7,
                 ],
             ),
             (
@@ -12224,7 +12849,7 @@ mod credential_logon_tests {
                     truncated: 5,
                 }),
                 vec![
-                    54, 1, 97, 1, 1, 0, 192, 0, 2, 1, 1, 4, 3, 1, 98, 1, 99, 0, 0, 0, 0, 0, 0, 224,
+                    53, 1, 97, 1, 1, 0, 192, 0, 2, 1, 1, 4, 3, 1, 98, 1, 99, 0, 0, 0, 0, 0, 0, 224,
                     63, 1, 100, 4, 5,
                 ],
             ),
@@ -12255,7 +12880,7 @@ mod credential_logon_tests {
                     truncated: 8,
                 }),
                 vec![
-                    55, 1, 97, 1, 1, 98, 1, 2, 1, 4, 0, 0, 3, 8, 10, 1, 1, 99, 0, 192, 0, 2, 1, 12,
+                    54, 1, 97, 1, 1, 98, 1, 2, 1, 4, 0, 0, 3, 8, 10, 1, 1, 99, 0, 192, 0, 2, 1, 12,
                     14, 1, 0, 8,
                 ],
             ),
@@ -12302,6 +12927,1456 @@ mod credential_logon_tests {
             if event.detection_model == DetectionModel::ListedAddressLogon {
                 event.sensor = Some(Uuid::nil().to_string());
                 assert_eq!(event.validate().unwrap_err().rule(), 11);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod account_ipv6_tests {
+    #[cfg(any(feature = "client", feature = "server"))]
+    use super::tests::{cluster, conn};
+    use super::*;
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn encode<T: Serialize + ?Sized>(v: &T) -> Vec<u8> {
+        bincode::serde::encode_to_vec(v, bincode::config::standard()).unwrap()
+    }
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn decode<T: serde::de::DeserializeOwned>(b: &[u8]) -> T {
+        let (v, n) = bincode::serde::decode_from_slice(b, bincode::config::standard()).unwrap();
+        assert_eq!(n, b.len());
+        v
+    }
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn subject(primary: PrimarySubject) -> DetectionEvent {
+        let mut e = crate::test::detection_events().pop().unwrap();
+        if let Target::Subject { primary: p, .. } = &mut e.target {
+            *p = primary;
+        }
+        e
+    }
+    #[test]
+    #[allow(clippy::too_many_lines)] // Each field and enum tag is pinned independently.
+    fn account_ipv6_schema_round_trips_and_keeps_wire_order() {
+        fn schema_round_trip<
+            T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+        >(
+            d: &T,
+        ) {
+            let json = serde_json::to_string(d).unwrap();
+            assert_eq!(&serde_json::from_str::<T>(&json).unwrap(), d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(&decode::<T>(&encode(d)), d);
+        }
+        {
+            let d = AuthServer {
+                ip: "2001:db8::1".parse().unwrap(),
+                port: 2,
+                protocol: AuthProtocol::Kerberos,
+                udp: false,
+                sensor: String::new(),
+                failures: 6,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.ip));
+                b.extend(encode(&d.port));
+                b.extend(encode(&d.protocol));
+                b.extend(encode(&d.udp));
+                b.extend(encode(&d.sensor));
+                b.extend(encode(&d.failures));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = AuthServer {
+                ip: "2001:db8::1".parse().unwrap(),
+                port: 2,
+                protocol: AuthProtocol::Kerberos,
+                udp: true,
+                sensor: "sample-5".into(),
+                failures: 6,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.ip));
+                b.extend(encode(&d.port));
+                b.extend(encode(&d.protocol));
+                b.extend(encode(&d.udp));
+                b.extend(encode(&d.sensor));
+                b.extend(encode(&d.failures));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = AuthAccount {
+                name: String::new(),
+                form: AccountForm::Sam,
+                domain: None,
+                wrong_password: 4,
+                locked: 5,
+                unknown: 6,
+                last: 7,
+                correct_credential_at: None,
+                possibly_correct: false,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.name));
+                b.extend(encode(&d.form));
+                b.extend(encode(&d.domain));
+                b.extend(encode(&d.wrong_password));
+                b.extend(encode(&d.locked));
+                b.extend(encode(&d.unknown));
+                b.extend(encode(&d.last));
+                b.extend(encode(&d.correct_credential_at));
+                b.extend(encode(&d.possibly_correct));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = AuthAccount {
+                name: "sample-1".into(),
+                form: AccountForm::Sam,
+                domain: Some("sample-3".into()),
+                wrong_password: 4,
+                locked: 5,
+                unknown: 6,
+                last: 7,
+                correct_credential_at: Some(8),
+                possibly_correct: true,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.name));
+                b.extend(encode(&d.form));
+                b.extend(encode(&d.domain));
+                b.extend(encode(&d.wrong_password));
+                b.extend(encode(&d.locked));
+                b.extend(encode(&d.unknown));
+                b.extend(encode(&d.last));
+                b.extend(encode(&d.correct_credential_at));
+                b.extend(encode(&d.possibly_correct));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = SegmentRef {
+                sensor: String::new(),
+                input_port: String::new(),
+                channel_vlan: None,
+                vlan: None,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.sensor));
+                b.extend(encode(&d.input_port));
+                b.extend(encode(&d.channel_vlan));
+                b.extend(encode(&d.vlan));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = SegmentRef {
+                sensor: "sample-1".into(),
+                input_port: "sample-2".into(),
+                channel_vlan: Some(3),
+                vlan: Some(4),
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.sensor));
+                b.extend(encode(&d.input_port));
+                b.extend(encode(&d.channel_vlan));
+                b.extend(encode(&d.vlan));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = NetworkPasswordSprayDetail {
+                accounts: 1,
+                account_list: vec![],
+                servers: vec![],
+                failures: 4,
+                unattributed_failures: 5,
+                usual_level: None,
+                history_days: 7,
+                low_per_account_share: 0.25,
+                prefix: None,
+                truncated_accounts: 10,
+                truncated_servers: 11,
+                basis: NetworkPasswordSprayBasis::Burst,
+                repeated: false,
+                suppressed_detections: 14,
+                truncated_related_ips: 15,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.accounts));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.failures));
+                b.extend(encode(&d.unattributed_failures));
+                b.extend(encode(&d.usual_level));
+                b.extend(encode(&d.history_days));
+                b.extend(encode(&d.low_per_account_share));
+                b.extend(encode(&d.prefix));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = NetworkPasswordSprayDetail {
+                accounts: 1,
+                account_list: vec![AuthAccount {
+                    name: "sample-1".into(),
+                    form: AccountForm::Sam,
+                    domain: Some("sample-3".into()),
+                    wrong_password: 4,
+                    locked: 5,
+                    unknown: 6,
+                    last: 7,
+                    correct_credential_at: Some(8),
+                    possibly_correct: true,
+                }],
+                servers: vec![AuthServer {
+                    ip: "2001:db8::1".parse().unwrap(),
+                    port: 2,
+                    protocol: AuthProtocol::Kerberos,
+                    udp: true,
+                    sensor: "sample-5".into(),
+                    failures: 6,
+                }],
+                failures: 4,
+                unattributed_failures: 5,
+                usual_level: Some(0.25),
+                history_days: 7,
+                low_per_account_share: 0.25,
+                prefix: Some("2001:db8::9".parse().unwrap()),
+                truncated_accounts: 10,
+                truncated_servers: 11,
+                basis: NetworkPasswordSprayBasis::Burst,
+                repeated: true,
+                suppressed_detections: 14,
+                truncated_related_ips: 15,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.accounts));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.failures));
+                b.extend(encode(&d.unattributed_failures));
+                b.extend(encode(&d.usual_level));
+                b.extend(encode(&d.history_days));
+                b.extend(encode(&d.low_per_account_share));
+                b.extend(encode(&d.prefix));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = NetworkPasswordGuessingDetail {
+                accounts: 1,
+                account_list: vec![],
+                servers: vec![],
+                failures: 4,
+                sources: 5,
+                locked_at: None,
+                stale: false,
+                same_password: None,
+                last_success_before: None,
+                per_hour: 0.25,
+                truncated_accounts: 11,
+                truncated_servers: 12,
+                basis: NetworkPasswordGuessingBasis::Hour,
+                repeated: false,
+                suppressed_detections: 15,
+                truncated_related_ips: 16,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.accounts));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.failures));
+                b.extend(encode(&d.sources));
+                b.extend(encode(&d.locked_at));
+                b.extend(encode(&d.stale));
+                b.extend(encode(&d.same_password));
+                b.extend(encode(&d.last_success_before));
+                b.extend(encode(&d.per_hour));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        for (same_password, repeated) in [(Some(true), true), (Some(false), false)] {
+            let d = NetworkPasswordGuessingDetail {
+                accounts: 1,
+                account_list: vec![AuthAccount {
+                    name: "sample-1".into(),
+                    form: AccountForm::Sam,
+                    domain: Some("sample-3".into()),
+                    wrong_password: 4,
+                    locked: 5,
+                    unknown: 6,
+                    last: 7,
+                    correct_credential_at: Some(8),
+                    possibly_correct: true,
+                }],
+                servers: vec![AuthServer {
+                    ip: "2001:db8::1".parse().unwrap(),
+                    port: 2,
+                    protocol: AuthProtocol::Kerberos,
+                    udp: true,
+                    sensor: "sample-5".into(),
+                    failures: 6,
+                }],
+                failures: 4,
+                sources: 5,
+                locked_at: Some(6),
+                stale: true,
+                same_password,
+                last_success_before: Some(9),
+                per_hour: 0.25,
+                truncated_accounts: 11,
+                truncated_servers: 12,
+                basis: NetworkPasswordGuessingBasis::Hour,
+                repeated,
+                suppressed_detections: 15,
+                truncated_related_ips: 16,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.accounts));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.failures));
+                b.extend(encode(&d.sources));
+                b.extend(encode(&d.locked_at));
+                b.extend(encode(&d.stale));
+                b.extend(encode(&d.same_password));
+                b.extend(encode(&d.last_success_before));
+                b.extend(encode(&d.per_hour));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = AccountEnumerationDetail {
+                names: 1,
+                unknown_names: 2,
+                existing_names: 3,
+                account_list: vec![],
+                servers: vec![],
+                usual_level: None,
+                history_days: 7,
+                prefix: None,
+                truncated_accounts: 9,
+                truncated_servers: 10,
+                basis: AccountEnumerationBasis::Hour,
+                repeated: false,
+                suppressed_detections: 13,
+                truncated_related_ips: 14,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.names));
+                b.extend(encode(&d.unknown_names));
+                b.extend(encode(&d.existing_names));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.usual_level));
+                b.extend(encode(&d.history_days));
+                b.extend(encode(&d.prefix));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = AccountEnumerationDetail {
+                names: 1,
+                unknown_names: 2,
+                existing_names: 3,
+                account_list: vec![AuthAccount {
+                    name: "sample-1".into(),
+                    form: AccountForm::Sam,
+                    domain: Some("sample-3".into()),
+                    wrong_password: 4,
+                    locked: 5,
+                    unknown: 6,
+                    last: 7,
+                    correct_credential_at: Some(8),
+                    possibly_correct: true,
+                }],
+                servers: vec![AuthServer {
+                    ip: "2001:db8::1".parse().unwrap(),
+                    port: 2,
+                    protocol: AuthProtocol::Kerberos,
+                    udp: true,
+                    sensor: "sample-5".into(),
+                    failures: 6,
+                }],
+                usual_level: Some(0.25),
+                history_days: 7,
+                prefix: Some("2001:db8::8".parse().unwrap()),
+                truncated_accounts: 9,
+                truncated_servers: 10,
+                basis: AccountEnumerationBasis::Hour,
+                repeated: true,
+                suppressed_detections: 13,
+                truncated_related_ips: 14,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.names));
+                b.extend(encode(&d.unknown_names));
+                b.extend(encode(&d.existing_names));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.usual_level));
+                b.extend(encode(&d.history_days));
+                b.extend(encode(&d.prefix));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = RequestedServiceTicket {
+                name: String::new(),
+                encryption_type: 2,
+                first: 3,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.name));
+                b.extend(encode(&d.encryption_type));
+                b.extend(encode(&d.first));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = RequestedServiceTicket {
+                name: "sample-1".into(),
+                encryption_type: 2,
+                first: 3,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.name));
+                b.extend(encode(&d.encryption_type));
+                b.extend(encode(&d.first));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = NetworkKerberoastingDetail {
+                account: String::new(),
+                realm: None,
+                services: 3,
+                service_list: vec![],
+                weak_services: 5,
+                truncated_services: 6,
+                sources: vec![],
+                servers: vec![],
+                truncated_servers: 9,
+                basis: NetworkKerberoastingBasis::WeakTickets,
+                repeated: false,
+                suppressed_detections: 12,
+                truncated_related_ips: 13,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.account));
+                b.extend(encode(&d.realm));
+                b.extend(encode(&d.services));
+                b.extend(encode(&d.service_list));
+                b.extend(encode(&d.weak_services));
+                b.extend(encode(&d.truncated_services));
+                b.extend(encode(&d.sources));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = NetworkKerberoastingDetail {
+                account: "sample-1".into(),
+                realm: Some("sample-2".into()),
+                services: 3,
+                service_list: vec![RequestedServiceTicket {
+                    name: "sample-1".into(),
+                    encryption_type: 2,
+                    first: 3,
+                }],
+                weak_services: 5,
+                truncated_services: 6,
+                sources: vec!["2001:db8::7".parse().unwrap()],
+                servers: vec![AuthServer {
+                    ip: "2001:db8::1".parse().unwrap(),
+                    port: 2,
+                    protocol: AuthProtocol::Kerberos,
+                    udp: true,
+                    sensor: "sample-5".into(),
+                    failures: 6,
+                }],
+                truncated_servers: 9,
+                basis: NetworkKerberoastingBasis::WeakTickets,
+                repeated: true,
+                suppressed_detections: 12,
+                truncated_related_ips: 13,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.account));
+                b.extend(encode(&d.realm));
+                b.extend(encode(&d.services));
+                b.extend(encode(&d.service_list));
+                b.extend(encode(&d.weak_services));
+                b.extend(encode(&d.truncated_services));
+                b.extend(encode(&d.sources));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = AsRepRoastingDetail {
+                realm: None,
+                accounts: 2,
+                account_list: vec![],
+                encryption_types: vec![],
+                servers: vec![],
+                realm_accounts: 6,
+                realm_without_preauth: 7,
+                truncated_accounts: 8,
+                truncated_servers: 9,
+                basis: AsRepRoastingBasis::Account,
+                repeated: false,
+                suppressed_detections: 12,
+                truncated_related_ips: 13,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.realm));
+                b.extend(encode(&d.accounts));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.encryption_types));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.realm_accounts));
+                b.extend(encode(&d.realm_without_preauth));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = AsRepRoastingDetail {
+                realm: Some("sample-1".into()),
+                accounts: 2,
+                account_list: vec![AuthAccount {
+                    name: "sample-1".into(),
+                    form: AccountForm::Sam,
+                    domain: Some("sample-3".into()),
+                    wrong_password: 4,
+                    locked: 5,
+                    unknown: 6,
+                    last: 7,
+                    correct_credential_at: Some(8),
+                    possibly_correct: true,
+                }],
+                encryption_types: vec![4],
+                servers: vec![AuthServer {
+                    ip: "2001:db8::1".parse().unwrap(),
+                    port: 2,
+                    protocol: AuthProtocol::Kerberos,
+                    udp: true,
+                    sensor: "sample-5".into(),
+                    failures: 6,
+                }],
+                realm_accounts: 6,
+                realm_without_preauth: 7,
+                truncated_accounts: 8,
+                truncated_servers: 9,
+                basis: AsRepRoastingBasis::Account,
+                repeated: true,
+                suppressed_detections: 12,
+                truncated_related_ips: 13,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.realm));
+                b.extend(encode(&d.accounts));
+                b.extend(encode(&d.account_list));
+                b.extend(encode(&d.encryption_types));
+                b.extend(encode(&d.servers));
+                b.extend(encode(&d.realm_accounts));
+                b.extend(encode(&d.realm_without_preauth));
+                b.extend(encode(&d.truncated_accounts));
+                b.extend(encode(&d.truncated_servers));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = LearnedRouter {
+                role: RouterRole::Router,
+                address: None,
+                mac: None,
+                duid: None,
+                dns_servers: vec![],
+                segment: SegmentRef {
+                    sensor: String::new(),
+                    input_port: String::new(),
+                    channel_vlan: None,
+                    vlan: None,
+                },
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.role));
+                b.extend(encode(&d.address));
+                b.extend(encode(&d.mac));
+                b.extend(encode(&d.duid));
+                b.extend(encode(&d.dns_servers));
+                b.extend(encode(&d.segment));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = LearnedRouter {
+                role: RouterRole::Router,
+                address: Some("2001:db8::2".parse().unwrap()),
+                mac: Some([2, 3, 4, 5, 6, 7]),
+                duid: Some(vec![4]),
+                dns_servers: vec!["2001:db8::5".parse().unwrap()],
+                segment: SegmentRef {
+                    sensor: "sample-1".into(),
+                    input_port: "sample-2".into(),
+                    channel_vlan: Some(3),
+                    vlan: Some(4),
+                },
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.role));
+                b.extend(encode(&d.address));
+                b.extend(encode(&d.mac));
+                b.extend(encode(&d.duid));
+                b.extend(encode(&d.dns_servers));
+                b.extend(encode(&d.segment));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = RogueIpv6RouterDetail {
+                role: RouterRole::Router,
+                address: None,
+                mac: None,
+                option_mac: None,
+                duid: None,
+                segments: vec![],
+                segments_total: 7,
+                prefixes: vec![],
+                dns_servers: vec![],
+                known_dns_servers: vec![],
+                managed: false,
+                other_config: false,
+                router_lifetime: None,
+                redirect_target: None,
+                senders: 15,
+                learned: vec![],
+                learned_total: 17,
+                basis: RogueIpv6RouterBasis::ToolLike,
+                repeated: false,
+                suppressed_detections: 20,
+                truncated_related_ips: 21,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.role));
+                b.extend(encode(&d.address));
+                b.extend(encode(&d.mac));
+                b.extend(encode(&d.option_mac));
+                b.extend(encode(&d.duid));
+                b.extend(encode(&d.segments));
+                b.extend(encode(&d.segments_total));
+                b.extend(encode(&d.prefixes));
+                b.extend(encode(&d.dns_servers));
+                b.extend(encode(&d.known_dns_servers));
+                b.extend(encode(&d.managed));
+                b.extend(encode(&d.other_config));
+                b.extend(encode(&d.router_lifetime));
+                b.extend(encode(&d.redirect_target));
+                b.extend(encode(&d.senders));
+                b.extend(encode(&d.learned));
+                b.extend(encode(&d.learned_total));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        for flag in 0..3 {
+            let d = RogueIpv6RouterDetail {
+                role: RouterRole::Dhcpv6Server,
+                address: Some("2001:db8::2".parse().unwrap()),
+                mac: Some([2, 3, 4, 5, 6, 7]),
+                option_mac: Some([8, 9, 10, 11, 12, 13]),
+                duid: Some(vec![5]),
+                segments: vec![SegmentRef {
+                    sensor: "sample-1".into(),
+                    input_port: "sample-2".into(),
+                    channel_vlan: Some(3),
+                    vlan: Some(4),
+                }],
+                segments_total: 7,
+                prefixes: vec![("2001:db8::".parse().unwrap(), 64)],
+                dns_servers: vec!["2001:db8::9".parse().unwrap()],
+                known_dns_servers: vec!["2001:db8::10".parse().unwrap()],
+                managed: flag == 0,
+                other_config: flag == 1,
+                router_lifetime: Some(13),
+                redirect_target: Some("2001:db8::14".parse().unwrap()),
+                senders: 15,
+                learned: vec![LearnedRouter {
+                    role: RouterRole::Router,
+                    address: Some("2001:db8::2".parse().unwrap()),
+                    mac: Some([2, 3, 4, 5, 6, 7]),
+                    duid: Some(vec![4]),
+                    dns_servers: vec!["2001:db8::5".parse().unwrap()],
+                    segment: SegmentRef {
+                        sensor: "sample-1".into(),
+                        input_port: "sample-2".into(),
+                        channel_vlan: Some(3),
+                        vlan: Some(4),
+                    },
+                }],
+                learned_total: 17,
+                basis: RogueIpv6RouterBasis::ToolLike,
+                repeated: flag == 2,
+                suppressed_detections: 20,
+                truncated_related_ips: 21,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.role));
+                b.extend(encode(&d.address));
+                b.extend(encode(&d.mac));
+                b.extend(encode(&d.option_mac));
+                b.extend(encode(&d.duid));
+                b.extend(encode(&d.segments));
+                b.extend(encode(&d.segments_total));
+                b.extend(encode(&d.prefixes));
+                b.extend(encode(&d.dns_servers));
+                b.extend(encode(&d.known_dns_servers));
+                b.extend(encode(&d.managed));
+                b.extend(encode(&d.other_config));
+                b.extend(encode(&d.router_lifetime));
+                b.extend(encode(&d.redirect_target));
+                b.extend(encode(&d.senders));
+                b.extend(encode(&d.learned));
+                b.extend(encode(&d.learned_total));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        {
+            let d = Ipv6AddressConflictDetail {
+                address: "2001:db8::1".parse().unwrap(),
+                owner_mac: None,
+                claiming_mac: [2, 3, 4, 5, 6, 7],
+                addresses: vec![],
+                addresses_total: 5,
+                claims: 6,
+                owner_claims_after: 7,
+                is_router: false,
+                is_dns_server: false,
+                override_seen: false,
+                virtual_mac: false,
+                mixed_segment: false,
+                segment: SegmentRef {
+                    sensor: String::new(),
+                    input_port: String::new(),
+                    channel_vlan: None,
+                    vlan: None,
+                },
+                basis: Ipv6AddressConflictBasis::Contested,
+                repeated: false,
+                suppressed_detections: 16,
+                truncated_related_ips: 17,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.address));
+                b.extend(encode(&d.owner_mac));
+                b.extend(encode(&d.claiming_mac));
+                b.extend(encode(&d.addresses));
+                b.extend(encode(&d.addresses_total));
+                b.extend(encode(&d.claims));
+                b.extend(encode(&d.owner_claims_after));
+                b.extend(encode(&d.is_router));
+                b.extend(encode(&d.is_dns_server));
+                b.extend(encode(&d.override_seen));
+                b.extend(encode(&d.virtual_mac));
+                b.extend(encode(&d.mixed_segment));
+                b.extend(encode(&d.segment));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        for flag in 0..6 {
+            let d = Ipv6AddressConflictDetail {
+                address: "2001:db8::1".parse().unwrap(),
+                owner_mac: Some([8, 9, 10, 11, 12, 13]),
+                claiming_mac: [2, 3, 4, 5, 6, 7],
+                addresses: vec!["2001:db8::4".parse().unwrap()],
+                addresses_total: 5,
+                claims: 6,
+                owner_claims_after: 7,
+                is_router: flag == 0,
+                is_dns_server: flag == 1,
+                override_seen: flag == 2,
+                virtual_mac: flag == 3,
+                mixed_segment: flag == 4,
+                segment: SegmentRef {
+                    sensor: "sample-1".into(),
+                    input_port: "sample-2".into(),
+                    channel_vlan: Some(3),
+                    vlan: Some(4),
+                },
+                basis: Ipv6AddressConflictBasis::Contested,
+                repeated: flag == 5,
+                suppressed_detections: 16,
+                truncated_related_ips: 17,
+            };
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let mut b = Vec::new();
+                b.extend(encode(&d.address));
+                b.extend(encode(&d.owner_mac));
+                b.extend(encode(&d.claiming_mac));
+                b.extend(encode(&d.addresses));
+                b.extend(encode(&d.addresses_total));
+                b.extend(encode(&d.claims));
+                b.extend(encode(&d.owner_claims_after));
+                b.extend(encode(&d.is_router));
+                b.extend(encode(&d.is_dns_server));
+                b.extend(encode(&d.override_seen));
+                b.extend(encode(&d.virtual_mac));
+                b.extend(encode(&d.mixed_segment));
+                b.extend(encode(&d.segment));
+                b.extend(encode(&d.basis));
+                b.extend(encode(&d.repeated));
+                b.extend(encode(&d.suppressed_detections));
+                b.extend(encode(&d.truncated_related_ips));
+                assert_eq!(encode(&d), b);
+            }
+        }
+        for (tag, d) in [
+            (0_u32, AuthProtocol::Kerberos),
+            (1_u32, AuthProtocol::LdapSimple),
+            (2_u32, AuthProtocol::LdapNtlm),
+            (3_u32, AuthProtocol::HttpNtlm),
+            (4_u32, AuthProtocol::SmbNtlm),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, AccountForm::Sam),
+            (1_u32, AccountForm::Upn),
+            (2_u32, AccountForm::Dn),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, RouterRole::Router),
+            (1_u32, RouterRole::Dhcpv6Server),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, NetworkPasswordSprayBasis::Burst),
+            (1_u32, NetworkPasswordSprayBasis::Hour),
+            (2_u32, NetworkPasswordSprayBasis::Day),
+            (3_u32, NetworkPasswordSprayBasis::Prefix),
+            (4_u32, NetworkPasswordSprayBasis::Unattributed),
+            (5_u32, NetworkPasswordSprayBasis::HighBaseline),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, NetworkPasswordGuessingBasis::Hour),
+            (1_u32, NetworkPasswordGuessingBasis::Day),
+            (2_u32, NetworkPasswordGuessingBasis::NameForms),
+            (3_u32, NetworkPasswordGuessingBasis::AllSources),
+            (4_u32, NetworkPasswordGuessingBasis::Grouped),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, AccountEnumerationBasis::Hour),
+            (1_u32, AccountEnumerationBasis::Day),
+            (2_u32, AccountEnumerationBasis::Prefix),
+            (3_u32, AccountEnumerationBasis::HighBaseline),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, NetworkKerberoastingBasis::WeakTickets),
+            (1_u32, NetworkKerberoastingBasis::NewServices),
+            (2_u32, NetworkKerberoastingBasis::NewWebAndSqlServices),
+            (3_u32, NetworkKerberoastingBasis::AccountNames),
+            (4_u32, NetworkKerberoastingBasis::TicketWithoutTgt),
+            (5_u32, NetworkKerberoastingBasis::SingleWeakTicket),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, AsRepRoastingBasis::Account),
+            (1_u32, AsRepRoastingBasis::Several),
+            (2_u32, AsRepRoastingBasis::WholeRealm),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, RogueIpv6RouterBasis::ToolLike),
+            (1_u32, RogueIpv6RouterBasis::NewDns),
+            (2_u32, RogueIpv6RouterBasis::LifetimeFlapping),
+            (3_u32, RogueIpv6RouterBasis::Unknown),
+            (4_u32, RogueIpv6RouterBasis::ContentChanged),
+            (5_u32, RogueIpv6RouterBasis::LocalOnly),
+            (6_u32, RogueIpv6RouterBasis::Redirect),
+            (7_u32, RogueIpv6RouterBasis::LateServer),
+            (8_u32, RogueIpv6RouterBasis::TwoServers),
+            (9_u32, RogueIpv6RouterBasis::Flood),
+            (10_u32, RogueIpv6RouterBasis::Learned),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+        for (tag, d) in [
+            (0_u32, Ipv6AddressConflictBasis::Contested),
+            (1_u32, Ipv6AddressConflictBasis::Alternating),
+            (2_u32, Ipv6AddressConflictBasis::Taken),
+            (3_u32, Ipv6AddressConflictBasis::ManyClaimants),
+            (4_u32, Ipv6AddressConflictBasis::AddressDenial),
+        ] {
+            schema_round_trip(&d);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&d), encode(&tag));
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+    }
+
+    #[test]
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[allow(clippy::too_many_lines)] // Covers each model's basis independently.
+    fn all_account_ipv6_bases_round_trip_in_their_details() {
+        {
+            let template = crate::test::detection_events()
+                .into_iter()
+                .find(|e| e.detection_model == DetectionModel::NetworkPasswordSpray)
+                .unwrap()
+                .detail;
+            for basis in [
+                NetworkPasswordSprayBasis::Burst,
+                NetworkPasswordSprayBasis::Hour,
+                NetworkPasswordSprayBasis::Day,
+                NetworkPasswordSprayBasis::Prefix,
+                NetworkPasswordSprayBasis::Unattributed,
+                NetworkPasswordSprayBasis::HighBaseline,
+            ] {
+                let mut detail = template.clone();
+                if let Detail::NetworkPasswordSpray(d) = &mut detail {
+                    d.basis = basis;
+                }
+                let json = serde_json::to_string(&detail).unwrap();
+                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+                #[cfg(any(feature = "client", feature = "server"))]
+                assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            }
+        }
+        {
+            let template = crate::test::detection_events()
+                .into_iter()
+                .find(|e| e.detection_model == DetectionModel::NetworkPasswordGuessing)
+                .unwrap()
+                .detail;
+            for basis in [
+                NetworkPasswordGuessingBasis::Hour,
+                NetworkPasswordGuessingBasis::Day,
+                NetworkPasswordGuessingBasis::NameForms,
+                NetworkPasswordGuessingBasis::AllSources,
+                NetworkPasswordGuessingBasis::Grouped,
+            ] {
+                let mut detail = template.clone();
+                if let Detail::NetworkPasswordGuessing(d) = &mut detail {
+                    d.basis = basis;
+                }
+                let json = serde_json::to_string(&detail).unwrap();
+                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+                #[cfg(any(feature = "client", feature = "server"))]
+                assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            }
+        }
+        {
+            let template = crate::test::detection_events()
+                .into_iter()
+                .find(|e| e.detection_model == DetectionModel::AccountEnumeration)
+                .unwrap()
+                .detail;
+            for basis in [
+                AccountEnumerationBasis::Hour,
+                AccountEnumerationBasis::Day,
+                AccountEnumerationBasis::Prefix,
+                AccountEnumerationBasis::HighBaseline,
+            ] {
+                let mut detail = template.clone();
+                if let Detail::AccountEnumeration(d) = &mut detail {
+                    d.basis = basis;
+                }
+                let json = serde_json::to_string(&detail).unwrap();
+                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+                #[cfg(any(feature = "client", feature = "server"))]
+                assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            }
+        }
+        {
+            let template = crate::test::detection_events()
+                .into_iter()
+                .find(|e| e.detection_model == DetectionModel::NetworkKerberoasting)
+                .unwrap()
+                .detail;
+            for basis in [
+                NetworkKerberoastingBasis::WeakTickets,
+                NetworkKerberoastingBasis::NewServices,
+                NetworkKerberoastingBasis::NewWebAndSqlServices,
+                NetworkKerberoastingBasis::AccountNames,
+                NetworkKerberoastingBasis::TicketWithoutTgt,
+                NetworkKerberoastingBasis::SingleWeakTicket,
+            ] {
+                let mut detail = template.clone();
+                if let Detail::NetworkKerberoasting(d) = &mut detail {
+                    d.basis = basis;
+                }
+                let json = serde_json::to_string(&detail).unwrap();
+                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+                #[cfg(any(feature = "client", feature = "server"))]
+                assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            }
+        }
+        {
+            let template = crate::test::detection_events()
+                .into_iter()
+                .find(|e| e.detection_model == DetectionModel::AsRepRoasting)
+                .unwrap()
+                .detail;
+            for basis in [
+                AsRepRoastingBasis::Account,
+                AsRepRoastingBasis::Several,
+                AsRepRoastingBasis::WholeRealm,
+            ] {
+                let mut detail = template.clone();
+                if let Detail::AsRepRoasting(d) = &mut detail {
+                    d.basis = basis;
+                }
+                let json = serde_json::to_string(&detail).unwrap();
+                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+                #[cfg(any(feature = "client", feature = "server"))]
+                assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            }
+        }
+        {
+            let template = crate::test::detection_events()
+                .into_iter()
+                .find(|e| e.detection_model == DetectionModel::RogueIpv6Router)
+                .unwrap()
+                .detail;
+            for basis in [
+                RogueIpv6RouterBasis::ToolLike,
+                RogueIpv6RouterBasis::NewDns,
+                RogueIpv6RouterBasis::LifetimeFlapping,
+                RogueIpv6RouterBasis::Unknown,
+                RogueIpv6RouterBasis::ContentChanged,
+                RogueIpv6RouterBasis::LocalOnly,
+                RogueIpv6RouterBasis::Redirect,
+                RogueIpv6RouterBasis::LateServer,
+                RogueIpv6RouterBasis::TwoServers,
+                RogueIpv6RouterBasis::Flood,
+                RogueIpv6RouterBasis::Learned,
+            ] {
+                let mut detail = template.clone();
+                if let Detail::RogueIpv6Router(d) = &mut detail {
+                    d.basis = basis;
+                }
+                let json = serde_json::to_string(&detail).unwrap();
+                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+                #[cfg(any(feature = "client", feature = "server"))]
+                assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            }
+        }
+        {
+            let template = crate::test::detection_events()
+                .into_iter()
+                .find(|e| e.detection_model == DetectionModel::Ipv6AddressConflict)
+                .unwrap()
+                .detail;
+            for basis in [
+                Ipv6AddressConflictBasis::Contested,
+                Ipv6AddressConflictBasis::Alternating,
+                Ipv6AddressConflictBasis::Taken,
+                Ipv6AddressConflictBasis::ManyClaimants,
+                Ipv6AddressConflictBasis::AddressDenial,
+            ] {
+                let mut detail = template.clone();
+                if let Detail::Ipv6AddressConflict(d) = &mut detail {
+                    d.basis = basis;
+                }
+                let json = serde_json::to_string(&detail).unwrap();
+                assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+                #[cfg(any(feature = "client", feature = "server"))]
+                assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+            }
+        }
+    }
+    #[test]
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn account_ipv6_list_limits_remain_producer_obligations() {
+        let events = crate::test::detection_events()
+            .into_iter()
+            .filter(|event| u32::from(event.detection_model) >= 58);
+        let mut checked = 0;
+        for mut event in events {
+            match &mut event.detail {
+                Detail::NetworkPasswordSpray(d) => {
+                    d.account_list
+                        .resize(65, d.account_list.first().unwrap().clone());
+                    d.servers.resize(65, d.servers.first().unwrap().clone());
+                }
+                Detail::NetworkPasswordGuessing(d) => {
+                    d.account_list
+                        .resize(65, d.account_list.first().unwrap().clone());
+                    d.servers.resize(65, d.servers.first().unwrap().clone());
+                }
+                Detail::AccountEnumeration(d) => {
+                    d.account_list
+                        .resize(65, d.account_list.first().unwrap().clone());
+                    d.servers.resize(65, d.servers.first().unwrap().clone());
+                }
+                Detail::NetworkKerberoasting(d) => {
+                    d.service_list
+                        .resize(65, d.service_list.first().unwrap().clone());
+                    d.sources.resize(65, *d.sources.first().unwrap());
+                    d.servers.resize(65, d.servers.first().unwrap().clone());
+                }
+                Detail::AsRepRoasting(d) => {
+                    d.account_list
+                        .resize(65, d.account_list.first().unwrap().clone());
+                    d.servers.resize(65, d.servers.first().unwrap().clone());
+                }
+                Detail::RogueIpv6Router(d) => {
+                    d.segments.resize(65, d.segments.first().unwrap().clone());
+                    d.dns_servers.resize(65, *d.dns_servers.first().unwrap());
+                    d.learned.resize(
+                        257,
+                        LearnedRouter {
+                            role: d.role,
+                            address: d.address,
+                            mac: d.mac,
+                            duid: d.duid.clone(),
+                            dns_servers: d.dns_servers.clone(),
+                            segment: d.segments.first().unwrap().clone(),
+                        },
+                    );
+                }
+                Detail::Ipv6AddressConflict(d) => {
+                    d.addresses.resize(65, d.address);
+                }
+                _ => unreachable!("only the seven new models are selected"),
+            }
+            assert_eq!(event.validate(), Ok(()), "{:?}", event.detection_model);
+            checked += 1;
+        }
+        assert_eq!(checked, 7);
+    }
+
+    #[test]
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[allow(clippy::too_many_lines)] // Every model uses each forbidden target and its wire tag.
+    fn account_ipv6_targets_and_number_gap() {
+        assert!(serde_json::from_str::<DetectionModel>("9").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("65").is_err());
+        #[cfg(any(feature = "client", feature = "server"))]
+        for n in [9_u32, 65] {
+            assert!(
+                bincode::serde::decode_from_slice::<DetectionModel, _>(
+                    &encode(&n),
+                    bincode::config::standard()
+                )
+                .is_err()
+            );
+        }
+        #[cfg(any(feature = "client", feature = "server"))]
+        {
+            let mut tags: Vec<_> = crate::test::detection_events()
+                .iter()
+                .map(|e| encode(&e.detail)[0])
+                .collect();
+            tags.sort_unstable();
+            tags.dedup();
+            assert_eq!(tags, (0..64).collect::<Vec<u8>>());
+        }
+        let events: Vec<_> = crate::test::detection_events()
+            .into_iter()
+            .filter(|e| u32::from(e.detection_model) >= 58)
+            .collect();
+        assert_eq!(events.len(), 7);
+        for (i, mut event) in events.into_iter().enumerate() {
+            assert_eq!(event.validate(), Ok(()));
+            assert_eq!(
+                u32::from(event.detection_model),
+                58 + u32::try_from(i).unwrap()
+            );
+            assert_eq!(event.detail.time_series_id(), None);
+            let json = serde_json::to_string(&event.detail).unwrap();
+            assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), event.detail);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(
+                encode(&event.detail).first(),
+                Some(&u8::try_from(57 + i).unwrap())
+            );
+            let mut endpoint_raw = crate::test::detection_events()
+                .into_iter()
+                .find(|candidate| {
+                    matches!(&candidate.target, Target::RawEvent { body, .. }
+                        if raw_event_body_endpoint(body).is_some())
+                })
+                .unwrap();
+            endpoint_raw.detection_model = event.detection_model;
+            endpoint_raw.detail = event.detail.clone();
+            endpoint_raw.sensor = Some("sensor-1".into());
+            assert_eq!(endpoint_raw.validate().unwrap_err().rule(), 12);
+            if let Target::RawEvent { body, .. } = &endpoint_raw.target {
+                endpoint_raw.sensor = Some(
+                    raw_event_body_endpoint(body)
+                        .unwrap()
+                        .endpoint_id
+                        .to_string(),
+                );
+            }
+            assert_eq!(endpoint_raw.validate().unwrap_err().rule(), 15);
+            let targets = [
+                subject(cluster()).target,
+                subject(PrimarySubject::Sensor).target,
+                subject(PrimarySubject::Network {
+                    customer: 1,
+                    name: "network".into(),
+                    role: ThreatRole::Target,
+                })
+                .target,
+                Target::Subject {
+                    primary: PrimarySubject::Endpoint {
+                        endpoint_id: Uuid::nil(),
+                        ips: vec![],
+                        default_route_ip: None,
+                        net_state_source: NetStateSource::Observed,
+                        role: ThreatRole::Target,
+                    },
+                    related_ips: vec![],
+                    window: TimeWindow {
+                        start: event.time,
+                        end: event.time,
+                    },
+                },
+                Target::RawEvent {
+                    time: event.time,
+                    body: conn(),
+                },
+            ];
+            for target in targets {
+                event.raw_event_kind = if matches!(target, Target::RawEvent { .. }) {
+                    RawEventKind::Conn
+                } else {
+                    RawEventKind::Kerberos
+                };
+                event.sensor = if matches!(
+                    target,
+                    Target::Subject {
+                        primary: PrimarySubject::Endpoint { .. },
+                        ..
+                    }
+                ) {
+                    Some(Uuid::nil().to_string())
+                } else {
+                    Some("sensor-1".into())
+                };
+                event.target = target;
+                assert_eq!(event.validate().unwrap_err().rule(), 15);
+                event.score = f64::NAN;
+                assert_eq!(event.validate().unwrap_err().rule(), 6);
+                event.score = 0.5;
+                if matches!(
+                    event.target,
+                    Target::Subject {
+                        primary: PrimarySubject::Endpoint { .. },
+                        ..
+                    }
+                ) {
+                    // A mismatched endpoint sensor must fail before the host-only rule.
+                    event.sensor = Some("sensor-1".into());
+                    assert_eq!(event.validate().unwrap_err().rule(), 11);
+                }
+            }
+        }
+        for (kind, n) in [(RawEventKind::Dhcpv6, 75_u32), (RawEventKind::Ndp, 77)] {
+            assert_eq!(u32::from(kind), n);
+            assert_eq!(RawEventKind::try_from(n).unwrap(), kind);
+            assert!(!kind.is_host_kind());
+            assert_eq!(serde_json::to_string(&kind).unwrap(), n.to_string());
+            assert_eq!(
+                serde_json::from_str::<RawEventKind>(&n.to_string()).unwrap(),
+                kind
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                assert_eq!(encode(&kind), encode(&n));
+                assert_eq!(decode::<RawEventKind>(&encode(&n)), kind);
             }
         }
     }

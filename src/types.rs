@@ -51,29 +51,34 @@ pub use self::dai_host::{
     DaiHostTableId, DaiHostTicket, DaiHostTimeRange, DaiHostUserRow, HostAccountName,
 };
 pub use self::detection::{
-    ArpDhcpLease, ArpDhcpMismatchDetail, ClusterInflowSurgeDetail, ClusterNoveltyDetail,
-    ClusterShape, CryptocurrencyMiningPoolDetail, CustomerFirstSeenBinaryDetail, DayTotal,
-    DefenderAlertDetail, Destination, DestinationNameSource, Detail, DetectionEvent,
-    DetectionEventError, DetectionModel, DetectionOrigin, DeviatingSlot, DeviationBasis,
-    DeviationHistory, DeviceHistory, EmergingPatternDetail, EndpointRole,
-    EndpointTelemetryGapDetail, EndpointVerdictDetail, EndpointVerdictRuleDetail,
-    ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, HostLogonBruteForceDetail,
-    HostStateChange, HostStateChangeDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail,
-    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, ListedAddressLogonDetail,
-    ListedLogonSource, LogonCount, LogonKind, LogonsByKind, MAX_OTHER_IPS, MAX_RELATED_IPS,
-    MAX_REPRESENTATIVES, MultiHostPortScanDetail, OutboundTransferDetail, PasswordSprayDetail,
-    PasswordSpraySuccess, PatternColumn, PatternValue, PeriodicConnectionsDetail, PortScanDetail,
-    PrimarySubject, RdpBruteForceDetail, RelatedIp, RemoteAction, RemoteAdminChannel,
-    RemoteAdminDetail, RemoteInterface, RemoteOperation, RepeatedHttpSessionsDetail,
-    RepeatedOutlierDetail, RepresentativeEvent, RequestedService, RoastedAccountLogonDetail,
-    RogueDhcpServerDetail, ScenarioGroupBy, ScenarioMatchDetail, ScenarioMatchViolation,
-    ScenarioMethod, ServiceBurst, SignatureMatchDetail, SignatureSource, SlotDeviation,
-    SourceConcentratedOutlierDetail, Target, ThreatRole, TicketRequester,
-    TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
-    TransferBasis, UnusualDestinationPatternDetail, WatchlistMatchDetail,
-    WindowClusterNoveltyDetail, WindowClusterShiftDetail, WindowOutlierDetail,
-    WindowOutlierViolation, YaraMatchedRule, YaraMatchedString, YaraRulesByAuthor,
-    YaraSignatureDetail,
+    AccountEnumerationBasis, AccountEnumerationDetail, AccountForm, ArpDhcpLease,
+    ArpDhcpMismatchDetail, AsRepRoastingBasis, AsRepRoastingDetail, AuthAccount, AuthProtocol,
+    AuthServer, ClusterInflowSurgeDetail, ClusterNoveltyDetail, ClusterShape,
+    CryptocurrencyMiningPoolDetail, CustomerFirstSeenBinaryDetail, DayTotal, DefenderAlertDetail,
+    Destination, DestinationNameSource, Detail, DetectionEvent, DetectionEventError,
+    DetectionModel, DetectionOrigin, DeviatingSlot, DeviationBasis, DeviationHistory,
+    DeviceHistory, EmergingPatternDetail, EndpointRole, EndpointTelemetryGapDetail,
+    EndpointVerdictDetail, EndpointVerdictRuleDetail, ExternalDdosDetail, FarOutlierDetail,
+    FtpBruteForceDetail, HostLogonBruteForceDetail, HostStateChange, HostStateChangeDetail,
+    IndicatorContext, IndicatorKind, IndicatorMatchDetail, Ipv6AddressConflictBasis,
+    Ipv6AddressConflictDetail, KerberoastingDetail, LabelDbMatchDetail, LearnedRouter,
+    ListedAddressLogonDetail, ListedLogonSource, LogonCount, LogonKind, LogonsByKind,
+    MAX_OTHER_IPS, MAX_RELATED_IPS, MAX_REPRESENTATIVES, MultiHostPortScanDetail,
+    NetworkKerberoastingBasis, NetworkKerberoastingDetail, NetworkPasswordGuessingBasis,
+    NetworkPasswordGuessingDetail, NetworkPasswordSprayBasis, NetworkPasswordSprayDetail,
+    OutboundTransferDetail, PasswordSprayDetail, PasswordSpraySuccess, PatternColumn, PatternValue,
+    PeriodicConnectionsDetail, PortScanDetail, PrimarySubject, RdpBruteForceDetail, RelatedIp,
+    RemoteAction, RemoteAdminChannel, RemoteAdminDetail, RemoteInterface, RemoteOperation,
+    RepeatedHttpSessionsDetail, RepeatedOutlierDetail, RepresentativeEvent, RequestedService,
+    RequestedServiceTicket, RoastedAccountLogonDetail, RogueDhcpServerDetail, RogueIpv6RouterBasis,
+    RogueIpv6RouterDetail, RouterRole, ScenarioGroupBy, ScenarioMatchDetail,
+    ScenarioMatchViolation, ScenarioMethod, SegmentRef, ServiceBurst, SignatureMatchDetail,
+    SignatureSource, SlotDeviation, SourceConcentratedOutlierDetail, Target, ThreatRole,
+    TicketRequester, TimeOfWeekDeviationDetail, TimeSeriesDetailViolation,
+    TimeSeriesFirstSeenDetail, TimeWindow, TransferBasis, UnusualDestinationPatternDetail,
+    WatchlistMatchDetail, WindowClusterNoveltyDetail, WindowClusterShiftDetail,
+    WindowOutlierDetail, WindowOutlierViolation, YaraMatchedRule, YaraMatchedString,
+    YaraRulesByAuthor, YaraSignatureDetail,
 };
 pub use self::network_series::{decode_network_series, encode_network_series};
 pub use self::occupancy::{
@@ -1431,6 +1436,10 @@ pub enum RawEventKind {
 
     // Network kinds appended after the existing variants.
     Arp = 70,
+    /// `DHCPv6` traffic; no [`RawEventBody`] is carried.
+    Dhcpv6 = 75,
+    /// IPv6 neighbor discovery traffic; no [`RawEventBody`] is carried.
+    Ndp = 77,
 
     // Endpoint kinds added in giganto-client 0.35.0.
     SysmonServiceStateChange = 34,
@@ -1507,8 +1516,8 @@ impl RawEventKind {
 }
 
 /// The body of a raw event, one variant per [`RawEventKind`] other than
-/// [`RawEventKind::HostState`], holding the [`raw_event`] struct of the same
-/// name.
+/// [`RawEventKind::HostState`], [`RawEventKind::Dhcpv6`] and
+/// [`RawEventKind::Ndp`], holding the [`raw_event`] struct of the same name.
 ///
 /// A host state has no body here: it is never a [`Target::RawEvent`], only
 /// the `raw_event_kind` of a [`DetectionModel::HostStateChange`] detection.
@@ -7656,7 +7665,7 @@ mod host_kind_tests {
         let kinds = (0..=u32::from(u16::MAX))
             .filter_map(|n| RawEventKind::try_from(n).ok())
             .collect::<Vec<_>>();
-        assert_eq!(kinds.len(), 57);
+        assert_eq!(kinds.len(), 59);
         assert_eq!(kinds.iter().filter(|k| k.is_host_kind()).count(), 34);
         assert!(RawEventKind::HostState.is_host_kind());
         for kind in kinds {

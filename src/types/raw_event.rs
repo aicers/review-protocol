@@ -1,5 +1,7 @@
 //! Raw event bodies, one per [`RawEventKind`](super::RawEventKind) other than
-//! [`RawEventKind::HostState`](super::RawEventKind::HostState), which has none.
+//! [`RawEventKind::HostState`](super::RawEventKind::HostState),
+//! [`RawEventKind::Dhcpv6`](super::RawEventKind::Dhcpv6) and
+//! [`RawEventKind::Ndp`](super::RawEventKind::Ndp), which have none.
 //!
 //! Each struct copies, field for field, the ingest struct of the same kind
 //! in giganto-client (from the modules `network`, `sysmon`, `netflow`,
@@ -2875,7 +2877,7 @@ pub(super) mod tests {
     const MACOS_PARENT_COMMAND_LINE: &str = "zsh -c 'login --token macos-parent-secret'";
 
     /// The kinds and numbers the schema commits to.
-    const TABLE: [(RawEventKind, u32); 57] = [
+    const TABLE: [(RawEventKind, u32); 59] = [
         (RawEventKind::Conn, 0),
         (RawEventKind::Dns, 1),
         (RawEventKind::Http, 3),
@@ -2920,6 +2922,8 @@ pub(super) mod tests {
         (RawEventKind::Netflow5, 60),
         (RawEventKind::Netflow9, 61),
         (RawEventKind::Arp, 70),
+        (RawEventKind::Dhcpv6, 75),
+        (RawEventKind::Ndp, 77),
         (RawEventKind::WindowsEventLog, 80),
         (RawEventKind::Journald, 81),
         (RawEventKind::Auditd, 82),
@@ -3248,7 +3252,7 @@ pub(super) mod tests {
     #[test]
     fn kinds_exist_in_giganto_client_with_same_number_and_name() {
         let kinds = scanned_kinds();
-        assert_eq!(kinds.len(), 57);
+        assert_eq!(kinds.len(), 59);
         assert!(kinds.contains(&RawEventKind::HostState));
         for kind in kinds {
             let number = u32::from(kind);
@@ -7199,7 +7203,7 @@ mod bincode_tests {
         assert_eq!(encode(&RawEventKind::HostState), [83]);
         assert_eq!(decode::<RawEventKind>(&[83]), RawEventKind::HostState);
         let kinds = all_kinds();
-        assert_eq!(kinds.len(), 57);
+        assert_eq!(kinds.len(), 59);
         for (kind, number) in NEW_KINDS {
             let bytes = encode(&number);
             assert_eq!(encode(&kind), bytes, "{kind:?}");
@@ -7633,10 +7637,15 @@ mod bincode_tests {
         let mut covered: Vec<RawEventKind> = bodies.iter().map(kind_of).collect();
         covered.sort_unstable_by_key(|kind| u32::from(*kind));
         covered.dedup();
-        // `HostState` is the one kind with no body.
+        // These kinds have no body.
         let mut kinds = all_kinds();
-        kinds.retain(|kind| *kind != RawEventKind::HostState);
-        assert_eq!(covered, kinds, "one body per kind other than HostState");
+        kinds.retain(|kind| {
+            !matches!(
+                kind,
+                RawEventKind::HostState | RawEventKind::Dhcpv6 | RawEventKind::Ndp
+            )
+        });
+        assert_eq!(covered, kinds, "one body per kind with a body");
         assert_eq!(bodies.len(), covered.len());
 
         for body in bodies_with_and_without_endpoint()
