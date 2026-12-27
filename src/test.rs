@@ -5429,7 +5429,7 @@ fn account_ipv6_detection_events() -> Vec<crate::types::DetectionEvent> {
         }),
         Detail::RogueIpv6Router(RogueIpv6RouterDetail {
             role: RouterRole::Router,
-            address: Some("2001:db8::1".parse().unwrap()),
+            address: Some("fe80::1".parse().unwrap()),
             mac: Some([2, 3, 4, 5, 6, 7]),
             option_mac: Some([2, 3, 4, 5, 6, 7]),
             duid: None,
@@ -5498,9 +5498,13 @@ fn account_ipv6_detection_events() -> Vec<crate::types::DetectionEvent> {
             }),
             target: Target::Subject {
                 primary: PrimarySubject::Host {
-                    ip: if i == 3 { "2001:db8::7" } else { "2001:db8::1" }
-                        .parse()
-                        .unwrap(),
+                    ip: match i {
+                        3 => "2001:db8::7",
+                        5 => "fe80::1",
+                        _ => "2001:db8::1",
+                    }
+                    .parse()
+                    .unwrap(),
                     role: if i == 6 {
                         ThreatRole::Target
                     } else {

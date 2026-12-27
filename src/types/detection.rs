@@ -13237,7 +13237,7 @@ mod account_ipv6_tests {
                 assert_eq!(encode(&d), b);
             }
         }
-        {
+        for (same_password, repeated) in [(Some(true), true), (Some(false), false)] {
             let d = NetworkPasswordGuessingDetail {
                 accounts: 1,
                 account_list: vec![AuthAccount {
@@ -13263,13 +13263,13 @@ mod account_ipv6_tests {
                 sources: 5,
                 locked_at: Some(6),
                 stale: true,
-                same_password: Some(true),
+                same_password,
                 last_success_before: Some(9),
                 per_hour: 0.25,
                 truncated_accounts: 11,
                 truncated_servers: 12,
                 basis: NetworkPasswordGuessingBasis::Hour,
-                repeated: true,
+                repeated,
                 suppressed_detections: 15,
                 truncated_related_ips: 16,
             };
@@ -13701,7 +13701,7 @@ mod account_ipv6_tests {
         }
         for flag in 0..3 {
             let d = RogueIpv6RouterDetail {
-                role: RouterRole::Router,
+                role: RouterRole::Dhcpv6Server,
                 address: Some("2001:db8::2".parse().unwrap()),
                 mac: Some([2, 3, 4, 5, 6, 7]),
                 option_mac: Some([8, 9, 10, 11, 12, 13]),
