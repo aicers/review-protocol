@@ -72,7 +72,8 @@ pub use self::detection::{
     TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
     TransferBasis, UnusualDestinationPatternDetail, WatchlistMatchDetail,
     WindowClusterNoveltyDetail, WindowClusterShiftDetail, WindowOutlierDetail,
-    WindowOutlierViolation,
+    WindowOutlierViolation, YaraMatchedRule, YaraMatchedString, YaraRulesByAuthor,
+    YaraSignatureDetail,
 };
 pub use self::network_series::{decode_network_series, encode_network_series};
 pub use self::occupancy::{
@@ -675,6 +676,9 @@ pub struct SignatureStatusReport {
     pub indicator_lists: Vec<LoadedIndicatorList>,
     /// The `SignatureRules` revision whose snapshot is published and in use.
     /// `None` before the engine publishes its first snapshot.
+    /// YARA-Forge rules are prepared and published separately: this revision
+    /// can advance while they are being prepared or after loading failed.
+    /// Their state is in the source's entry in `loaded`.
     pub applied_revision: Option<u64>,
     /// Cumulative counts while the customer first-seen binary model is enabled;
     /// `None` while disabled. `REview` never acknowledges or resets these counts.
@@ -700,6 +704,37 @@ pub struct SignatureStatusReport {
     /// The script content endpoints sent only in part or not at all.
     /// `None` until the engine has counted its first AMSI record.
     pub script_content: Option<ScriptContentStatus>,
+    /// YARA scan totals since engine start; `None` while the model is disabled.
+    pub yara: Option<YaraScanStatus>,
+}
+
+/// YARA scan totals since engine start, continuing across configuration reloads.
+///
+/// The manager never acknowledges or resets these counts. Producers send at
+/// most 16 `affected` entries, none with a zero sum. An engine retains sums
+/// for a limited number of endpoints: `affected_others.0` counts only those
+/// retained endpoints outside `affected`, while `affected_others.1` totals
+/// all endpoints outside `affected`. These duties are not checked here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YaraScanStatus {
+    /// Content scanned to the end, also when only its start was sent.
+    pub scanned: u64,
+    /// Content dropped because the scan queue was full.
+    pub dropped_queue_full: u64,
+    /// Content dropped because scanning took too long.
+    pub dropped_timeout: u64,
+    /// Content dropped when the engine reloaded its configuration.
+    pub dropped_reload: u64,
+    /// Content dropped because the scan failed for another reason.
+    pub dropped_error: u64,
+    /// Detections withheld by the limit for one endpoint.
+    pub detections_over_cap: u64,
+    /// Endpoints with the largest sums of the counts above other than
+    /// `scanned`, with that sum, the largest first.
+    pub affected: Vec<(Uuid, u64)>,
+    /// The number of other tracked endpoints with such a sum, and the total
+    /// for all other endpoints.
+    pub affected_others: (u64, u64),
 }
 
 /// The records one queue of an engine dropped because it was full.
@@ -6878,7 +6913,11 @@ mod tests {
                 let mut expected = vec![0; 11];
                 expected.extend(
                     bincode::serde::encode_to_vec(
-                        (&report.dropped_records, &report.script_content),
+                        (
+                            &report.dropped_records,
+                            &report.script_content,
+                            &report.yara,
+                        ),
                         config,
                     )
                     .unwrap(),
@@ -6974,7 +7013,7 @@ mod tests {
             report.first_seen_binary = status;
             let mut expected = vec![0; 6];
             expected.extend(suffix);
-            expected.extend([0, 0, 0, 0, 0]);
+            expected.extend([0, 0, 0, 0, 0, 0]);
             let config = bincode::config::standard();
             assert_eq!(
                 bincode::serde::encode_to_vec(&report, config).unwrap(),
@@ -7084,6 +7123,7 @@ mod tests {
                     &report.roasted_account_logon,
                     &report.dropped_records,
                     &report.script_content,
+                    &report.yara,
                 ))
             );
             let (decoded, used): (super::SignatureStatusReport, usize) =
@@ -7648,7 +7688,7 @@ mod credential_status_tests {
             } else {
                 expected.extend([0, 0, 0]);
             }
-            expected.extend([0, 0]);
+            expected.extend([0, 0, 0]);
             let config = bincode::config::standard();
             assert_eq!(
                 bincode::serde::encode_to_vec(&report, config).expect("valid test fixture"),
