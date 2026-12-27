@@ -1275,6 +1275,152 @@ fn emerging_pattern_event() -> crate::types::DetectionEvent {
     }
 }
 
+/// Returns host detections built per the six models' producer contracts.
+#[allow(clippy::too_many_lines)] // Six complete synthetic events in model order.
+fn connection_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use crate::types::{
+        Destination, DestinationNameSource, Detail, DetectionEvent, EndpointRole, EventCategory,
+        OutboundTransferDetail, PeriodicConnectionsDetail, PrimarySubject, RawEventKind, RelatedIp,
+        RemoteAction, RemoteAdminChannel, RemoteAdminDetail, RemoteInterface, RemoteOperation,
+        Target, ThreatRole, TimeWindow, TransferBasis,
+    };
+    let details = {
+        let periodic = PeriodicConnectionsDetail {
+            destination: Destination {
+                name: "example.com".into(),
+                name_source: DestinationNameSource::Tls,
+                ports: vec![443],
+                internal_hosts: 3,
+                internal_share: 0.25,
+                first_seen: -1,
+            },
+            port: 443,
+            proto: 6,
+            check_ins: 4,
+            median_interval_secs: 30.5,
+            dispersion: 0.1,
+            median_sent_bytes: 50,
+            sent_dispersion: 0.2,
+            active_hours: 1,
+            unanswered_share: 0.25,
+            other_hosts: 2,
+            repeated: true,
+            suppressed_detections: 3,
+            truncated_related_ips: 0,
+        };
+        let outbound = OutboundTransferDetail {
+            basis: TransferBasis::Week,
+            destination: Destination {
+                name: "example.com".into(),
+                name_source: DestinationNameSource::Tls,
+                ports: vec![443],
+                internal_hosts: 3,
+                internal_share: 0.25,
+                first_seen: -1,
+            },
+            sent_bytes: 1234,
+            received_bytes: 234,
+            daily_sent: vec![(0, 1234)],
+            previous_daily_max: 100,
+            host_daily_max: 200,
+            other_uploading_hosts: 3,
+            host_first_seen: -2,
+            repeated: false,
+            suppressed_detections: 4,
+            truncated_related_ips: 0,
+        };
+        let remote = RemoteAdminDetail {
+            channels: vec![RemoteAdminChannel::RemoteExecution],
+            ports: vec![135],
+            operations: vec![RemoteOperation {
+                interface: RemoteInterface::ServiceControl,
+                opnum: 12,
+                action: RemoteAction::Create,
+                technique: "T1569.002".into(),
+            }],
+            new_targets: 3,
+            usual_targets: 4,
+            previous_max: 2,
+            source_first_seen: -3,
+            target_limit_reached: true,
+            repeated: true,
+            suppressed_detections: 5,
+            truncated_related_ips: 0,
+        };
+        let mut upload = outbound.clone();
+        upload.basis = TransferBasis::Day;
+        upload.daily_sent.clear();
+        upload.destination.name = "203.0.113.0/24".into();
+        upload.destination.name_source = DestinationNameSource::None;
+        vec![
+            Detail::PeriodicConnections(periodic),
+            Detail::LargeOutboundTransfer(outbound),
+            Detail::NewDestinationUpload(upload),
+            Detail::RemoteExecutionFirstSeen(remote.clone()),
+            Detail::RemoteAdminFirstSeen(RemoteAdminDetail {
+                channels: vec![RemoteAdminChannel::Ssh],
+                operations: vec![],
+                ports: vec![22],
+                ..remote.clone()
+            }),
+            Detail::RemoteAdminFanOut(remote),
+        ]
+    };
+    let at = |nanos: i64| {
+        jiff::Timestamp::from_nanosecond(i128::from(nanos)).expect("the timestamp is in range")
+    };
+    let end = at(604_800_000_000_000);
+    details
+        .into_iter()
+        .enumerate()
+        .map(|(index, detail)| DetectionEvent {
+            time: end,
+            sensor: Some("sensor-1".into()),
+            detection_model: detail.detection_model(),
+            raw_event_kind: if index == 3 || index == 5 {
+                RawEventKind::DceRpc
+            } else {
+                RawEventKind::Conn
+            },
+            category: Some(if index == 0 {
+                EventCategory::CommandAndControl
+            } else if index < 3 {
+                EventCategory::Exfiltration
+            } else {
+                EventCategory::LateralMovement
+            }),
+            target: Target::Subject {
+                primary: PrimarySubject::Host {
+                    ip: "192.0.2.1".parse().expect("valid source IP"),
+                    role: ThreatRole::Actor,
+                },
+                related_ips: vec![RelatedIp {
+                    ip: if index < 3 {
+                        "203.0.113.1"
+                    } else {
+                        "192.0.2.2"
+                    }
+                    .parse()
+                    .expect("valid destination IP"),
+                    role: EndpointRole::Destination,
+                }],
+                window: TimeWindow {
+                    start: at(match index {
+                        0 => 604_708_500_000_000,
+                        1 | 2 => 518_400_000_000_000,
+                        _ => 604_740_000_000_000,
+                    }),
+                    end,
+                },
+            },
+            score: 0.75,
+            detail,
+            origin: None,
+            site: Some("seoul".into()),
+        })
+        .collect()
+}
+
 /// Returns a `TimeOfWeekDeviation` event about a customer network, built per
 /// the model's producer contract as an engine sends it: the day total of a
 /// series that counts sessions decided the score, and no slot deviated.
@@ -4765,150 +4911,3 @@ mod packet;
 mod sensor;
 #[cfg(all(test, feature = "client", feature = "server"))]
 mod server_operations;
-
-/// Returns host detections built per the six models' producer contracts.
-#[allow(clippy::too_many_lines)] // Six complete synthetic events in model order.
-fn connection_detection_events() -> Vec<crate::types::DetectionEvent> {
-    use crate::types::{
-        Destination, DestinationNameSource, Detail, DetectionEvent, EndpointRole, EventCategory,
-        OutboundTransferDetail, PeriodicConnectionsDetail, PrimarySubject, RawEventKind, RelatedIp,
-        RemoteAction, RemoteAdminChannel, RemoteAdminDetail, RemoteInterface, RemoteOperation,
-        Target, ThreatRole, TimeWindow, TransferBasis,
-    };
-    let details = {
-        let periodic = PeriodicConnectionsDetail {
-            destination: Destination {
-                name: "example.com".into(),
-                name_source: DestinationNameSource::Tls,
-                ports: vec![443],
-                internal_hosts: 3,
-                internal_share: 0.25,
-                first_seen: -1,
-            },
-            port: 443,
-            proto: 6,
-            check_ins: 4,
-            median_interval_secs: 30.5,
-            dispersion: 0.1,
-            median_sent_bytes: 50,
-            sent_dispersion: 0.2,
-            active_hours: 1,
-            unanswered_share: 0.25,
-            other_hosts: 2,
-            repeated: true,
-            suppressed_detections: 3,
-            truncated_related_ips: 4,
-        };
-        let outbound = OutboundTransferDetail {
-            basis: TransferBasis::Week,
-            destination: Destination {
-                name: "example.com".into(),
-                name_source: DestinationNameSource::Tls,
-                ports: vec![443],
-                internal_hosts: 3,
-                internal_share: 0.25,
-                first_seen: -1,
-            },
-            sent_bytes: 1234,
-            received_bytes: 234,
-            daily_sent: vec![(0, 1234)],
-            previous_daily_max: 100,
-            host_daily_max: 200,
-            other_uploading_hosts: 3,
-            host_first_seen: -2,
-            repeated: false,
-            suppressed_detections: 4,
-            truncated_related_ips: 5,
-        };
-        let remote = RemoteAdminDetail {
-            channels: vec![RemoteAdminChannel::RemoteExecution],
-            ports: vec![135],
-            operations: vec![RemoteOperation {
-                interface: RemoteInterface::ServiceControl,
-                opnum: 12,
-                action: RemoteAction::Create,
-                technique: "T1569.002".into(),
-            }],
-            new_targets: 3,
-            usual_targets: 4,
-            previous_max: 2,
-            source_first_seen: -3,
-            target_limit_reached: true,
-            repeated: true,
-            suppressed_detections: 5,
-            truncated_related_ips: 6,
-        };
-        let mut upload = outbound.clone();
-        upload.basis = TransferBasis::Day;
-        upload.daily_sent.clear();
-        upload.destination.name = "203.0.113.0/24".into();
-        upload.destination.name_source = DestinationNameSource::None;
-        vec![
-            Detail::PeriodicConnections(periodic),
-            Detail::LargeOutboundTransfer(outbound),
-            Detail::NewDestinationUpload(upload),
-            Detail::RemoteExecutionFirstSeen(remote.clone()),
-            Detail::RemoteAdminFirstSeen(RemoteAdminDetail {
-                channels: vec![RemoteAdminChannel::Ssh],
-                operations: vec![],
-                ports: vec![22],
-                ..remote.clone()
-            }),
-            Detail::RemoteAdminFanOut(remote),
-        ]
-    };
-    let at = |nanos: i64| {
-        jiff::Timestamp::from_nanosecond(i128::from(nanos)).expect("the timestamp is in range")
-    };
-    let end = at(604_800_000_000_000);
-    details
-        .into_iter()
-        .enumerate()
-        .map(|(index, detail)| DetectionEvent {
-            time: end,
-            sensor: Some("sensor-1".into()),
-            detection_model: detail.detection_model(),
-            raw_event_kind: if index == 3 {
-                RawEventKind::DceRpc
-            } else {
-                RawEventKind::Conn
-            },
-            category: Some(if index == 0 {
-                EventCategory::CommandAndControl
-            } else if index < 3 {
-                EventCategory::Exfiltration
-            } else {
-                EventCategory::LateralMovement
-            }),
-            target: Target::Subject {
-                primary: PrimarySubject::Host {
-                    ip: "192.0.2.1".parse().expect("valid source IP"),
-                    role: ThreatRole::Actor,
-                },
-                related_ips: vec![RelatedIp {
-                    ip: if index < 3 {
-                        "203.0.113.1"
-                    } else {
-                        "192.0.2.2"
-                    }
-                    .parse()
-                    .expect("valid destination IP"),
-                    role: EndpointRole::Destination,
-                }],
-                window: TimeWindow {
-                    start: at(match index {
-                        0 => 604_708_500_000_000,
-                        1 => 0,
-                        2 => 518_400_000_000_000,
-                        _ => 604_740_000_000_000,
-                    }),
-                    end,
-                },
-            },
-            score: 0.75,
-            detail,
-            origin: None,
-            site: Some("seoul".into()),
-        })
-        .collect()
-}

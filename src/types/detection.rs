@@ -691,8 +691,8 @@ pub enum DetectionModel {
     /// | --- | --- |
     /// | `detail` | [`Detail::PeriodicConnections`], carrying [`PeriodicConnectionsDetail`] |
     /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
-    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most 8 |
-    /// | `window` | From the start of the first to the start of the last check-in counted |
+    /// | `related_ips` | Destination addresses, role [`EndpointRole::Destination`], latest first; at most 8 |
+    /// | `window` | From the start of the first to the start of the last check-in counted; when longer than 24 hours, only its last 24 hours |
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
     /// | `site` | The site the group was counted for |
@@ -712,8 +712,8 @@ pub enum DetectionModel {
     /// | --- | --- |
     /// | `detail` | [`Detail::LargeOutboundTransfer`], carrying [`OutboundTransferDetail`] |
     /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
-    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] |
-    /// | `window` | The span judged, ending no later than `time` |
+    /// | `related_ips` | Destination addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] |
+    /// | `window` | The span judged, ending no later than `time`; when longer than 24 hours, only its last 24 hours |
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
     /// | `site` | The site the group was counted for |
@@ -733,8 +733,8 @@ pub enum DetectionModel {
     /// | --- | --- |
     /// | `detail` | [`Detail::NewDestinationUpload`], carrying [`OutboundTransferDetail`] |
     /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
-    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] |
-    /// | `window` | The span judged, ending no later than `time` |
+    /// | `related_ips` | Destination addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] |
+    /// | `window` | The span judged, ending no later than `time`; when longer than 24 hours, only its last 24 hours |
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
     /// | `site` | The site the group was counted for |
@@ -755,7 +755,7 @@ pub enum DetectionModel {
     /// | --- | --- |
     /// | `detail` | [`Detail::RemoteExecutionFirstSeen`], carrying [`RemoteAdminDetail`] |
     /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
-    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] ; repeated detections put targets not reported yet first |
+    /// | `related_ips` | Target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`]; repeated detections put targets not reported yet first |
     /// | `window` | From the first connection start to the last record end; when longer than 24 hours, only its last 24 hours |
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
@@ -776,7 +776,7 @@ pub enum DetectionModel {
     /// | --- | --- |
     /// | `detail` | [`Detail::RemoteAdminFirstSeen`], carrying [`RemoteAdminDetail`] |
     /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
-    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] ; repeated detections put targets not reported yet first |
+    /// | `related_ips` | Target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`]; repeated detections put targets not reported yet first |
     /// | `window` | From the first connection start to the last record end; when longer than 24 hours, only its last 24 hours |
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
@@ -797,7 +797,7 @@ pub enum DetectionModel {
     /// | --- | --- |
     /// | `detail` | [`Detail::RemoteAdminFanOut`], carrying [`RemoteAdminDetail`] |
     /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
-    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] ; repeated detections put targets not reported yet first |
+    /// | `related_ips` | Target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`]; repeated detections put targets not reported yet first |
     /// | `window` | From the first connection start to the last record end; when longer than 24 hours, only its last 24 hours |
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
@@ -835,6 +835,12 @@ pub struct DetectionEvent {
     /// the raw event that triggered the detection, also when other raw events
     /// it covers came from other sensors.
     ///
+    /// For [`DetectionModel::PeriodicConnections`],
+    /// [`DetectionModel::LargeOutboundTransfer`], [`DetectionModel::NewDestinationUpload`],
+    /// [`DetectionModel::RemoteExecutionFirstSeen`], [`DetectionModel::RemoteAdminFirstSeen`]
+    /// and [`DetectionModel::RemoteAdminFanOut`], it is the latest record's sensor,
+    /// also when other records came from other sensors.
+    ///
     /// For a [`PrimarySubject::Endpoint`] subject, or a [`Target::RawEvent`]
     /// whose body has a host header, it is the endpoint id as a lowercase
     /// hyphenated UUID string, whichever sensor the underlying raw events
@@ -848,6 +854,10 @@ pub struct DetectionEvent {
     /// The model that made the detection.
     pub detection_model: DetectionModel,
     /// The kind of the raw events the detection covers.
+    ///
+    /// For [`DetectionModel::RemoteAdminFirstSeen`] and
+    /// [`DetectionModel::RemoteAdminFanOut`], it is the latest connection's
+    /// record kind, also when the detection covers records of other kinds.
     pub raw_event_kind: RawEventKind,
     /// The MITRE tactic; `None` when the model has no assigned tactic. That of
     /// a [`DetectionModel::ScenarioMatch`] detection is assigned by the
@@ -945,8 +955,8 @@ pub enum Target {
         /// For periodic connections it runs between the first and last check-in
         /// starts. For transfers it is the span judged, ending no later than
         /// the detection time. For remote administration it runs from the first
-        /// connection start to the last record end, keeping only the last
-        /// 24 hours when longer.
+        /// connection start to the last record end. For all six models, when
+        /// the window is longer than 24 hours, only its last 24 hours are kept.
         window: TimeWindow,
     },
 }
@@ -10241,15 +10251,41 @@ mod bincode_tests {
         let events = crate::test::detection_events();
         let last = &events[events.len() - 6..];
         let expected = [
-            DetectionModel::PeriodicConnections,
-            DetectionModel::LargeOutboundTransfer,
-            DetectionModel::NewDestinationUpload,
-            DetectionModel::RemoteExecutionFirstSeen,
-            DetectionModel::RemoteAdminFirstSeen,
-            DetectionModel::RemoteAdminFanOut,
+            (
+                DetectionModel::PeriodicConnections,
+                RawEventKind::Conn,
+                EventCategory::CommandAndControl,
+            ),
+            (
+                DetectionModel::LargeOutboundTransfer,
+                RawEventKind::Conn,
+                EventCategory::Exfiltration,
+            ),
+            (
+                DetectionModel::NewDestinationUpload,
+                RawEventKind::Conn,
+                EventCategory::Exfiltration,
+            ),
+            (
+                DetectionModel::RemoteExecutionFirstSeen,
+                RawEventKind::DceRpc,
+                EventCategory::LateralMovement,
+            ),
+            (
+                DetectionModel::RemoteAdminFirstSeen,
+                RawEventKind::Conn,
+                EventCategory::LateralMovement,
+            ),
+            (
+                DetectionModel::RemoteAdminFanOut,
+                RawEventKind::DceRpc,
+                EventCategory::LateralMovement,
+            ),
         ];
-        for (event, model) in last.iter().zip(expected) {
+        for (event, (model, kind, category)) in last.iter().zip(expected) {
             assert_eq!(event.detection_model, model);
+            assert_eq!(event.raw_event_kind, kind);
+            assert_eq!(event.category, Some(category));
             assert_eq!(event.validate(), Ok(()));
             assert!(matches!(
                 event.target,
@@ -10262,8 +10298,29 @@ mod bincode_tests {
                 }
             ));
             assert!((0.0..=1.0).contains(&event.score));
-            assert!(event.category.is_some());
+            let Target::Subject { window, .. } = &event.target else {
+                unreachable!("the target was checked above");
+            };
+            assert!(
+                window.end.as_nanosecond() - window.start.as_nanosecond() <= 86_400_000_000_000
+            );
+            let truncated = match &event.detail {
+                Detail::PeriodicConnections(d) => d.truncated_related_ips,
+                Detail::LargeOutboundTransfer(d) | Detail::NewDestinationUpload(d) => {
+                    d.truncated_related_ips
+                }
+                Detail::RemoteExecutionFirstSeen(d)
+                | Detail::RemoteAdminFirstSeen(d)
+                | Detail::RemoteAdminFanOut(d) => d.truncated_related_ips,
+                _ => unreachable!("only the six connection models are selected"),
+            };
+            assert_eq!(truncated, 0);
         }
+        let Target::Subject { window, .. } = &last[1].target else {
+            unreachable!("the target was checked above");
+        };
+        assert_eq!(window.start.as_nanosecond(), 518_400_000_000_000);
+        assert_eq!(window.end.as_nanosecond(), 604_800_000_000_000);
         assert!(
             matches!(&last[0].detail, Detail::PeriodicConnections(d) if d.destination.name_source == DestinationNameSource::Tls)
         );
@@ -10286,7 +10343,7 @@ mod bincode_tests {
             .find(|event| matches!(event.detail, Detail::EmergingPattern(_)))
             .expect("the batch contains an emerging pattern");
         let Detail::EmergingPattern(pattern) = &last.detail else {
-            panic!("the last event must be an EmergingPattern");
+            panic!("the selected event must be an EmergingPattern");
         };
         assert!(matches!(
             pattern.columns.first().map(|column| &column.value),
