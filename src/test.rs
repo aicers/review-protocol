@@ -473,8 +473,10 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// model order, each with a `site`. The `site` is `None` in every event other
 /// than the tagged channel event, the scenario events and these six events.
 /// Protocol `0.81.0` appends listed-address and roasted-account logons, in
-/// model order. Protocol `0.83.0` ends with a Snort Community signature match
+/// model order. Protocol `0.83.0` appends a Snort Community signature match
 /// on an HTTP raw event, with no category and a severity score on a 0 to 1 scale.
+/// Protocol `0.84.0` ends with a YARA script detection on an AMSI raw event,
+/// with matched rules, string locations, and additional rules grouped by author.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1255,9 +1257,107 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
             event_channel: None,
             event_id: None,
         }),
-        ..template
+        ..template.clone()
     });
+    events.push(yara_detection_event(template));
     events
+}
+
+/// Returns a synthetic YARA detection with attributed rules and string locations.
+fn yara_detection_event(mut event: crate::types::DetectionEvent) -> crate::types::DetectionEvent {
+    use crate::types::{
+        Detail, DetectionModel, EventCategory, RawEventBody, RawEventKind, SignatureSource, Target,
+        YaraMatchedRule, YaraMatchedString, YaraRulesByAuthor, YaraSignatureDetail, raw_event,
+    };
+    let header = raw_event::EndpointHeader {
+        endpoint_id: uuid::Uuid::from_u128(1),
+        stream: uuid::Uuid::from_u128(2),
+        seq: 1,
+        event_time: 1_773_586_804_120_000_000,
+        collected_at: 1_773_586_804_120_000_000,
+        clock_offset: None,
+        hostname: "script-host".into(),
+        ips: vec![],
+        default_route_ip: None,
+        net_state_source: raw_event::NetStateSource::Observed,
+        os_family: raw_event::OsFamily::Windows,
+        os_version: "10".into(),
+        collection_mode: raw_event::CollectionMode::Extended,
+        process_key: None,
+        schema: 1,
+    };
+    event.sensor = Some(header.endpoint_id.to_string());
+    event.detection_model = DetectionModel::YaraSignature;
+    event.raw_event_kind = RawEventKind::Amsi;
+    event.category = Some(EventCategory::Execution);
+    event.score = 0.9;
+    event.target = Target::RawEvent {
+        time: event.time,
+        body: RawEventBody::Amsi(raw_event::Amsi {
+            app_name: "synthetic-shell".into(),
+            app_family: "script".into(),
+            content_name: None,
+            session: None,
+            process_id: Some(42),
+            process_start_time: None,
+            process_image: None,
+            user_sid: None,
+            content_state: "full".into(),
+            content_text: Some("print('example')".into()),
+            content_bytes: None,
+            original_size: 16,
+            truncated: false,
+            content_sha256: "00".repeat(32),
+            stored_sha256: None,
+            suppressed_count: None,
+            provider_dropped: 0,
+            endpoint: header,
+        }),
+    };
+    event.detail = Detail::YaraSignature(YaraSignatureDetail {
+        source: SignatureSource::YaraForge,
+        source_version: "synthetic-1".into(),
+        converter_version: "1.0.0".into(),
+        rules: vec![
+            YaraMatchedRule {
+                id: "ExampleRule".into(),
+                title: "Example script".into(),
+                author: "Example Author".into(),
+                severity: "Major".into(),
+                score: Some(90),
+                reference: Some("https://example.org/reference".into()),
+                license_url: "https://example.org/license".into(),
+                strings: vec![YaraMatchedString {
+                    name: "$example".into(),
+                    offset: 0,
+                    length: 5
+                }],
+            };
+            16
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut rule)| {
+            rule.id = format!("ExampleRule{i:02}");
+            rule
+        })
+        .collect(),
+        other_rules: vec![
+            YaraRulesByAuthor {
+                author: "Example Author".into(),
+                ids: vec!["ExampleRule16".into()],
+            },
+            YaraRulesByAuthor {
+                author: "Another Author".into(),
+                ids: vec!["ExampleRule17".into()],
+            },
+        ],
+        omitted_rules: 0,
+        scanned_bytes: 16,
+        truncated: false,
+        endpoint_cap_reached: false,
+    });
+    event
 }
 
 /// Returns listed-address and roasted-account logons in model order.
@@ -3086,7 +3186,8 @@ pub fn device_occupancy_answers() -> Vec<crate::types::DeviceOccupancyAnswer> {
 /// earlier snapshot, and truncated counts from every [`TruncationOrigin`]
 /// variant, IPv4 and IPv6 addresses among them, both queue-drop origins, and
 /// script-content counts with 16 endpoints; the second has every list empty
-/// and no script-content status.
+/// and no script-content status. The first also has YARA scan status with 16
+/// affected endpoints; the second has no YARA scan status.
 ///
 /// [`TruncationOrigin`]: crate::types::TruncationOrigin
 #[allow(clippy::too_many_lines)] // One literal report with every list populated.
@@ -3246,6 +3347,18 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                     .map(|count| (uuid::Uuid::from_u128(u128::from(count)), count))
                     .collect(),
             }),
+            yara: Some(crate::types::YaraScanStatus {
+                scanned: u64::MAX,
+                dropped_queue_full: u64::MAX,
+                dropped_timeout: u64::MAX,
+                dropped_reload: u64::MAX,
+                dropped_error: u64::MAX,
+                detections_over_cap: u64::MAX,
+                affected: (1..=16_u128)
+                    .map(|id| (uuid::Uuid::from_u128(id), u64::MAX))
+                    .collect(),
+                affected_others: (u64::MAX, u64::MAX),
+            }),
         },
         SignatureStatusReport {
             loaded: Vec::new(),
@@ -3261,6 +3374,7 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
             roasted_account_logon: None,
             dropped_records: Vec::new(),
             script_content: None,
+            yara: None,
         },
     ]
 }

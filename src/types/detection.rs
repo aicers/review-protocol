@@ -845,6 +845,34 @@ pub enum DetectionModel {
     /// no MITRE tactic for its rules. `score` is the matched rule's severity
     /// on a 0 to 1 scale.
     SnortSignature = 56,
+    /// YARA-Forge core rules matched against script content that ran.
+    ///
+    /// Producers send one detection per script content, however many rules match,
+    /// with a [`Target::RawEvent`] target, [`RawEventKind::Amsi`], and source
+    /// [`SignatureSource::YaraForge`]. `category` is always
+    /// [`EventCategory::Execution`]: the script ran and the rules name no tactic.
+    /// The event score is the highest matched rule score divided by 100; a missing
+    /// score counts as zero. Severity is `Major` at 80 or above, `Minor` at 65–79,
+    /// and `Informational` below 65 or without a score.
+    ///
+    /// A rule id is its name in the package. Disabled and `private` rules are
+    /// neither reported nor counted. `rules` holds at most 16 rules, highest score
+    /// first (missing scores count as zero), then by id. Remaining rules are taken
+    /// one by one in that order into `other_rules`, grouped by author, stopping
+    /// before a rule would bring the combined bytes of its authors and ids above
+    /// 64 KiB. `omitted_rules` counts the rest. Ids and authors are never cut and
+    /// no id travels without its author. Every other text in a `YaraMatchedRule`
+    /// and its `strings` is cut at 256 bytes on a character boundary; at most
+    /// eight matched strings are included per rule.
+    ///
+    /// The detail contains no script text or matched string values. `truncated`
+    /// copies the record's flag, which can be true even for complete text because
+    /// the endpoint also sets it when limiting what it sends. When
+    /// `endpoint_cap_reached` is true, further detections of this model for that
+    /// endpoint may be withheld for a while; [`super::YaraScanStatus::detections_over_cap`]
+    /// counts them. These producer duties are not checked beyond the existing
+    /// rules of [`DetectionEvent::validate`].
+    YaraSignature = 57,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -1167,6 +1195,8 @@ pub enum Detail {
     RoastedAccountLogon(RoastedAccountLogonDetail),
     /// The detail for [`DetectionModel::SnortSignature`]; its producer contract applies.
     SnortSignature(SignatureMatchDetail),
+    /// The YARA script detection detail; its producer contract applies.
+    YaraSignature(YaraSignatureDetail),
 }
 
 impl Detail {
@@ -1231,6 +1261,7 @@ impl Detail {
             Self::ListedAddressLogon(_) => DetectionModel::ListedAddressLogon,
             Self::RoastedAccountLogon(_) => DetectionModel::RoastedAccountLogon,
             Self::SnortSignature(_) => DetectionModel::SnortSignature,
+            Self::YaraSignature(_) => DetectionModel::YaraSignature,
         }
     }
 
@@ -1306,7 +1337,8 @@ impl Detail {
             | Self::RemoteAdminFanOut(_)
             | Self::ListedAddressLogon(_)
             | Self::RoastedAccountLogon(_)
-            | Self::SnortSignature(_) => None,
+            | Self::SnortSignature(_)
+            | Self::YaraSignature(_) => None,
         }
     }
 }
@@ -1900,6 +1932,98 @@ pub enum SignatureSource {
     AgenticAttackDetections = 3,
     /// Snort Community rules.
     SnortCommunity = 4,
+    /// The YARA-Forge `core` package.
+    YaraForge = 5,
+}
+
+/// The matched rules for one script detected by [`DetectionModel::YaraSignature`].
+///
+/// Producers send one detection per script content, however many rules match,
+/// with a [`Target::RawEvent`] target, [`RawEventKind::Amsi`], and source
+/// [`SignatureSource::YaraForge`]. `category` is always
+/// [`EventCategory::Execution`]: the script ran and the rules name no tactic.
+/// The event score is the highest matched rule score divided by 100; a missing
+/// score counts as zero. Severity is `Major` at 80 or above, `Minor` at 65–79,
+/// and `Informational` below 65 or without a score.
+///
+/// A rule id is its name in the package. Disabled and `private` rules are
+/// neither reported nor counted. `rules` holds at most 16 rules, highest score
+/// first (missing scores count as zero), then by id. Remaining rules are taken
+/// one by one in that order into `other_rules`, grouped by author, stopping
+/// before a rule would bring the combined bytes of its authors and ids above
+/// 64 KiB. `omitted_rules` counts the rest. Ids and authors are never cut and
+/// no id travels without its author. Every other text in a `YaraMatchedRule`
+/// and its `strings` is cut at 256 bytes on a character boundary; at most
+/// eight matched strings are included per rule.
+///
+/// The detail contains no script text or matched string values. `truncated`
+/// copies the record's flag, which can be true even for complete text because
+/// the endpoint also sets it when limiting what it sends. When
+/// `endpoint_cap_reached` is true, further detections of this model for that
+/// endpoint may be withheld for a while; [`super::YaraScanStatus::detections_over_cap`]
+/// counts them. These producer duties are not checked beyond the existing
+/// rules of [`DetectionEvent::validate`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YaraSignatureDetail {
+    /// The package's source, always `YaraForge`.
+    pub source: SignatureSource,
+    /// The source package version.
+    pub source_version: String,
+    /// The converter version.
+    pub converter_version: String,
+    /// At most 16 matched rules, the highest score first, then by id.
+    pub rules: Vec<YaraMatchedRule>,
+    /// The matched rules beyond `rules`, grouped by author.
+    pub other_rules: Vec<YaraRulesByAuthor>,
+    /// The matched rules that are in neither list.
+    pub omitted_rules: u64,
+    /// The bytes of content scanned.
+    pub scanned_bytes: u64,
+    /// The record's own `truncated`.
+    pub truncated: bool,
+    /// Whether this detection reached the engine's limit for the endpoint.
+    pub endpoint_cap_reached: bool,
+}
+
+/// One matched rule and its attribution, without matched content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YaraMatchedRule {
+    /// The rule's name in the package.
+    pub id: String,
+    /// The rule's title.
+    pub title: String,
+    /// The rule's author, always accompanying its id.
+    pub author: String,
+    /// `Major`, `Minor` or `Informational`.
+    pub severity: String,
+    /// The rule's score, 0 to 100, if it has one.
+    pub score: Option<u8>,
+    /// The rule's reference, if any.
+    pub reference: Option<String>,
+    /// The rule's license URL.
+    pub license_url: String,
+    /// At most 8 matched strings.
+    pub strings: Vec<YaraMatchedString>,
+}
+
+/// A matched string's location, without its value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YaraMatchedString {
+    /// The string's name in the rule, never its value.
+    pub name: String,
+    /// The byte offset of its first match in the scanned content.
+    pub offset: u64,
+    /// The length of that match in bytes.
+    pub length: u64,
+}
+
+/// Additional matched rule ids with their author.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct YaraRulesByAuthor {
+    /// The author of every listed rule.
+    pub author: String,
+    /// The rules' names in the package.
+    pub ids: Vec<String>,
 }
 
 /// The detail of a [`DetectionModel::EtSignature`],
@@ -4211,7 +4335,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 57] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 58] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -4269,15 +4393,17 @@ mod tests {
         (DetectionModel::ListedAddressLogon, 54),
         (DetectionModel::RoastedAccountLogon, 55),
         (DetectionModel::SnortSignature, 56),
+        (DetectionModel::YaraSignature, 57),
     ];
 
     /// The signature sources and numbers the schema commits to.
-    pub(super) const SOURCES: [(SignatureSource, u32); 5] = [
+    pub(super) const SOURCES: [(SignatureSource, u32); 6] = [
         (SignatureSource::EtOpen, 0),
         (SignatureSource::SigmaHq, 1),
         (SignatureSource::SigmaHqEmerging, 2),
         (SignatureSource::AgenticAttackDetections, 3),
         (SignatureSource::SnortCommunity, 4),
+        (SignatureSource::YaraForge, 5),
     ];
 
     /// 2026-03-15T15:00:04.12Z.
@@ -4620,7 +4746,22 @@ mod tests {
             severity: "Major".to_string(),
             ..sigma_signature()
         })])
+        .chain([Detail::YaraSignature(yara_detail())])
         .collect()
+    }
+
+    fn yara_detail() -> YaraSignatureDetail {
+        YaraSignatureDetail {
+            source: SignatureSource::YaraForge,
+            source_version: "synthetic-1".into(),
+            converter_version: "1.0.0".into(),
+            rules: vec![],
+            other_rules: vec![],
+            omitted_rules: 0,
+            scanned_bytes: 0,
+            truncated: false,
+            endpoint_cap_reached: false,
+        }
     }
 
     fn credential_details() -> Vec<Detail> {
@@ -5518,7 +5659,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 55"
+                "numbers are contiguous from 0 through 57"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -5564,7 +5705,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(57_u32).is_err());
+        assert!(DetectionModel::try_from(58_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -5642,7 +5783,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("57").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("58").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -5658,8 +5799,8 @@ mod tests {
                 Some(source)
             );
         }
-        assert!(SignatureSource::try_from(5_u32).is_err());
-        assert!(serde_json::from_str::<SignatureSource>("5").is_err());
+        assert!(SignatureSource::try_from(6_u32).is_err());
+        assert!(serde_json::from_str::<SignatureSource>("6").is_err());
         assert!(serde_json::from_str::<SignatureSource>("\"EtOpen\"").is_err());
     }
 
@@ -9498,7 +9639,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&57_u32),
+                &encode(&58_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -9528,8 +9669,207 @@ mod bincode_tests {
     }
 
     #[test]
-    fn snort_signature_follows_producer_contract_and_round_trips() {
+    fn yara_signature_contract_and_wire_layout() {
         let mut event = crate::test::detection_events().pop().unwrap();
+        assert_eq!(event.detection_model, DetectionModel::YaraSignature);
+        assert_eq!(event.raw_event_kind, RawEventKind::Amsi);
+        assert_eq!(event.category, Some(EventCategory::Execution));
+        assert_eq!(event.score, 0.9);
+        assert!(matches!(
+            event.target,
+            Target::RawEvent {
+                body: RawEventBody::Amsi(_),
+                ..
+            }
+        ));
+        assert_eq!(event.validate(), Ok(()));
+        assert_eq!(
+            event.detail.detection_model(),
+            DetectionModel::YaraSignature
+        );
+        assert_eq!(event.detail.time_series_id(), None);
+        assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+        let Detail::YaraSignature(mut detail) = event.detail.clone() else {
+            panic!("YARA detail")
+        };
+        assert_eq!(detail.rules.len(), 16);
+        assert_eq!(detail.source, SignatureSource::YaraForge);
+        let mut expected = vec![57];
+        expected.extend(encode(&detail));
+        assert_eq!(encode(&event.detail), expected);
+        assert_eq!(decode::<Detail>(&expected), event.detail);
+        for empty in [false, true] {
+            if empty {
+                detail.rules.clear();
+                detail.other_rules.clear();
+            } else {
+                detail.rules.first_mut().unwrap().author = "가".repeat(100);
+            }
+            assert_eq!(decode::<YaraSignatureDetail>(&encode(&detail)), detail);
+            let json = serde_json::to_string(&detail).unwrap();
+            assert_eq!(
+                serde_json::from_str::<YaraSignatureDetail>(&json).unwrap(),
+                detail
+            );
+            assert_eq!(
+                encode(&detail),
+                encode(&(
+                    detail.source,
+                    &detail.source_version,
+                    &detail.converter_version,
+                    &detail.rules,
+                    &detail.other_rules,
+                    detail.omitted_rules,
+                    detail.scanned_bytes,
+                    detail.truncated,
+                    detail.endpoint_cap_reached,
+                ))
+            );
+        }
+        let rule = match &event.detail {
+            Detail::YaraSignature(d) => d.rules.first().unwrap(),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            encode(rule),
+            encode(&(
+                &rule.id,
+                &rule.title,
+                &rule.author,
+                &rule.severity,
+                rule.score,
+                &rule.reference,
+                &rule.license_url,
+                &rule.strings
+            ))
+        );
+        let string = rule.strings.first().unwrap();
+        assert_eq!(
+            encode(string),
+            encode(&(&string.name, string.offset, string.length))
+        );
+        let group = YaraRulesByAuthor {
+            author: "Example".into(),
+            ids: vec!["Synthetic".into()],
+        };
+        assert_eq!(encode(&group), encode(&(&group.author, &group.ids)));
+        event.detection_model = DetectionModel::EtSignature;
+        assert_eq!(
+            event.validate(),
+            Err(DetectionEventError::DetailMismatch {
+                detection_model: DetectionModel::EtSignature,
+                detail: DetectionModel::YaraSignature,
+            })
+        );
+    }
+
+    #[test]
+    fn yara_detail_preserves_optional_fields_and_string_boundaries() {
+        let mut event = crate::test::detection_events().pop().unwrap();
+        let Detail::YaraSignature(detail) = &mut event.detail else {
+            panic!("the last event must have a YARA detail");
+        };
+        let rule = detail.rules.first_mut().unwrap();
+        rule.id = "SyntheticRule".repeat(32);
+        rule.author = "가".repeat(100);
+        rule.score = None;
+        rule.reference = None;
+        rule.severity = "Informational".into();
+        rule.strings = (0..8)
+            .map(|offset| YaraMatchedString {
+                name: format!("$synthetic_{offset}"),
+                offset,
+                length: 1,
+            })
+            .collect();
+        detail.omitted_rules = u64::MAX;
+        detail.scanned_bytes = u64::MAX;
+        detail.truncated = true;
+        detail.endpoint_cap_reached = true;
+        for strings_present in [true, false] {
+            if !strings_present {
+                let Detail::YaraSignature(detail) = &mut event.detail else {
+                    unreachable!();
+                };
+                detail.rules.first_mut().unwrap().strings.clear();
+            }
+            assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+            let json = serde_json::to_string(&event).unwrap();
+            assert_eq!(
+                serde_json::from_str::<DetectionEvent>(&json).unwrap(),
+                event
+            );
+        }
+    }
+
+    #[test]
+    fn yara_source_survives_delivery_and_status() {
+        use crate::types::{SignatureRules, SignatureStatusReport, YaraScanStatus};
+        let mut rules = crate::test::signature_rules().remove(0);
+        rules.sets.first_mut().unwrap().source = SignatureSource::YaraForge;
+        rules.disabled_rules.first_mut().unwrap().0 = SignatureSource::YaraForge;
+        assert_eq!(decode::<SignatureRules>(&encode(&rules)), rules);
+        assert_eq!(
+            serde_json::from_str::<SignatureRules>(&serde_json::to_string(&rules).unwrap())
+                .unwrap(),
+            rules
+        );
+        let mut report = crate::test::signature_status_reports().remove(0);
+        report.loaded.first_mut().unwrap().source = SignatureSource::YaraForge;
+        let full = report.yara.clone().unwrap();
+        assert_eq!(full.affected.len(), 16);
+        let zero = YaraScanStatus {
+            scanned: 0,
+            dropped_queue_full: 0,
+            dropped_timeout: 0,
+            dropped_reload: 0,
+            dropped_error: 0,
+            detections_over_cap: 0,
+            affected: vec![],
+            affected_others: (0, 0),
+        };
+        for status in [None, Some(zero), Some(full)] {
+            report.yara = status;
+            assert_eq!(decode::<SignatureStatusReport>(&encode(&report)), report);
+            assert_eq!(
+                serde_json::from_str::<SignatureStatusReport>(
+                    &serde_json::to_string(&report).unwrap()
+                )
+                .unwrap(),
+                report
+            );
+            if let Some(yara) = &report.yara {
+                assert_eq!(
+                    encode(yara),
+                    encode(&(
+                        yara.scanned,
+                        yara.dropped_queue_full,
+                        yara.dropped_timeout,
+                        yara.dropped_reload,
+                        yara.dropped_error,
+                        yara.detections_over_cap,
+                        &yara.affected,
+                        yara.affected_others
+                    ))
+                );
+                assert!(encode(&report).ends_with(&encode(&report.yara)));
+            }
+        }
+        let mut json = serde_json::to_value(&report).unwrap();
+        json.as_object_mut().unwrap().remove("yara");
+        report.yara = None;
+        assert_eq!(
+            serde_json::from_value::<SignatureStatusReport>(json).unwrap(),
+            report
+        );
+    }
+
+    #[test]
+    fn snort_signature_follows_producer_contract_and_round_trips() {
+        let mut event = crate::test::detection_events()
+            .into_iter()
+            .find(|e| e.detection_model == DetectionModel::SnortSignature)
+            .unwrap();
         assert_eq!(event.detection_model, DetectionModel::SnortSignature);
         assert_eq!(event.raw_event_kind, RawEventKind::Http);
         assert_eq!(event.category, None);
@@ -9602,7 +9942,7 @@ mod bincode_tests {
         assert_eq!(encode(&SignatureSource::SigmaHqEmerging), [2]);
         assert!(
             bincode::serde::decode_from_slice::<SignatureSource, _>(
-                &encode(&5_u32),
+                &encode(&6_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -10575,7 +10915,7 @@ mod bincode_tests {
     #[test]
     fn shared_detection_events_include_connection_models() {
         let events = crate::test::detection_events();
-        let last = &events[events.len() - 9..events.len() - 3];
+        let last = &events[events.len() - 10..events.len() - 4];
         let expected = [
             (
                 DetectionModel::PeriodicConnections,
@@ -10726,7 +11066,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             channels,
-            [(events.len() - 12, Some(100)), (events.len() - 11, None)]
+            [(events.len() - 13, Some(100)), (events.len() - 12, None)]
         );
         for (index, _) in channels {
             assert_eq!(events[index].sensor.as_deref(), Some("sensor-1"));
@@ -10742,7 +11082,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             sites,
-            [14, 13, 12, 9, 8, 7, 6, 5, 4].map(|from_end| (events.len() - from_end, "seoul"))
+            [15, 14, 13, 10, 9, 8, 7, 6, 5].map(|from_end| (events.len() - from_end, "seoul"))
         );
 
         // Every primary subject variant appears, by its encoded tag.
@@ -10783,14 +11123,14 @@ mod bincode_tests {
         assert_eq!(
             appended,
             (21..45)
-                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56])
+                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57])
                 .map(Some)
                 .collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..57).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..58).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 

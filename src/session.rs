@@ -373,7 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.83.0`. It appends the `SnortCommunity` signature source
+//! The protocol is `0.84.0`. It appends the `YaraForge` signature source,
+//! `YaraSignature` model and detail, and trailing `yara` scan status in
+//! `SignatureStatusReport`. The report's bytes differ, with no fallback;
+//! earlier peers can decode neither the report nor the new variants. Payloads
+//! this change does not alter keep their bytes. The suggested floor is unchanged.
+//!
+//! `0.83.0` appends the `SnortCommunity` signature source
 //! and the `SnortSignature` detection model and detail. An earlier peer cannot
 //! decode the new model or detail, or any payload naming the new source,
 //! including rule deliveries and signature status reports. Existing payloads
