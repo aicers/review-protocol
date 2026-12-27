@@ -460,17 +460,18 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// `TimeSeriesFirstSeen` on hosts. Protocol `0.67.0` appends two host-subject
 /// events that name the capture channel in `origin`, one with a channel VLAN
 /// tag and one without; `origin` is `None` in every other event. Protocol
-/// `0.68.0` gives the tagged one a `site`, which is `None` in every other
-/// event. Protocol `0.72.0` gives the `TimeOfWeekDeviation` event a
-/// `device_history`, which is `None` in the other events whose detail has the
-/// field. Protocol `0.74.0` adds, after the four time-series events, a
+/// `0.68.0` gives the tagged one a `site`. Protocol `0.72.0` gives the
+/// `TimeOfWeekDeviation` event a `device_history`, which is `None` in the
+/// other events whose detail has the field. Protocol `0.74.0` adds, after the
+/// four time-series events, a
 /// `TimeOfWeekDeviation` event about a customer network, whose name is
 /// percent-encoded in its time series ID. Protocol `0.75.0` adds after it one
 /// event per scenario detection model, in model order, each with a `site`.
 /// Protocol `0.79.0` appends an `EmergingPattern` event on a cluster, with
 /// both kinds of feature column. Protocol `0.80.0` appends six host-subject
 /// events for periodic connections, transfers and remote administration, in
-/// model order.
+/// model order, each with a `site`. The `site` is `None` in every event other
+/// than the tagged channel event, the scenario events and these six events.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
