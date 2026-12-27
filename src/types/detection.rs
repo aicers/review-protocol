@@ -835,6 +835,16 @@ pub enum DetectionModel {
     /// [`EventCategory::LateralMovement`]. `window` reaches from the first to the
     /// last counted logon, and `time` is its end.
     RoastedAccountLogon = 55,
+    /// Snort Community rules matched against an HTTP raw event.
+    ///
+    /// Every producer sends one detection event per matched raw event and
+    /// matched rule, carrying [`Detail::SnortSignature`] with a
+    /// [`Target::RawEvent`] target. The detail's `source` is
+    /// [`SignatureSource::SnortCommunity`], and `raw_event_kind` is
+    /// [`RawEventKind::Http`]. `category` is `None`, because the source gives
+    /// no MITRE tactic for its rules. `score` is the matched rule's severity
+    /// on a 0 to 1 scale.
+    SnortSignature = 56,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -1155,6 +1165,8 @@ pub enum Detail {
     ListedAddressLogon(ListedAddressLogonDetail),
     /// The detail for [`DetectionModel::RoastedAccountLogon`]; its producer contract applies.
     RoastedAccountLogon(RoastedAccountLogonDetail),
+    /// The detail for [`DetectionModel::SnortSignature`]; its producer contract applies.
+    SnortSignature(SignatureMatchDetail),
 }
 
 impl Detail {
@@ -1218,6 +1230,7 @@ impl Detail {
             Self::RemoteAdminFanOut(_) => DetectionModel::RemoteAdminFanOut,
             Self::ListedAddressLogon(_) => DetectionModel::ListedAddressLogon,
             Self::RoastedAccountLogon(_) => DetectionModel::RoastedAccountLogon,
+            Self::SnortSignature(_) => DetectionModel::SnortSignature,
         }
     }
 
@@ -1292,7 +1305,8 @@ impl Detail {
             | Self::RemoteAdminFirstSeen(_)
             | Self::RemoteAdminFanOut(_)
             | Self::ListedAddressLogon(_)
-            | Self::RoastedAccountLogon(_) => None,
+            | Self::RoastedAccountLogon(_)
+            | Self::SnortSignature(_) => None,
         }
     }
 }
@@ -1884,11 +1898,13 @@ pub enum SignatureSource {
     SigmaHqEmerging = 2,
     /// Agentic attack detection rules.
     AgenticAttackDetections = 3,
+    /// Snort Community rules.
+    SnortCommunity = 4,
 }
 
 /// The detail of a [`DetectionModel::EtSignature`],
-/// [`DetectionModel::EtPolicySignature`], [`DetectionModel::SigmaSignature`]
-/// or [`DetectionModel::AgenticAttackSignature`]
+/// [`DetectionModel::EtPolicySignature`], [`DetectionModel::SigmaSignature`],
+/// [`DetectionModel::AgenticAttackSignature`] or [`DetectionModel::SnortSignature`]
 /// detection: the rule that matched and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignatureMatchDetail {
@@ -1898,9 +1914,9 @@ pub struct SignatureMatchDetail {
     pub source_version: String,
     /// The version of the converter that compiled the rule set.
     pub converter_version: String,
-    /// The matched rule's id: the ET `sid` or the Sigma `id`.
+    /// The matched rule's id: the ET or Snort `sid`, or the Sigma `id`.
     pub rule_id: String,
-    /// The matched rule's revision: the ET `rev`; `None` for Sigma.
+    /// The matched rule's revision: the ET or Snort `rev`; `None` for Sigma.
     pub rule_revision: Option<String>,
     /// The matched rule's title.
     pub rule_title: String,
@@ -1908,7 +1924,11 @@ pub struct SignatureMatchDetail {
     pub classification: Option<String>,
     /// The MITRE ATT&CK technique ids the rule names, such as `T1059.001`.
     pub techniques: Vec<String>,
-    /// The rule's own severity value, verbatim.
+    /// The rule's own severity value, verbatim, except for Snort Community.
+    ///
+    /// For [`SignatureSource::SnortCommunity`], this is `Major`, `Minor` or
+    /// `Informational`, derived by the converter from the rule's priority:
+    /// Snort rules carry no severity of their own.
     pub severity: String,
     /// The rule's author, if it names one.
     pub author: Option<String>,
@@ -4191,7 +4211,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 56] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 57] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -4248,14 +4268,16 @@ mod tests {
         (DetectionModel::RemoteAdminFanOut, 53),
         (DetectionModel::ListedAddressLogon, 54),
         (DetectionModel::RoastedAccountLogon, 55),
+        (DetectionModel::SnortSignature, 56),
     ];
 
     /// The signature sources and numbers the schema commits to.
-    pub(super) const SOURCES: [(SignatureSource, u32); 4] = [
+    pub(super) const SOURCES: [(SignatureSource, u32); 5] = [
         (SignatureSource::EtOpen, 0),
         (SignatureSource::SigmaHq, 1),
         (SignatureSource::SigmaHqEmerging, 2),
         (SignatureSource::AgenticAttackDetections, 3),
+        (SignatureSource::SnortCommunity, 4),
     ];
 
     /// 2026-03-15T15:00:04.12Z.
@@ -4591,6 +4613,13 @@ mod tests {
         .chain([Detail::EmergingPattern(emerging_pattern())])
         .chain(connection_details())
         .chain(credential_details())
+        .chain([Detail::SnortSignature(SignatureMatchDetail {
+            source: SignatureSource::SnortCommunity,
+            rule_id: "1000001".to_string(),
+            rule_revision: Some("1".to_string()),
+            severity: "Major".to_string(),
+            ..sigma_signature()
+        })])
         .collect()
     }
 
@@ -5535,7 +5564,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(56_u32).is_err());
+        assert!(DetectionModel::try_from(57_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -5613,7 +5642,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("56").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("57").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -5629,8 +5658,8 @@ mod tests {
                 Some(source)
             );
         }
-        assert!(SignatureSource::try_from(4_u32).is_err());
-        assert!(serde_json::from_str::<SignatureSource>("4").is_err());
+        assert!(SignatureSource::try_from(5_u32).is_err());
+        assert!(serde_json::from_str::<SignatureSource>("5").is_err());
         assert!(serde_json::from_str::<SignatureSource>("\"EtOpen\"").is_err());
     }
 
@@ -9469,7 +9498,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&56_u32),
+                &encode(&57_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -9499,6 +9528,72 @@ mod bincode_tests {
     }
 
     #[test]
+    fn snort_signature_follows_producer_contract_and_round_trips() {
+        let mut event = crate::test::detection_events().pop().unwrap();
+        assert_eq!(event.detection_model, DetectionModel::SnortSignature);
+        assert_eq!(event.raw_event_kind, RawEventKind::Http);
+        assert_eq!(event.category, None);
+        assert!((0.0..=1.0).contains(&event.score));
+        assert!(matches!(
+            event.target,
+            Target::RawEvent {
+                body: RawEventBody::Http(_),
+                ..
+            }
+        ));
+        let Detail::SnortSignature(detail) = &event.detail else {
+            panic!("the last event must be a Snort signature match");
+        };
+        assert_eq!(detail.source, SignatureSource::SnortCommunity);
+        assert_eq!(detail.rule_id, "1000001");
+        assert_eq!(detail.rule_revision.as_deref(), Some("1"));
+        assert_eq!(detail.severity, "Major");
+        let mut expected = vec![56];
+        expected.extend(encode(detail));
+        assert_eq!(encode(&event.detail), expected);
+        assert_eq!(decode::<Detail>(&expected), event.detail);
+        let json = serde_json::to_string(&event.detail).unwrap();
+        assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), event.detail);
+        assert_eq!(
+            event.detail.detection_model(),
+            DetectionModel::SnortSignature
+        );
+        assert_eq!(event.detail.time_series_id(), None);
+        assert_eq!(event.validate(), Ok(()));
+        assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+        event.detection_model = DetectionModel::EtSignature;
+        assert_eq!(
+            event.validate(),
+            Err(DetectionEventError::DetailMismatch {
+                detection_model: DetectionModel::EtSignature,
+                detail: DetectionModel::SnortSignature,
+            })
+        );
+    }
+
+    #[test]
+    fn snort_source_survives_rule_delivery_and_status_report() {
+        use crate::types::{SignatureRules, SignatureStatusReport};
+        let mut rules = crate::test::signature_rules().remove(0);
+        rules.sets.first_mut().unwrap().source = SignatureSource::SnortCommunity;
+        rules.disabled_rules.first_mut().unwrap().0 = SignatureSource::SnortCommunity;
+        assert_eq!(decode::<SignatureRules>(&encode(&rules)), rules);
+        let json = serde_json::to_string(&rules).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SignatureRules>(&json).unwrap(),
+            rules
+        );
+        let mut report = crate::test::signature_status_reports().remove(0);
+        report.loaded.first_mut().unwrap().source = SignatureSource::SnortCommunity;
+        assert_eq!(decode::<SignatureStatusReport>(&encode(&report)), report);
+        let json = serde_json::to_string(&report).unwrap();
+        assert_eq!(
+            serde_json::from_str::<SignatureStatusReport>(&json).unwrap(),
+            report
+        );
+    }
+
+    #[test]
     fn signature_source_serializes_as_number_in_bincode() {
         for (source, number) in SOURCES {
             assert_eq!(encode(&source), encode(&number), "{source:?}");
@@ -9507,7 +9602,7 @@ mod bincode_tests {
         assert_eq!(encode(&SignatureSource::SigmaHqEmerging), [2]);
         assert!(
             bincode::serde::decode_from_slice::<SignatureSource, _>(
-                &encode(&4_u32),
+                &encode(&5_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -10480,7 +10575,7 @@ mod bincode_tests {
     #[test]
     fn shared_detection_events_include_connection_models() {
         let events = crate::test::detection_events();
-        let last = &events[events.len() - 8..events.len() - 2];
+        let last = &events[events.len() - 9..events.len() - 3];
         let expected = [
             (
                 DetectionModel::PeriodicConnections,
@@ -10631,7 +10726,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             channels,
-            [(events.len() - 11, Some(100)), (events.len() - 10, None)]
+            [(events.len() - 12, Some(100)), (events.len() - 11, None)]
         );
         for (index, _) in channels {
             assert_eq!(events[index].sensor.as_deref(), Some("sensor-1"));
@@ -10647,7 +10742,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             sites,
-            [13, 12, 11, 8, 7, 6, 5, 4, 3].map(|from_end| (events.len() - from_end, "seoul"))
+            [14, 13, 12, 9, 8, 7, 6, 5, 4].map(|from_end| (events.len() - from_end, "seoul"))
         );
 
         // Every primary subject variant appears, by its encoded tag.
@@ -10688,14 +10783,14 @@ mod bincode_tests {
         assert_eq!(
             appended,
             (21..45)
-                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53, 54, 55])
+                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56])
                 .map(Some)
                 .collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..56).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..57).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 
@@ -11359,7 +11454,7 @@ mod connection_tests {
             assert_eq!(encode(&detail.detection_model()), [tag]);
         }
         assert!(
-            bincode::serde::decode_from_slice::<Detail, _>(&[56], bincode::config::standard())
+            bincode::serde::decode_from_slice::<Detail, _>(&[57], bincode::config::standard())
                 .is_err()
         );
     }
@@ -11512,8 +11607,18 @@ mod credential_logon_tests {
 
     #[test]
     fn shared_logon_events_follow_producer_contracts() {
-        let mut events = crate::test::detection_events();
-        let roasted = events.pop().expect("the last fixture is a roasted logon");
+        let mut events: Vec<_> = crate::test::detection_events()
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event.detail,
+                    Detail::ListedAddressLogon(_) | Detail::RoastedAccountLogon(_)
+                )
+            })
+            .collect();
+        let roasted = events
+            .pop()
+            .expect("the last logon fixture is a roasted logon");
         let mut listed = events
             .pop()
             .expect("the preceding fixture is a listed logon");

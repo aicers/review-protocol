@@ -373,7 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.82.0`. It appends `dropped_records` and `script_content`
+//! The protocol is `0.83.0`. It appends the `SnortCommunity` signature source
+//! and the `SnortSignature` detection model and detail. An earlier peer cannot
+//! decode the new model or detail, or any payload naming the new source,
+//! including rule deliveries and signature status reports. Existing payloads
+//! keep their bytes. The library's `>=0.49.0` suggested floor is unchanged.
+//!
+//! `0.82.0` appends `dropped_records` and `script_content`
 //! to `SignatureStatusReport`, reporting queue drops and partial script content.
 //! The report's bytes differ from `0.81.0`, with no fallback; an earlier peer
 //! cannot decode it. Every other payload keeps its bytes.
