@@ -472,8 +472,9 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// events for periodic connections, transfers and remote administration, in
 /// model order, each with a `site`. The `site` is `None` in every event other
 /// than the tagged channel event, the scenario events and these six events.
-/// Protocol `0.81.0` ends with listed-address and roasted-account logons, in
-/// model order.
+/// Protocol `0.81.0` appends listed-address and roasted-account logons, in
+/// model order. Protocol `0.83.0` ends with a Snort Community signature match
+/// on an HTTP raw event, with no category and a severity score on a 0 to 1 scale.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1184,6 +1185,78 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     events.push(emerging_pattern_event());
     events.extend(connection_detection_events());
     events.extend(credential_logon_events());
+    events.push(DetectionEvent {
+        detection_model: DetectionModel::SnortSignature,
+        raw_event_kind: RawEventKind::Http,
+        target: Target::RawEvent {
+            time: template.time,
+            body: RawEventBody::Http(raw_event::Http {
+                orig_addr: "192.0.2.1".parse().unwrap(),
+                orig_port: 50000,
+                resp_addr: "198.51.100.2".parse().unwrap(),
+                resp_port: 80,
+                proto: 6,
+                start_time: 1_773_586_804_120_000_024,
+                duration: 7,
+                orig_pkts: 3,
+                resp_pkts: 4,
+                orig_l2_bytes: 300,
+                resp_l2_bytes: 400,
+                method: "GET".to_string(),
+                host: "example.org".to_string(),
+                uri: "/example".to_string(),
+                referer: String::new(),
+                version: "1.1".to_string(),
+                user_agent: "synthetic-agent".to_string(),
+                request_len: 100,
+                response_len: 200,
+                status_code: 200,
+                status_msg: "OK".to_string(),
+                username: String::new(),
+                password: String::new(),
+                cookie: String::new(),
+                content_encoding: String::new(),
+                content_type: "text/html".to_string(),
+                cache_control: String::new(),
+                filenames: Vec::new(),
+                mime_types: Vec::new(),
+                body: Vec::new(),
+                state: "done".to_string(),
+                request_header_names: vec!["Host".to_string()],
+                accept: String::new(),
+                connection: String::new(),
+                accept_encoding: String::new(),
+                accept_language: String::new(),
+                pragma: String::new(),
+                file_sha256: Vec::new(),
+                omitted_files: 0,
+                origin: raw_event::CaptureOrigin {
+                    input_port: "0000:3b:00.0".to_string(),
+                    channel_vlan: None,
+                    vlan: None,
+                },
+            }),
+        },
+        category: None,
+        score: 0.75,
+        detail: Detail::SnortSignature(SignatureMatchDetail {
+            source: SignatureSource::SnortCommunity,
+            source_version: "2026-12-01".to_string(),
+            converter_version: "1.0.0".to_string(),
+            rule_id: "1000001".to_string(),
+            rule_revision: Some("1".to_string()),
+            rule_title: "Suspicious HTTP request".to_string(),
+            classification: None,
+            techniques: Vec::new(),
+            severity: "Major".to_string(),
+            author: None,
+            matched_fields: vec!["uri".to_string()],
+            home_net_fallback: false,
+            event_channel: None,
+            event_id: None,
+        }),
+        ..template
+    });
     events
 }
 
