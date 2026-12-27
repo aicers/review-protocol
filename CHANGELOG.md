@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.64.0](https://github.com/aicers/review-protocol/compare/0.63.0...0.64.0) - 2026-12-27
+
+### Added
+
+- [**breaking**] add account attack and IPv6 spoofing models, add Dhcpv6 and Ndp kinds, and remove LdapBruteForce ([#522](https://github.com/aicers/review-protocol/pull/522))
+
 ## [0.63.0](https://github.com/aicers/review-protocol/compare/0.62.0...0.63.0) - 2026-12-27
 
 ### Added
