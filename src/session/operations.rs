@@ -1172,7 +1172,7 @@ server_operations! {
             => |h, peer, report| h.report_scenario_status(peer, &report).await,
         ReportSensorMetrics(Box<SensorMetrics>) -> ()
             => |h, peer, metrics| h.report_sensor_metrics(peer, &metrics).await,
-        ReportSignatureStatus(SignatureStatusReport) -> ()
+        ReportSignatureStatus(Box<SignatureStatusReport>) -> ()
             => |h, peer, report| h.report_signature_status(peer, &report).await,
         GetConfig(()) -> String
             => |h, peer, ()| h.get_config(peer).await,
@@ -3629,7 +3629,8 @@ impl super::AgentHandle {
     }
 
     /// Sends the `report_signature_status` engine operation, the status of a
-    /// Semi-supervised Engine's rule and indicator matching.
+    /// Semi-supervised Engine's rule and indicator matching, queue drops, and
+    /// partial or missing endpoint script content.
     /// # Errors
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
     pub async fn report_signature_status(

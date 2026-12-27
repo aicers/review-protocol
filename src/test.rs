@@ -3011,8 +3011,9 @@ pub fn device_occupancy_answers() -> Vec<crate::types::DeviceOccupancyAnswer> {
 ///
 /// The first has every list non-empty, a set that failed to load with no
 /// earlier snapshot, and truncated counts from every [`TruncationOrigin`]
-/// variant, IPv4 and IPv6 addresses among them; the second has every list
-/// empty.
+/// variant, IPv4 and IPv6 addresses among them, both queue-drop origins, and
+/// script-content counts with 16 endpoints; the second has every list empty
+/// and no script-content status.
 ///
 /// [`TruncationOrigin`]: crate::types::TruncationOrigin
 #[allow(clippy::too_many_lines)] // One literal report with every list populated.
@@ -3147,6 +3148,31 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                 dropped_queue_full: 12,
                 dropped_expired: 13,
             }),
+            dropped_records: vec![
+                crate::types::DroppedRecords {
+                    origin: crate::types::DroppedRecordOrigin::Host,
+                    queue: "sigma".into(),
+                    count: u64::MAX,
+                    last_dropped_at: i64::MIN,
+                },
+                crate::types::DroppedRecords {
+                    origin: crate::types::DroppedRecordOrigin::Network,
+                    queue: "http".into(),
+                    count: 17,
+                    last_dropped_at: 1_773_586_800_000_000_000,
+                },
+            ],
+            script_content: Some(crate::types::ScriptContentStatus {
+                rate_limited: u64::MAX,
+                suppressed: 2,
+                provider_dropped: 3,
+                cut_text: 4,
+                cut_binary: 5,
+                endpoints: (1..=16_u64)
+                    .rev()
+                    .map(|count| (uuid::Uuid::from_u128(u128::from(count)), count))
+                    .collect(),
+            }),
         },
         SignatureStatusReport {
             loaded: Vec::new(),
@@ -3160,6 +3186,8 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
             kerberoasting: None,
             listed_address_logon: None,
             roasted_account_logon: None,
+            dropped_records: Vec::new(),
+            script_content: None,
         },
     ]
 }

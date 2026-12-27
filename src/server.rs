@@ -153,7 +153,8 @@ pub(crate) enum RequestCode {
     /// knows, if any; the manager answers `None` when it is the manager's
     /// current revision and the current rule sets otherwise.
     GetSignatureRules = 56,
-    /// Reports a Semi-supervised Engine's shared rule and indicator status.
+    /// Reports a Semi-supervised Engine's shared rule and indicator status,
+    /// queue drops, and partial or missing endpoint script content.
     ReportSignatureStatus = 57,
     /// Pulls the complete current list set, or `None` for the known revision.
     GetIndicatorLists = 58,

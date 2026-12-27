@@ -651,7 +651,7 @@ pub struct IndicatorListSet {
     pub indicators: Vec<u8>,
 }
 
-/// The shared status of a Semi-supervised Engine's rule and indicator matching.
+/// The shared matching, queue-drop and script-content status of a Semi-supervised Engine.
 ///
 /// The engine sends it with server request 57.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -688,6 +688,66 @@ pub struct SignatureStatusReport {
     /// Cumulative counts since engine start while enabled; `None` while disabled.
     /// The manager never acknowledges or resets these counts.
     pub roasted_account_logon: Option<RoastedAccountLogonStatus>,
+    /// The records dropped because an engine queue was full.
+    ///
+    /// Producers send one entry per `(origin, queue)`, only for queues that
+    /// dropped something, sorted by origin (`Host` before `Network`) then queue,
+    /// with at most 64 entries. These duties are not checked here.
+    /// Counts are totals since engine start, as for [`FirstSeenBinaryStatus`].
+    /// The manager never acknowledges or resets them; a smaller count than
+    /// before means that the engine restarted.
+    pub dropped_records: Vec<DroppedRecords>,
+    /// The script content endpoints sent only in part or not at all.
+    /// `None` until the engine has counted its first AMSI record.
+    pub script_content: Option<ScriptContentStatus>,
+}
+
+/// The records one queue of an engine dropped because it was full.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DroppedRecords {
+    /// Which records the queue holds.
+    pub origin: DroppedRecordOrigin,
+    /// The queue's name: the detection model that reads it or, for a queue
+    /// that holds one protocol's network records, the protocol.
+    pub queue: String,
+    /// The records dropped since the engine started.
+    pub count: u64,
+    /// When the last one was dropped, in nanoseconds since the Unix epoch.
+    pub last_dropped_at: i64,
+}
+
+/// The kind of records a queue holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DroppedRecordOrigin {
+    /// Records from endpoints.
+    Host,
+    /// Records from network sensors.
+    Network,
+}
+
+/// The script content that endpoints sent only in part or not at all, as
+/// totals since the engine started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptContentStatus {
+    /// The records sent as `rate_limited`, with the start of the text at most.
+    pub rate_limited: u64,
+    /// The scans that `suppressed` records stand for, without content. Some
+    /// can be of content that was sent before or that the policy leaves out.
+    pub suppressed: u64,
+    /// The scans the endpoints' AMSI providers reported as
+    /// dropped. It may be inaccurate.
+    pub provider_dropped: u64,
+    /// The `full` records whose text was cut at its size limit.
+    pub cut_text: u64,
+    /// The `full` records whose binary content was cut at its size limit.
+    /// This is normal for large files.
+    pub cut_binary: u64,
+    /// The endpoints with the largest sums of `rate_limited`, `suppressed`
+    /// and `cut_text`, with that sum, the largest first.
+    ///
+    /// Producers send at most 16 entries and none with a sum of 0. This is
+    /// not checked here.
+    pub endpoints: Vec<(Uuid, u64)>,
 }
 
 /// Kerberoasting counts since engine start while the model is enabled.
@@ -6785,8 +6845,107 @@ mod tests {
         );
     }
 
-    /// The six existing empty fields keep their bytes, followed only by the
-    /// revision and first-seen binary status, in that order.
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn queue_and_script_status_round_trip() {
+        let reports = crate::test::signature_status_reports();
+        let populated = reports.first().unwrap();
+        let empty = reports.last().unwrap();
+        let zero_script = super::ScriptContentStatus {
+            rate_limited: 0,
+            suppressed: 0,
+            provider_dropped: 0,
+            cut_text: 0,
+            cut_binary: 0,
+            endpoints: Vec::new(),
+        };
+        for dropped_records in [&empty.dropped_records, &populated.dropped_records] {
+            for script_content in [None, Some(&zero_script), populated.script_content.as_ref()] {
+                let mut report = empty.clone();
+                report.dropped_records = dropped_records.clone();
+                report.script_content = script_content.cloned();
+                let json = serde_json::to_vec(&report).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<super::SignatureStatusReport>(&json).unwrap(),
+                    report
+                );
+                let config = bincode::config::standard();
+                let bytes = bincode::serde::encode_to_vec(&report, config).unwrap();
+                let (decoded, used): (super::SignatureStatusReport, usize) =
+                    bincode::serde::decode_from_slice(&bytes, config).unwrap();
+                assert_eq!(decoded, report);
+                assert_eq!(used, bytes.len());
+                let mut expected = vec![0; 11];
+                expected.extend(
+                    bincode::serde::encode_to_vec(
+                        (&report.dropped_records, &report.script_content),
+                        config,
+                    )
+                    .unwrap(),
+                );
+                assert_eq!(bytes, expected);
+            }
+        }
+        assert_eq!(populated.dropped_records.len(), 2);
+        assert_eq!(populated.dropped_records.first().unwrap().count, u64::MAX);
+        assert_eq!(
+            populated.script_content.as_ref().unwrap().endpoints.len(),
+            16
+        );
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    fn queue_and_script_status_wire_layout_and_rejection() {
+        let config = bincode::config::standard();
+        let encode = |value| bincode::serde::encode_to_vec(value, config).unwrap();
+        let report = crate::test::signature_status_reports().remove(0);
+        for (index, entry) in report.dropped_records.iter().enumerate() {
+            assert_eq!(
+                bincode::serde::encode_to_vec(entry, config).unwrap(),
+                encode((
+                    u32::try_from(index).unwrap(),
+                    &entry.queue,
+                    entry.count,
+                    entry.last_dropped_at,
+                ))
+            );
+        }
+        let script = report.script_content.as_ref().unwrap();
+        assert_eq!(
+            bincode::serde::encode_to_vec(script, config).unwrap(),
+            bincode::serde::encode_to_vec(
+                (
+                    script.rate_limited,
+                    script.suppressed,
+                    script.provider_dropped,
+                    script.cut_text,
+                    script.cut_binary,
+                    &script.endpoints,
+                ),
+                config,
+            )
+            .unwrap()
+        );
+        assert!(
+            bincode::serde::decode_from_slice::<super::DroppedRecordOrigin, _>(&[2], config)
+                .is_err()
+        );
+        let bytes = bincode::serde::encode_to_vec(&report, config).unwrap();
+        for end in 0..bytes.len() {
+            assert!(
+                bincode::serde::decode_from_slice::<super::SignatureStatusReport, _>(
+                    &bytes[..end],
+                    config,
+                )
+                .is_err(),
+                "accepted a report truncated at byte {end}"
+            );
+        }
+    }
+
+    /// The six existing empty fields keep their bytes, followed by the
+    /// revision, first-seen binary status and remaining status fields.
     #[cfg(any(feature = "client", feature = "server"))]
     #[test]
     fn signature_status_trailing_fields_are_pinned() {
@@ -6815,7 +6974,7 @@ mod tests {
             report.first_seen_binary = status;
             let mut expected = vec![0; 6];
             expected.extend(suffix);
-            expected.extend([0, 0, 0]);
+            expected.extend([0, 0, 0, 0, 0]);
             let config = bincode::config::standard();
             assert_eq!(
                 bincode::serde::encode_to_vec(&report, config).unwrap(),
@@ -6923,6 +7082,8 @@ mod tests {
                     &report.kerberoasting,
                     &report.listed_address_logon,
                     &report.roasted_account_logon,
+                    &report.dropped_records,
+                    &report.script_content,
                 ))
             );
             let (decoded, used): (super::SignatureStatusReport, usize) =
@@ -7487,6 +7648,7 @@ mod credential_status_tests {
             } else {
                 expected.extend([0, 0, 0]);
             }
+            expected.extend([0, 0]);
             let config = bincode::config::standard();
             assert_eq!(
                 bincode::serde::encode_to_vec(&report, config).expect("valid test fixture"),
