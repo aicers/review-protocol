@@ -682,6 +682,133 @@ pub enum DetectionModel {
     ///   a cluster in one round, the surge is reported only if it would be
     ///   without the pattern's records too.
     EmergingPattern = 47,
+    /// A host connects repeatedly to one external destination at regular intervals.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::PeriodicConnections`], carrying [`PeriodicConnectionsDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
+    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most 8 |
+    /// | `window` | From the start of the first to the start of the last check-in counted |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | `Conn` |
+    /// | `score` | 0 to 1, higher is more suspicious |
+    /// | `category` | `CommandAndControl`, never `None` |
+    ///
+    /// Earlier observations extend only as far as the engine remembers.
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    PeriodicConnections = 48,
+    /// A host sent a large amount to one external destination, at once or over several days.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::LargeOutboundTransfer`], carrying [`OutboundTransferDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
+    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] |
+    /// | `window` | The span judged, ending no later than `time` |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | `Conn` |
+    /// | `score` | 0 to 1, higher is more suspicious |
+    /// | `category` | `Exfiltration`, never `None` |
+    ///
+    /// Earlier observations extend only as far as the engine remembers.
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    LargeOutboundTransfer = 49,
+    /// A host sent a large amount to an external destination new or unusual for it that few other hosts had uploaded to before.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::NewDestinationUpload`], carrying [`OutboundTransferDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
+    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] |
+    /// | `window` | The span judged, ending no later than `time` |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | `Conn` |
+    /// | `score` | 0 to 1, higher is more suspicious |
+    /// | `category` | `Exfiltration`, never `None` |
+    ///
+    /// Earlier observations extend only as far as the engine remembers.
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    NewDestinationUpload = 50,
+    /// A host used service control, task scheduler or WMI on an internal host
+    /// it had not used that interface on before.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::RemoteExecutionFirstSeen`], carrying [`RemoteAdminDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
+    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] ; repeated detections put targets not reported yet first |
+    /// | `window` | From the first connection start to the last record end; when longer than 24 hours, only its last 24 hours |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | `DceRpc` |
+    /// | `score` | 0 to 1, higher is more suspicious |
+    /// | `category` | `LateralMovement`, never `None` |
+    ///
+    /// Earlier observations extend only as far as the engine remembers.
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    RemoteExecutionFirstSeen = 51,
+    /// A host used a remote administration channel it had not used to any internal host before.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::RemoteAdminFirstSeen`], carrying [`RemoteAdminDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
+    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] ; repeated detections put targets not reported yet first |
+    /// | `window` | From the first connection start to the last record end; when longer than 24 hours, only its last 24 hours |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | The latest connection record kind: `Http`, `Conn` or `DceRpc` |
+    /// | `score` | 0 to 1, higher is more suspicious |
+    /// | `category` | `LateralMovement`, never `None` |
+    ///
+    /// Earlier observations extend only as far as the engine remembers.
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    RemoteAdminFirstSeen = 52,
+    /// In a short time, a host administered more internal hosts new to it than its own past baseline.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::RemoteAdminFanOut`], carrying [`RemoteAdminDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`], source IP and role [`ThreatRole::Actor`] |
+    /// | `related_ips` | Destination or target addresses, role [`EndpointRole::Destination`], latest first; at most [`MAX_RELATED_IPS`] ; repeated detections put targets not reported yet first |
+    /// | `window` | From the first connection start to the last record end; when longer than 24 hours, only its last 24 hours |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | The latest connection record kind: `Http`, `Conn` or `DceRpc` |
+    /// | `score` | 0 to 1, higher is more suspicious |
+    /// | `category` | `LateralMovement`, never `None` |
+    ///
+    /// Earlier observations extend only as far as the engine remembers.
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    RemoteAdminFanOut = 53,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -815,6 +942,11 @@ pub enum Target {
         /// [`DetectionModel::PolicyScenarioMatch`] detection, the start can be
         /// later than the first of them: the window is no longer than the
         /// scenario's time window.
+        /// For periodic connections it runs between the first and last check-in
+        /// starts. For transfers it is the span judged, ending no later than
+        /// the detection time. For remote administration it runs from the first
+        /// connection start to the last record end, keeping only the last
+        /// 24 hours when longer.
         window: TimeWindow,
     },
 }
@@ -970,6 +1102,18 @@ pub enum Detail {
     ScenarioMatch(ScenarioMatchDetail),
     PolicyScenarioMatch(ScenarioMatchDetail),
     EmergingPattern(EmergingPatternDetail),
+    /// The detail for [`DetectionModel::PeriodicConnections`]; its producer contract applies.
+    PeriodicConnections(PeriodicConnectionsDetail),
+    /// The detail for [`DetectionModel::LargeOutboundTransfer`]; its producer contract applies.
+    LargeOutboundTransfer(OutboundTransferDetail),
+    /// The detail for [`DetectionModel::NewDestinationUpload`]; its producer contract applies.
+    NewDestinationUpload(OutboundTransferDetail),
+    /// The detail for [`DetectionModel::RemoteExecutionFirstSeen`]; its producer contract applies.
+    RemoteExecutionFirstSeen(RemoteAdminDetail),
+    /// The detail for [`DetectionModel::RemoteAdminFirstSeen`]; its producer contract applies.
+    RemoteAdminFirstSeen(RemoteAdminDetail),
+    /// The detail for [`DetectionModel::RemoteAdminFanOut`]; its producer contract applies.
+    RemoteAdminFanOut(RemoteAdminDetail),
 }
 
 impl Detail {
@@ -1025,6 +1169,12 @@ impl Detail {
             Self::ScenarioMatch(_) => DetectionModel::ScenarioMatch,
             Self::PolicyScenarioMatch(_) => DetectionModel::PolicyScenarioMatch,
             Self::EmergingPattern(_) => DetectionModel::EmergingPattern,
+            Self::PeriodicConnections(_) => DetectionModel::PeriodicConnections,
+            Self::LargeOutboundTransfer(_) => DetectionModel::LargeOutboundTransfer,
+            Self::NewDestinationUpload(_) => DetectionModel::NewDestinationUpload,
+            Self::RemoteExecutionFirstSeen(_) => DetectionModel::RemoteExecutionFirstSeen,
+            Self::RemoteAdminFirstSeen(_) => DetectionModel::RemoteAdminFirstSeen,
+            Self::RemoteAdminFanOut(_) => DetectionModel::RemoteAdminFanOut,
         }
     }
 
@@ -1091,7 +1241,13 @@ impl Detail {
             | Self::CustomerFirstSeenBinary(_)
             | Self::ScenarioMatch(_)
             | Self::PolicyScenarioMatch(_)
-            | Self::EmergingPattern(_) => None,
+            | Self::EmergingPattern(_)
+            | Self::PeriodicConnections(_)
+            | Self::LargeOutboundTransfer(_)
+            | Self::NewDestinationUpload(_)
+            | Self::RemoteExecutionFirstSeen(_)
+            | Self::RemoteAdminFirstSeen(_)
+            | Self::RemoteAdminFanOut(_) => None,
         }
     }
 }
@@ -2127,6 +2283,209 @@ pub struct EmergingPatternDetail {
     pub truncated: u64,
 }
 
+/// An external destination, grouped by name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Destination {
+    /// The group, usually the lowercase registrable domain; a network in CIDR notation with
+    /// `name_source` None when the engine has no name. The peer chooses a TLS, HTTP or DNS
+    /// name and can forge it: display `name_source` and the addresses in `related_ips` beside
+    /// it.
+    pub name: String,
+    /// Where the name came from.
+    pub name_source: DestinationNameSource,
+    /// The destination ports, at most 8.
+    pub ports: Vec<u16>,
+    /// Internal hosts that recently connected to it, this host included.
+    pub internal_hosts: u64,
+    /// Their share of internal hosts recently connected to any external destination, 0 to 1.
+    pub internal_share: f64,
+    /// When this host first connected to it, as far as the engine remembers, in nanoseconds
+    /// since the Unix epoch, UTC.
+    pub first_seen: i64,
+}
+
+/// The detail of a periodic connections detection.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PeriodicConnectionsDetail {
+    /// The external destination.
+    pub destination: Destination,
+    /// The destination port.
+    pub port: u16,
+    /// The IP protocol number.
+    pub proto: u8,
+    /// Check-ins counted; connections started close together count as one.
+    pub check_ins: u64,
+    /// The median seconds between check-in starts.
+    pub median_interval_secs: f64,
+    /// How much intervals scatter for their usual length, as the engine measures it; 0 is
+    /// perfectly regular. Not computable from the other fields.
+    pub dispersion: f64,
+    /// The median bytes sent per check-in.
+    pub median_sent_bytes: u64,
+    /// How much bytes sent per check-in scatter relative to their median; 0 when that median
+    /// is 0.
+    pub sent_dispersion: f64,
+    /// Hours of the last 24 with a check-in.
+    pub active_hours: u8,
+    /// The share of check-ins without an answer, 0 to 1.
+    pub unanswered_share: f64,
+    /// Other hosts that recently did the same to this destination and port and were not
+    /// reported.
+    pub other_hosts: u64,
+    /// This reports again something already reported, because it grew or went on.
+    pub repeated: bool,
+    /// Detections of this model at this site dropped by the engine's output limit since the
+    /// last one it sent for them.
+    pub suppressed_detections: u64,
+    /// Addresses omitted from `related_ips` because of the model's maximum (see its producer
+    /// contract). An address omitted more than once can count more than once.
+    pub truncated_related_ips: u64,
+}
+
+/// The detail of a large outbound transfer or new destination upload.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutboundTransferDetail {
+    /// The span the amount was judged over; always Day for `NewDestinationUpload`.
+    pub basis: TransferBasis,
+    /// The external destination.
+    pub destination: Destination,
+    /// Bytes sent to this destination in that span; for Week only on the days counted,
+    /// excluding days already reported on their own.
+    pub sent_bytes: u64,
+    /// Bytes received from this destination over the same span and counted days.
+    pub received_bytes: u64,
+    /// Week only, otherwise empty: each counted UTC day start in nanoseconds since the Unix
+    /// epoch and bytes sent, oldest first, at most 7.
+    pub daily_sent: Vec<(i64, u64)>,
+    /// The most this host sent to this destination in one earlier day.
+    pub previous_daily_max: u64,
+    /// The most this host sent to any one external destination in one earlier day; for
+    /// display only.
+    pub host_daily_max: u64,
+    /// Other internal hosts that uploaded to this destination around the same days; an
+    /// estimate when large.
+    pub other_uploading_hosts: u64,
+    /// When the engine first saw this host, in nanoseconds since the Unix epoch, UTC.
+    pub host_first_seen: i64,
+    /// This reports again something already reported, because it grew or went on.
+    pub repeated: bool,
+    /// Detections of this model at this site dropped by the engine's output limit since the
+    /// last one it sent for them.
+    pub suppressed_detections: u64,
+    /// Addresses omitted from `related_ips` because of the model's maximum (see its producer
+    /// contract). An address omitted more than once can count more than once.
+    pub truncated_related_ips: u64,
+}
+
+/// The detail of a remote administration detection. Earlier observations extend only as far as the engine remembers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteAdminDetail {
+    /// Each used channel once.
+    pub channels: Vec<RemoteAdminChannel>,
+    /// The destination ports, at most 8.
+    pub ports: Vec<u16>,
+    /// `RemoteExecution` only, at most 16 operations.
+    pub operations: Vec<RemoteOperation>,
+    /// Distinct internal hosts: for `RemoteExecutionFirstSeen`, hosts the source had not used
+    /// this interface on before, even if administered over another interface or channel; for
+    /// `RemoteAdminFirstSeen`, hosts reached over the newly used channel up to detection time,
+    /// even if administered over another channel; for `RemoteAdminFanOut`, hosts never
+    /// administered over any channel before, all channels together.
+    pub new_targets: u64,
+    /// Hosts it administered in the period before.
+    pub usual_targets: u64,
+    /// The source's past baseline of new targets compared by `RemoteAdminFanOut`; not
+    /// necessarily its highest past count.
+    pub previous_max: u64,
+    /// When the engine first saw the source, in nanoseconds since the Unix epoch, UTC.
+    pub source_first_seen: i64,
+    /// The engine could not remember every target: whether one is new is uncertain, or
+    /// `new_targets` is an estimate.
+    pub target_limit_reached: bool,
+    /// This reports again something already reported, because it grew or went on.
+    pub repeated: bool,
+    /// Detections of this model at this site dropped by the engine's output limit since the
+    /// last one it sent for them.
+    pub suppressed_detections: u64,
+    /// Addresses omitted from `related_ips` because of the model's maximum (see its producer
+    /// contract).
+    pub truncated_related_ips: u64,
+}
+
+/// A remote execution operation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteOperation {
+    /// The remote execution interface.
+    pub interface: RemoteInterface,
+    /// The DCE-RPC operation number.
+    pub opnum: u16,
+    /// The operation action.
+    pub action: RemoteAction,
+    /// The MITRE ATT&CK technique ID, such as T1569.002.
+    pub technique: String,
+}
+
+/// The source of a destination name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum DestinationNameSource {
+    /// TLS name.
+    Tls,
+    /// HTTP name.
+    Http,
+    /// DNS name.
+    Dns,
+    /// No name; the destination is a network.
+    None,
+}
+
+/// The span over which an outbound amount was judged.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum TransferBasis {
+    /// An hour.
+    Hour,
+    /// A day.
+    Day,
+    /// A week.
+    Week,
+}
+
+/// A remote administration channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RemoteAdminChannel {
+    /// Windows Remote Management.
+    WinRm,
+    /// Remote Desktop Protocol.
+    Rdp,
+    /// Secure Shell.
+    Ssh,
+    /// A remote execution interface.
+    RemoteExecution,
+}
+
+/// A remote execution interface.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RemoteInterface {
+    /// Service control.
+    ServiceControl,
+    /// Task scheduler.
+    TaskScheduler,
+    /// Windows Management Instrumentation.
+    Wmi,
+}
+
+/// A remote execution action.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RemoteAction {
+    /// Create a resource.
+    Create,
+    /// Start a resource.
+    Start,
+    /// Change a resource.
+    Change,
+    /// Execute an operation.
+    Execute,
+}
+
 /// One feature column describing the place of an emerging pattern.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PatternColumn {
@@ -2719,6 +3078,11 @@ impl DetectionEvent {
     ///     [`Target::Subject`] with a [`PrimarySubject::Host`] or
     ///     [`PrimarySubject::Endpoint`] primary subject.
     ///
+    ///     For [`Detail::PeriodicConnections`], [`Detail::LargeOutboundTransfer`],
+    ///     [`Detail::NewDestinationUpload`], [`Detail::RemoteExecutionFirstSeen`],
+    ///     [`Detail::RemoteAdminFirstSeen`] and [`Detail::RemoteAdminFanOut`]:
+    ///     the target is [`Target::Subject`] with a [`PrimarySubject::Host`].
+    ///
     /// Rule 16 is checked after rule 15:
     ///
     /// 16. For [`Detail::WindowClusterNovelty`],
@@ -2891,6 +3255,12 @@ fn detail_allows_target(detail: &Detail, target: &Target) -> bool {
         Detail::ClusterNovelty(_) | Detail::ClusterInflowSurge(_) | Detail::EmergingPattern(_) => {
             matches!(primary, Some(PrimarySubject::Cluster { .. }))
         }
+        Detail::PeriodicConnections(_)
+        | Detail::LargeOutboundTransfer(_)
+        | Detail::NewDestinationUpload(_)
+        | Detail::RemoteExecutionFirstSeen(_)
+        | Detail::RemoteAdminFirstSeen(_)
+        | Detail::RemoteAdminFanOut(_) => matches!(primary, Some(PrimarySubject::Host { .. })),
         Detail::SourceConcentratedOutlier(_) => matches!(
             primary,
             Some(PrimarySubject::Host { .. } | PrimarySubject::Endpoint { .. })
@@ -3628,7 +3998,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 48] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 54] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -3677,6 +4047,12 @@ mod tests {
         (DetectionModel::ScenarioMatch, 45),
         (DetectionModel::PolicyScenarioMatch, 46),
         (DetectionModel::EmergingPattern, 47),
+        (DetectionModel::PeriodicConnections, 48),
+        (DetectionModel::LargeOutboundTransfer, 49),
+        (DetectionModel::NewDestinationUpload, 50),
+        (DetectionModel::RemoteExecutionFirstSeen, 51),
+        (DetectionModel::RemoteAdminFirstSeen, 52),
+        (DetectionModel::RemoteAdminFanOut, 53),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -4018,7 +4394,91 @@ mod tests {
         .chain(time_series_details())
         .chain(scenario_details(&scenario_match()))
         .chain([Detail::EmergingPattern(emerging_pattern())])
+        .chain(connection_details())
         .collect()
+    }
+
+    pub(super) fn connection_details() -> Vec<Detail> {
+        let periodic = PeriodicConnectionsDetail {
+            destination: Destination {
+                name: "example.com".into(),
+                name_source: DestinationNameSource::Tls,
+                ports: vec![443],
+                internal_hosts: 3,
+                internal_share: 0.25,
+                first_seen: -1,
+            },
+            port: 443,
+            proto: 6,
+            check_ins: 4,
+            median_interval_secs: 30.5,
+            dispersion: 0.1,
+            median_sent_bytes: 50,
+            sent_dispersion: 0.2,
+            active_hours: 1,
+            unanswered_share: 0.25,
+            other_hosts: 2,
+            repeated: true,
+            suppressed_detections: 3,
+            truncated_related_ips: 4,
+        };
+        let outbound = OutboundTransferDetail {
+            basis: TransferBasis::Week,
+            destination: Destination {
+                name: "example.com".into(),
+                name_source: DestinationNameSource::Tls,
+                ports: vec![443],
+                internal_hosts: 3,
+                internal_share: 0.25,
+                first_seen: -1,
+            },
+            sent_bytes: 1234,
+            received_bytes: 234,
+            daily_sent: vec![(0, 1234)],
+            previous_daily_max: 100,
+            host_daily_max: 200,
+            other_uploading_hosts: 3,
+            host_first_seen: -2,
+            repeated: false,
+            suppressed_detections: 4,
+            truncated_related_ips: 5,
+        };
+        let remote = RemoteAdminDetail {
+            channels: vec![RemoteAdminChannel::RemoteExecution],
+            ports: vec![135],
+            operations: vec![RemoteOperation {
+                interface: RemoteInterface::ServiceControl,
+                opnum: 12,
+                action: RemoteAction::Create,
+                technique: "T1569.002".into(),
+            }],
+            new_targets: 3,
+            usual_targets: 4,
+            previous_max: 2,
+            source_first_seen: -3,
+            target_limit_reached: true,
+            repeated: false,
+            suppressed_detections: 5,
+            truncated_related_ips: 6,
+        };
+        let mut upload = outbound.clone();
+        upload.basis = TransferBasis::Day;
+        upload.daily_sent.clear();
+        upload.destination.name = "203.0.113.0/24".into();
+        upload.destination.name_source = DestinationNameSource::None;
+        vec![
+            Detail::PeriodicConnections(periodic),
+            Detail::LargeOutboundTransfer(outbound),
+            Detail::NewDestinationUpload(upload),
+            Detail::RemoteExecutionFirstSeen(remote.clone()),
+            Detail::RemoteAdminFirstSeen(RemoteAdminDetail {
+                channels: vec![RemoteAdminChannel::Ssh],
+                operations: vec![],
+                ports: vec![22],
+                ..remote.clone()
+            }),
+            Detail::RemoteAdminFanOut(remote),
+        ]
     }
 
     /// The id of the domain controller in [`kerberoasting`].
@@ -4792,7 +5252,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 47"
+                "numbers are contiguous from 0 through 53"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -4838,7 +5298,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(48_u32).is_err());
+        assert!(DetectionModel::try_from(54_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -4916,7 +5376,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("48").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("54").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -7989,6 +8449,102 @@ mod tests {
     }
 
     #[test]
+    fn connection_producer_limits_are_not_validation_rules() {
+        for mut detail in connection_details() {
+            match &mut detail {
+                Detail::PeriodicConnections(d) => {
+                    d.destination.ports = vec![443; 9];
+                    d.active_hours = 25;
+                    d.unanswered_share = 2.0;
+                }
+                Detail::LargeOutboundTransfer(d) | Detail::NewDestinationUpload(d) => {
+                    d.destination.ports = vec![443; 9];
+                    d.basis = TransferBasis::Hour;
+                    d.daily_sent = vec![(0, 1); 8];
+                }
+                Detail::RemoteExecutionFirstSeen(d)
+                | Detail::RemoteAdminFirstSeen(d)
+                | Detail::RemoteAdminFanOut(d) => {
+                    d.channels = vec![RemoteAdminChannel::RemoteExecution; 2];
+                    d.ports = vec![135; 9];
+                    d.operations = vec![
+                        RemoteOperation {
+                            interface: RemoteInterface::ServiceControl,
+                            opnum: 12,
+                            action: RemoteAction::Create,
+                            technique: "T1569.002".into(),
+                        };
+                        17
+                    ];
+                }
+                _ => unreachable!("only the six connection models are supplied"),
+            }
+            let mut event = event_with(detail);
+            event.category = None;
+            event.score = 2.0;
+            event.raw_event_kind = RawEventKind::Dns;
+            if let Target::Subject {
+                primary: PrimarySubject::Host { role, .. },
+                related_ips,
+                ..
+            } = &mut event.target
+            {
+                *role = ThreatRole::Target;
+                related_ips.resize(
+                    9,
+                    RelatedIp {
+                        ip: "203.0.113.1".parse().expect("valid test address"),
+                        role: EndpointRole::Source,
+                    },
+                );
+            }
+            assert_eq!(event.validate(), Ok(()), "{:?}", event.detection_model);
+        }
+    }
+
+    #[test]
+    fn connection_details_require_host_subjects_under_rule_15() {
+        let mut sensor = subject(PrimarySubject::Sensor);
+        sensor.sensor = Some("sensor-1".into());
+        let network = subject(PrimarySubject::Network {
+            customer: 2,
+            name: "office".into(),
+            role: ThreatRole::Target,
+        });
+        for detail in connection_details() {
+            let valid = event_with(detail.clone());
+            assert_eq!(valid.validate(), Ok(()));
+            assert_eq!(detail.time_series_id(), None);
+            for mut event in [
+                raw_event_target(),
+                subject(cluster()),
+                sensor.clone(),
+                network.clone(),
+                endpoint_event(),
+            ] {
+                event.detection_model = detail.detection_model();
+                event.detail = detail.clone();
+                assert_eq!(
+                    assert_rule(&event, 15),
+                    DetectionEventError::TargetMismatch {
+                        detection_model: detail.detection_model()
+                    }
+                );
+                let mut mismatch = event.clone();
+                mismatch.detection_model = DetectionModel::NonBrowser;
+                assert_rule(&mismatch, 1);
+                event.score = f64::NAN;
+                assert_rule(&event, 6);
+            }
+            let mut endpoint = endpoint_event();
+            endpoint.detection_model = detail.detection_model();
+            endpoint.detail = detail;
+            endpoint.sensor = None;
+            assert_rule(&endpoint, 11);
+        }
+    }
+
+    #[test]
     fn validate_requires_the_target_each_clustering_model_allows() {
         let raw_event = || {
             let mut event = raw_event_target();
@@ -8674,7 +9230,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&48_u32),
+                &encode(&54_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -9681,9 +10237,54 @@ mod bincode_tests {
     }
 
     #[test]
-    fn shared_detection_events_end_with_emerging_pattern() {
+    fn shared_detection_events_end_with_connection_models() {
         let events = crate::test::detection_events();
-        let last = events.last().expect("the batch is nonempty");
+        let last = &events[events.len() - 6..];
+        let expected = [
+            DetectionModel::PeriodicConnections,
+            DetectionModel::LargeOutboundTransfer,
+            DetectionModel::NewDestinationUpload,
+            DetectionModel::RemoteExecutionFirstSeen,
+            DetectionModel::RemoteAdminFirstSeen,
+            DetectionModel::RemoteAdminFanOut,
+        ];
+        for (event, model) in last.iter().zip(expected) {
+            assert_eq!(event.detection_model, model);
+            assert_eq!(event.validate(), Ok(()));
+            assert!(matches!(
+                event.target,
+                Target::Subject {
+                    primary: PrimarySubject::Host {
+                        role: ThreatRole::Actor,
+                        ..
+                    },
+                    ..
+                }
+            ));
+            assert!((0.0..=1.0).contains(&event.score));
+            assert!(event.category.is_some());
+        }
+        assert!(
+            matches!(&last[0].detail, Detail::PeriodicConnections(d) if d.destination.name_source == DestinationNameSource::Tls)
+        );
+        assert!(
+            matches!(&last[1].detail, Detail::LargeOutboundTransfer(d) if !d.daily_sent.is_empty())
+        );
+        assert!(
+            matches!(&last[2].detail, Detail::NewDestinationUpload(d) if d.destination.name_source == DestinationNameSource::None)
+        );
+        assert!(
+            matches!(&last[3].detail, Detail::RemoteExecutionFirstSeen(d) if !d.operations.is_empty())
+        );
+    }
+
+    #[test]
+    fn shared_detection_events_include_emerging_pattern() {
+        let events = crate::test::detection_events();
+        let last = events
+            .iter()
+            .find(|event| matches!(event.detail, Detail::EmergingPattern(_)))
+            .expect("the batch contains an emerging pattern");
         let Detail::EmergingPattern(pattern) = &last.detail else {
             panic!("the last event must be an EmergingPattern");
         };
@@ -9742,7 +10343,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             channels,
-            [(events.len() - 3, Some(100)), (events.len() - 2, None)]
+            [(events.len() - 9, Some(100)), (events.len() - 8, None)]
         );
         for (index, _) in channels {
             assert_eq!(events[index].sensor.as_deref(), Some("sensor-1"));
@@ -9750,7 +10351,7 @@ mod bincode_tests {
         }
 
         // Only the tagged one of them and the two scenario events before them
-        // have a site.
+        // have a site among the earlier events; all six connection models do too.
         let sites: Vec<_> = events
             .iter()
             .enumerate()
@@ -9758,7 +10359,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             sites,
-            [5, 4, 3].map(|from_end| (events.len() - from_end, "seoul"))
+            [11, 10, 9, 6, 5, 4, 3, 2, 1].map(|from_end| (events.len() - from_end, "seoul"))
         );
 
         // Every primary subject variant appears, by its encoded tag.
@@ -9799,14 +10400,14 @@ mod bincode_tests {
         assert_eq!(
             appended,
             (21..45)
-                .chain([43, 45, 46, 0, 0, 47])
+                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53])
                 .map(Some)
                 .collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..48).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..54).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 
@@ -10214,5 +10815,385 @@ mod bincode_tests {
         };
         assert!(event.validate().is_err());
         assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+
+    fn forms() -> Vec<Detail> {
+        let filled = super::tests::connection_details();
+        let mut empty = filled.clone();
+        for detail in &mut empty {
+            match detail {
+                Detail::PeriodicConnections(d) => d.destination.ports.clear(),
+                Detail::LargeOutboundTransfer(d) | Detail::NewDestinationUpload(d) => {
+                    d.destination.ports.clear();
+                    d.daily_sent.clear();
+                }
+                Detail::RemoteExecutionFirstSeen(d)
+                | Detail::RemoteAdminFirstSeen(d)
+                | Detail::RemoteAdminFanOut(d) => {
+                    d.channels.clear();
+                    d.ports.clear();
+                    d.operations.clear();
+                }
+                _ => unreachable!(),
+            }
+        }
+        for source in [
+            DestinationNameSource::Tls,
+            DestinationNameSource::Http,
+            DestinationNameSource::Dns,
+            DestinationNameSource::None,
+        ] {
+            for mut detail in filled.clone() {
+                match &mut detail {
+                    Detail::PeriodicConnections(d) => d.destination.name_source = source,
+                    Detail::LargeOutboundTransfer(d) | Detail::NewDestinationUpload(d) => {
+                        d.destination.name_source = source;
+                    }
+                    _ => (),
+                }
+                empty.push(detail);
+            }
+        }
+        for basis in [TransferBasis::Hour, TransferBasis::Day, TransferBasis::Week] {
+            for mut detail in filled.clone() {
+                if let Detail::LargeOutboundTransfer(d) | Detail::NewDestinationUpload(d) =
+                    &mut detail
+                {
+                    d.basis = basis;
+                    empty.push(detail);
+                }
+            }
+        }
+        for interface in [
+            RemoteInterface::ServiceControl,
+            RemoteInterface::TaskScheduler,
+            RemoteInterface::Wmi,
+        ] {
+            for action in [
+                RemoteAction::Create,
+                RemoteAction::Start,
+                RemoteAction::Change,
+                RemoteAction::Execute,
+            ] {
+                for mut detail in filled.clone() {
+                    if let Detail::RemoteExecutionFirstSeen(d)
+                    | Detail::RemoteAdminFirstSeen(d)
+                    | Detail::RemoteAdminFanOut(d) = &mut detail
+                    {
+                        d.channels = vec![
+                            RemoteAdminChannel::WinRm,
+                            RemoteAdminChannel::Rdp,
+                            RemoteAdminChannel::Ssh,
+                            RemoteAdminChannel::RemoteExecution,
+                        ];
+                        d.operations = vec![RemoteOperation {
+                            interface,
+                            opnum: 17,
+                            action,
+                            technique: "T1569.002".into(),
+                        }];
+                        empty.push(detail);
+                    }
+                }
+            }
+        }
+        empty.extend(filled);
+        empty
+    }
+
+    fn round_trip<T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug>(
+        value: &T,
+    ) {
+        let json = serde_json::to_vec(value).expect("valid test value");
+        assert_eq!(
+            &serde_json::from_slice::<T>(&json).expect("valid test value"),
+            value
+        );
+        #[cfg(any(feature = "client", feature = "server"))]
+        {
+            let bytes = encode(value);
+            let (decoded, used): (T, usize) =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                    .expect("valid test value");
+            assert_eq!(&decoded, value);
+            assert_eq!(used, bytes.len());
+        }
+    }
+
+    #[test]
+    fn empty_and_filled_connection_details_round_trip() {
+        for detail in forms() {
+            round_trip(&detail);
+        }
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
+        bincode::serde::encode_to_vec(value, bincode::config::standard()).expect("valid test value")
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn destination_bytes(d: &Destination) -> Vec<u8> {
+        let mut bytes = encode(&d.name);
+        bytes.extend(encode(&match d.name_source {
+            DestinationNameSource::Tls => 0_u32,
+            DestinationNameSource::Http => 1,
+            DestinationNameSource::Dns => 2,
+            DestinationNameSource::None => 3,
+        }));
+        bytes.extend(encode(&(
+            &d.ports,
+            d.internal_hosts,
+            d.internal_share,
+            d.first_seen,
+        )));
+        assert_eq!(encode(d), bytes);
+        bytes
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn operation_bytes(o: &RemoteOperation) -> Vec<u8> {
+        let mut bytes = encode(&match o.interface {
+            RemoteInterface::ServiceControl => 0_u32,
+            RemoteInterface::TaskScheduler => 1,
+            RemoteInterface::Wmi => 2,
+        });
+        bytes.extend(encode(&o.opnum));
+        bytes.extend(encode(&match o.action {
+            RemoteAction::Create => 0_u32,
+            RemoteAction::Start => 1,
+            RemoteAction::Change => 2,
+            RemoteAction::Execute => 3,
+        }));
+        bytes.extend(encode(&o.technique));
+        assert_eq!(encode(o), bytes);
+        bytes
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[test]
+    #[allow(clippy::too_many_lines)] // Independently specifies all six wire layouts.
+    fn connection_fields_and_nested_types_keep_wire_order() {
+        for detail in forms() {
+            let mut bytes = match &detail {
+                Detail::PeriodicConnections(d) => {
+                    let mut b = destination_bytes(&d.destination);
+                    b.extend(encode(&(
+                        d.port,
+                        d.proto,
+                        d.check_ins,
+                        d.median_interval_secs,
+                        d.dispersion,
+                        d.median_sent_bytes,
+                        d.sent_dispersion,
+                        d.active_hours,
+                        d.unanswered_share,
+                        d.other_hosts,
+                        d.repeated,
+                        d.suppressed_detections,
+                        d.truncated_related_ips,
+                    )));
+                    assert_eq!(encode(d), b);
+                    b
+                }
+                Detail::LargeOutboundTransfer(d) | Detail::NewDestinationUpload(d) => {
+                    let mut b = encode(&match d.basis {
+                        TransferBasis::Hour => 0_u32,
+                        TransferBasis::Day => 1,
+                        TransferBasis::Week => 2,
+                    });
+                    b.extend(destination_bytes(&d.destination));
+                    b.extend(encode(&(
+                        d.sent_bytes,
+                        d.received_bytes,
+                        &d.daily_sent,
+                        d.previous_daily_max,
+                        d.host_daily_max,
+                        d.other_uploading_hosts,
+                        d.host_first_seen,
+                        d.repeated,
+                        d.suppressed_detections,
+                        d.truncated_related_ips,
+                    )));
+                    assert_eq!(encode(d), b);
+                    b
+                }
+                Detail::RemoteExecutionFirstSeen(d)
+                | Detail::RemoteAdminFirstSeen(d)
+                | Detail::RemoteAdminFanOut(d) => {
+                    let mut b = encode(&u64::try_from(d.channels.len()).expect("valid test value"));
+                    for c in &d.channels {
+                        b.extend(encode(&match c {
+                            RemoteAdminChannel::WinRm => 0_u32,
+                            RemoteAdminChannel::Rdp => 1,
+                            RemoteAdminChannel::Ssh => 2,
+                            RemoteAdminChannel::RemoteExecution => 3,
+                        }));
+                    }
+                    b.extend(encode(&d.ports));
+                    b.extend(encode(
+                        &u64::try_from(d.operations.len()).expect("valid test value"),
+                    ));
+                    for o in &d.operations {
+                        b.extend(operation_bytes(o));
+                    }
+                    b.extend(encode(&(
+                        d.new_targets,
+                        d.usual_targets,
+                        d.previous_max,
+                        d.source_first_seen,
+                        d.target_limit_reached,
+                        d.repeated,
+                        d.suppressed_detections,
+                        d.truncated_related_ips,
+                    )));
+                    assert_eq!(encode(d), b);
+                    b
+                }
+                _ => unreachable!(),
+            };
+            let tag = match detail {
+                Detail::PeriodicConnections(_) => 48,
+                Detail::LargeOutboundTransfer(_) => 49,
+                Detail::NewDestinationUpload(_) => 50,
+                Detail::RemoteExecutionFirstSeen(_) => 51,
+                Detail::RemoteAdminFirstSeen(_) => 52,
+                Detail::RemoteAdminFanOut(_) => 53,
+                _ => unreachable!(),
+            };
+            bytes.insert(0, tag);
+            assert_eq!(encode(&detail), bytes);
+            assert_eq!(encode(&detail.detection_model()), [tag]);
+        }
+        assert!(
+            bincode::serde::decode_from_slice::<Detail, _>(&[54], bincode::config::standard())
+                .is_err()
+        );
+    }
+    #[test]
+    fn destinationnamesource_variants_keep_tags_and_round_trip() {
+        for (tag, value) in [
+            (0_u8, DestinationNameSource::Tls),
+            (1_u8, DestinationNameSource::Http),
+            (2_u8, DestinationNameSource::Dns),
+            (3_u8, DestinationNameSource::None),
+        ] {
+            round_trip(&value);
+            assert!(
+                serde_json::to_string(&value)
+                    .expect("valid test value")
+                    .contains(match value {
+                        DestinationNameSource::Tls => "Tls",
+                        DestinationNameSource::Http => "Http",
+                        DestinationNameSource::Dns => "Dns",
+                        DestinationNameSource::None => "None",
+                    })
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&value), [tag]);
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+    }
+    #[test]
+    fn transferbasis_variants_keep_tags_and_round_trip() {
+        for (tag, value) in [
+            (0_u8, TransferBasis::Hour),
+            (1_u8, TransferBasis::Day),
+            (2_u8, TransferBasis::Week),
+        ] {
+            round_trip(&value);
+            assert!(
+                serde_json::to_string(&value)
+                    .expect("valid test value")
+                    .contains(match value {
+                        TransferBasis::Hour => "Hour",
+                        TransferBasis::Day => "Day",
+                        TransferBasis::Week => "Week",
+                    })
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&value), [tag]);
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+    }
+    #[test]
+    fn remoteadminchannel_variants_keep_tags_and_round_trip() {
+        for (tag, value) in [
+            (0_u8, RemoteAdminChannel::WinRm),
+            (1_u8, RemoteAdminChannel::Rdp),
+            (2_u8, RemoteAdminChannel::Ssh),
+            (3_u8, RemoteAdminChannel::RemoteExecution),
+        ] {
+            round_trip(&value);
+            assert!(
+                serde_json::to_string(&value)
+                    .expect("valid test value")
+                    .contains(match value {
+                        RemoteAdminChannel::WinRm => "WinRm",
+                        RemoteAdminChannel::Rdp => "Rdp",
+                        RemoteAdminChannel::Ssh => "Ssh",
+                        RemoteAdminChannel::RemoteExecution => "RemoteExecution",
+                    })
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&value), [tag]);
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+    }
+    #[test]
+    fn remoteinterface_variants_keep_tags_and_round_trip() {
+        for (tag, value) in [
+            (0_u8, RemoteInterface::ServiceControl),
+            (1_u8, RemoteInterface::TaskScheduler),
+            (2_u8, RemoteInterface::Wmi),
+        ] {
+            round_trip(&value);
+            assert!(
+                serde_json::to_string(&value)
+                    .expect("valid test value")
+                    .contains(match value {
+                        RemoteInterface::ServiceControl => "ServiceControl",
+                        RemoteInterface::TaskScheduler => "TaskScheduler",
+                        RemoteInterface::Wmi => "Wmi",
+                    })
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&value), [tag]);
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
+    }
+    #[test]
+    fn remoteaction_variants_keep_tags_and_round_trip() {
+        for (tag, value) in [
+            (0_u8, RemoteAction::Create),
+            (1_u8, RemoteAction::Start),
+            (2_u8, RemoteAction::Change),
+            (3_u8, RemoteAction::Execute),
+        ] {
+            round_trip(&value);
+            assert!(
+                serde_json::to_string(&value)
+                    .expect("valid test value")
+                    .contains(match value {
+                        RemoteAction::Create => "Create",
+                        RemoteAction::Start => "Start",
+                        RemoteAction::Change => "Change",
+                        RemoteAction::Execute => "Execute",
+                    })
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(encode(&value), [tag]);
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = tag;
+        }
     }
 }

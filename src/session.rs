@@ -373,8 +373,14 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.79.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.79.0` appends detection model and detail 47,
+//! The protocol is `0.80.0`, and the library's `>=0.49.0` suggested floor is
+//! unchanged. `0.80.0` appends detection models and details 48 through 53:
+//! `PeriodicConnections`, `LargeOutboundTransfer`, `NewDestinationUpload`,
+//! `RemoteExecutionFirstSeen`, `RemoteAdminFirstSeen` and `RemoteAdminFanOut`.
+//! Rule 15 requires host subjects for them; the remaining producer contracts
+//! belong to the engine. Existing payloads keep their bytes; earlier peers
+//! cannot decode these variants.
+//! `0.79.0` appends detection model and detail 47,
 //! `EmergingPattern`, with `EmergingPatternDetail`, `PatternColumn` and
 //! `PatternValue`. Rules 14 and 15 cover its representatives and cluster
 //! subject. Every existing payload keeps its bytes; an earlier peer cannot
