@@ -373,8 +373,14 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.80.0`, and the library's `>=0.49.0` suggested floor is
-//! unchanged. `0.80.0` appends detection models and details 48 through 53:
+//! The protocol is `0.81.0`. It widens `KerberoastingDetail`, appends
+//! `ListedAddressLogon` and `RoastedAccountLogon`, and adds trailing status counts.
+//! The bytes of `KerberoastingDetail`, events carrying it and the status report
+//! differ from `0.80.0`, with no fallback. An earlier peer cannot decode the new
+//! variants. Every other payload keeps its bytes.
+//! The library's `>=0.49.0` suggested floor is unchanged.
+//!
+//! `0.80.0` appends detection models and details 48 through 53:
 //! `PeriodicConnections`, `LargeOutboundTransfer`, `NewDestinationUpload`,
 //! `RemoteExecutionFirstSeen`, `RemoteAdminFirstSeen` and `RemoteAdminFanOut`.
 //! Rule 15 requires host subjects for them; the remaining producer contracts

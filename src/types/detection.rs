@@ -809,6 +809,32 @@ pub enum DetectionModel {
     /// Earlier observations extend only as far as the engine remembers.
     /// Rules, thresholds and observation or learning periods belong to the engine.
     RemoteAdminFanOut = 53,
+    /// A successful endpoint logon from an address on an indicator list.
+    ///
+    /// One event per endpoint and account, carrying [`Detail::ListedAddressLogon`].
+    /// The target is [`Target::Subject`] with [`PrimarySubject::Endpoint`] and
+    /// [`ThreatRole::Target`], as for [`Self::HostLogonBruteForce`]. `related_ips`
+    /// are the IPs of `sources`, each with [`EndpointRole::Source`]. `sensor` is
+    /// the endpoint id. `raw_event_kind` is [`RawEventKind::WindowsEventLog`] for
+    /// [`LogonKind::Windows`] and [`RawEventKind::Journald`] for [`LogonKind::Ssh`].
+    /// `category` is [`EventCategory::InitialAccess`]. `score` is the highest
+    /// `list_score`; when an address matches several entries, its source names
+    /// the entry with the highest score. `window` reaches from the first to the
+    /// last counted logon, and `time` is its end.
+    ListedAddressLogon = 54,
+    /// A logon of an account whose service ticket was requested in the requests
+    /// behind a Kerberoasting detection, from an address new for that account.
+    ///
+    /// One event per account and source address, carrying
+    /// [`Detail::RoastedAccountLogon`]. The target is [`Target::Subject`] with
+    /// [`PrimarySubject::Host`], whose `ip` is the source address, and
+    /// [`ThreatRole::Actor`]. There is no related IP; `endpoint_ids` says where
+    /// the logons were. `sensor` is the endpoint id of the latest counted record;
+    /// [`DetectionEvent::validate`] rule 13 applies, as for [`Self::PasswordSpray`].
+    /// `raw_event_kind` is [`RawEventKind::WindowsEventLog`], and `category` is
+    /// [`EventCategory::LateralMovement`]. `window` reaches from the first to the
+    /// last counted logon, and `time` is its end.
+    RoastedAccountLogon = 55,
 }
 
 /// A detection: what a detection model found, about which target, and why.
@@ -847,8 +873,9 @@ pub struct DetectionEvent {
     /// were read from ([`validate`](Self::validate) rules 11 and 12).
     ///
     /// A [`PrimarySubject::Host`] event whose `sensor` is a registered
-    /// endpoint id, such as a [`DetectionModel::PasswordSpray`] or
-    /// [`DetectionModel::Kerberoasting`] detection, is a detection about that
+    /// endpoint id, such as a [`DetectionModel::PasswordSpray`],
+    /// [`DetectionModel::Kerberoasting`] or [`DetectionModel::RoastedAccountLogon`]
+    /// detection, is a detection about that
     /// endpoint, and the receiver applies rule 13 to it.
     pub sensor: Option<String>,
     /// The model that made the detection.
@@ -1124,6 +1151,10 @@ pub enum Detail {
     RemoteAdminFirstSeen(RemoteAdminDetail),
     /// The detail for [`DetectionModel::RemoteAdminFanOut`]; its producer contract applies.
     RemoteAdminFanOut(RemoteAdminDetail),
+    /// The detail for [`DetectionModel::ListedAddressLogon`]; its producer contract applies.
+    ListedAddressLogon(ListedAddressLogonDetail),
+    /// The detail for [`DetectionModel::RoastedAccountLogon`]; its producer contract applies.
+    RoastedAccountLogon(RoastedAccountLogonDetail),
 }
 
 impl Detail {
@@ -1185,6 +1216,8 @@ impl Detail {
             Self::RemoteExecutionFirstSeen(_) => DetectionModel::RemoteExecutionFirstSeen,
             Self::RemoteAdminFirstSeen(_) => DetectionModel::RemoteAdminFirstSeen,
             Self::RemoteAdminFanOut(_) => DetectionModel::RemoteAdminFanOut,
+            Self::ListedAddressLogon(_) => DetectionModel::ListedAddressLogon,
+            Self::RoastedAccountLogon(_) => DetectionModel::RoastedAccountLogon,
         }
     }
 
@@ -1257,7 +1290,9 @@ impl Detail {
             | Self::NewDestinationUpload(_)
             | Self::RemoteExecutionFirstSeen(_)
             | Self::RemoteAdminFirstSeen(_)
-            | Self::RemoteAdminFanOut(_) => None,
+            | Self::RemoteAdminFanOut(_)
+            | Self::ListedAddressLogon(_)
+            | Self::RoastedAccountLogon(_) => None,
         }
     }
 }
@@ -1999,15 +2034,163 @@ pub struct KerberoastingDetail {
     pub dc_endpoint_ids: Vec<Uuid>,
     /// The account that requested the service tickets.
     pub account: String,
-    /// The number of distinct service names requested.
+    /// All distinct services requested in the window.
     pub services: u64,
-    /// Some of the service names requested, at most 16.
-    pub service_sample: Vec<String>,
+    /// Requested services, at most 100; fewer than `services` if cut.
+    /// New services of `burst` come first, then the others in first-request order.
+    pub services_requested: Vec<RequestedService>,
+    /// The 60 consecutive seconds with the most first requests of services not
+    /// reported before; ties prefer most services in all, then the earliest.
+    pub burst: ServiceBurst,
+    /// Since when the engine remembers what it reported, in nanoseconds since
+    /// the Unix epoch, UTC. Time-limited memory means `reported_before` can be
+    /// false for a service reported long ago or before this time.
+    pub history_since: i64,
     /// The ticket encryption types seen.
     pub encryption_types: Vec<String>,
     /// The number of detections of this model that the producer's output
     /// caps cut.
     pub truncated: u64,
+}
+
+/// A service requested in a Kerberoasting window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestedService {
+    /// The service name.
+    pub name: String,
+    /// The first request in the window, in nanoseconds since the Unix epoch, UTC.
+    pub first_time: i64,
+    /// As in `encryption_types`: RC4 if any ticket in the window was RC4, else
+    /// the first encryption type; `None` if no record had one.
+    pub encryption_type: Option<String>,
+    /// Whether an earlier detection of the same account and client contained it.
+    /// False can also mean the engine no longer remembers the earlier report;
+    /// see [`KerberoastingDetail::history_since`].
+    pub reported_before: bool,
+}
+
+/// The 60 seconds of a Kerberoasting window in which the most services not
+/// reported before were first requested.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceBurst {
+    /// The start in nanoseconds since the Unix epoch, UTC.
+    pub start: i64,
+    /// The number of distinct services first requested during the burst.
+    pub services: u64,
+    /// Those of `services` whose `reported_before` is false.
+    pub new_services: u64,
+}
+
+/// The kind of a successful logon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogonKind {
+    /// A Windows logon.
+    Windows,
+    /// An SSH logon.
+    Ssh,
+}
+
+/// The detail of a listed-address logon.
+///
+/// Collection limits are producer obligations, not validation rules.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ListedAddressLogonDetail {
+    /// The account that logged on.
+    pub account: String,
+    /// The logon kind.
+    pub logon_kind: LogonKind,
+    /// At most 16 sources, highest `list_score` first.
+    pub sources: Vec<ListedLogonSource>,
+    /// Sources counted up to 64; 64 means 64 or more.
+    pub sources_total: u64,
+    /// Detections of this model dropped before sending since the previous one sent.
+    pub truncated: u64,
+}
+
+/// A source address matched to an indicator list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ListedLogonSource {
+    /// The source address.
+    pub ip: IpAddr,
+    /// The first logon in nanoseconds since the Unix epoch, UTC.
+    pub first_time: i64,
+    /// The last logon in nanoseconds since the Unix epoch, UTC.
+    pub last_time: i64,
+    /// The number of logons.
+    pub logons: u64,
+    /// The indicator list id.
+    pub list_id: String,
+    /// The indicator list name.
+    pub list_name: String,
+    /// The indicator's own score, otherwise the list's.
+    pub list_score: f64,
+    /// The normalized list value, as in [`IndicatorMatchDetail`].
+    pub indicator: String,
+}
+
+/// The detail of a roasted-account logon.
+///
+/// Collection limits are producer obligations, not validation rules.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoastedAccountLogonDetail {
+    /// The account in lower case, without domain.
+    pub account: String,
+    /// Domains seen with the name, at most 4.
+    pub domains: Vec<String>,
+    /// Counted logons by record kind.
+    pub logons_by_kind: LogonsByKind,
+    /// Endpoints whose records were counted, at most 16. For a `kerberos`
+    /// record this is the domain controller, not the server logged on to.
+    pub endpoint_ids: Vec<Uuid>,
+    /// Endpoints counted up to 64; 64 means 64 or more.
+    pub endpoints_total: u64,
+    /// The first logon in nanoseconds since the Unix epoch, UTC.
+    pub first_time: i64,
+    /// The last logon in nanoseconds since the Unix epoch, UTC.
+    pub last_time: i64,
+    /// At most 32 ticket requesters; can be empty.
+    pub requests: Vec<TicketRequester>,
+    /// Whether requesters may be missing from `requests`.
+    pub requests_truncated: bool,
+    /// Whether the source is a client that requested the account's ticket before.
+    pub same_client: bool,
+    /// Detections of this model dropped before sending since the previous one sent.
+    pub truncated: u64,
+}
+
+/// Logon counts grouped by Windows record kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogonsByKind {
+    /// Event 4624 logons; `None` if none was seen.
+    pub windows: Option<LogonCount>,
+    /// Event 4768 logons; `None` if none was seen.
+    pub kerberos: Option<LogonCount>,
+}
+
+/// The count and time range of logons.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogonCount {
+    /// The number of logons.
+    pub count: u64,
+    /// The first logon in nanoseconds since the Unix epoch, UTC.
+    pub first_time: i64,
+    /// The last logon in nanoseconds since the Unix epoch, UTC.
+    pub last_time: i64,
+}
+
+/// A requester of a watched account's service ticket.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketRequester {
+    /// The account, written as [`KerberoastingDetail::account`].
+    pub account: String,
+    /// The client address.
+    pub client: IpAddr,
+    /// The start in nanoseconds since the Unix epoch, UTC. This range contains
+    /// all requests of this requester the engine still remembers; the start
+    /// can precede the first request, back to the start of its UTC day.
+    pub first_time: i64,
+    /// The end of the remembered requests, in nanoseconds since the Unix epoch, UTC.
+    pub last_time: i64,
 }
 
 /// How a [`HostStateChangeDetail`]'s row departs from the baseline.
@@ -4008,7 +4191,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 54] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 56] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -4063,6 +4246,8 @@ mod tests {
         (DetectionModel::RemoteExecutionFirstSeen, 51),
         (DetectionModel::RemoteAdminFirstSeen, 52),
         (DetectionModel::RemoteAdminFanOut, 53),
+        (DetectionModel::ListedAddressLogon, 54),
+        (DetectionModel::RoastedAccountLogon, 55),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -4405,7 +4590,36 @@ mod tests {
         .chain(scenario_details(&scenario_match()))
         .chain([Detail::EmergingPattern(emerging_pattern())])
         .chain(connection_details())
+        .chain(credential_details())
         .collect()
+    }
+
+    fn credential_details() -> Vec<Detail> {
+        vec![
+            Detail::ListedAddressLogon(ListedAddressLogonDetail {
+                account: "alice".into(),
+                logon_kind: LogonKind::Windows,
+                sources: vec![],
+                sources_total: 0,
+                truncated: 0,
+            }),
+            Detail::RoastedAccountLogon(RoastedAccountLogonDetail {
+                account: "alice".into(),
+                domains: vec![],
+                logons_by_kind: LogonsByKind {
+                    windows: None,
+                    kerberos: None,
+                },
+                endpoint_ids: vec![],
+                endpoints_total: 0,
+                first_time: 0,
+                last_time: 0,
+                requests: vec![],
+                requests_truncated: false,
+                same_client: false,
+                truncated: 0,
+            }),
+        ]
     }
 
     pub(super) fn connection_details() -> Vec<Detail> {
@@ -4591,8 +4805,21 @@ mod tests {
         KerberoastingDetail {
             dc_endpoint_ids: vec![DC_ENDPOINT_ID.parse().expect("the test UUID parses")],
             account: "svc-scan".to_string(),
-            services: 25,
-            service_sample: (0..16).map(|n| format!("MSSQLSvc/db-{n}:1433")).collect(),
+            services: 125,
+            services_requested: (0..100)
+                .map(|n| RequestedService {
+                    name: format!("MSSQLSvc/db-{n}:1433"),
+                    first_time: n,
+                    encryption_type: Some("0x17".into()),
+                    reported_before: false,
+                })
+                .collect(),
+            burst: ServiceBurst {
+                start: 0,
+                services: 125,
+                new_services: 125,
+            },
+            history_since: 0,
             encryption_types: vec!["0x17".to_string(), "0x12".to_string()],
             truncated: 1,
         }
@@ -5262,7 +5489,7 @@ mod tests {
             assert_eq!(
                 usize::try_from(*number).expect("fits usize"),
                 index,
-                "numbers are contiguous from 0 through 53"
+                "numbers are contiguous from 0 through 55"
             );
             assert_eq!(DetectionModel::try_from(*number).ok(), Some(*model));
         }
@@ -5308,7 +5535,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(54_u32).is_err());
+        assert!(DetectionModel::try_from(56_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -5386,7 +5613,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("54").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("56").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -5612,7 +5839,9 @@ mod tests {
         defender.paths.push("file:_extra".to_string());
         defender.event_id = 0;
         let mut kerberos = kerberoasting();
-        kerberos.service_sample.push("extra".to_string());
+        kerberos
+            .services_requested
+            .push(kerberos.services_requested.first().unwrap().clone());
         for (index, detail) in [
             Detail::HostLogonBruteForce(over),
             Detail::PasswordSpray(spray),
@@ -9240,7 +9469,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&54_u32),
+                &encode(&56_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -9378,7 +9607,9 @@ mod bincode_tests {
                     &kerberos.dc_endpoint_ids,
                     &kerberos.account,
                     kerberos.services,
-                    &kerberos.service_sample,
+                    &kerberos.services_requested,
+                    &kerberos.burst,
+                    kerberos.history_since,
                     &kerberos.encryption_types,
                     kerberos.truncated,
                 )),
@@ -10247,9 +10478,9 @@ mod bincode_tests {
     }
 
     #[test]
-    fn shared_detection_events_end_with_connection_models() {
+    fn shared_detection_events_include_connection_models() {
         let events = crate::test::detection_events();
-        let last = &events[events.len() - 6..];
+        let last = &events[events.len() - 8..events.len() - 2];
         let expected = [
             (
                 DetectionModel::PeriodicConnections,
@@ -10400,7 +10631,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             channels,
-            [(events.len() - 9, Some(100)), (events.len() - 8, None)]
+            [(events.len() - 11, Some(100)), (events.len() - 10, None)]
         );
         for (index, _) in channels {
             assert_eq!(events[index].sensor.as_deref(), Some("sensor-1"));
@@ -10416,7 +10647,7 @@ mod bincode_tests {
             .collect();
         assert_eq!(
             sites,
-            [11, 10, 9, 6, 5, 4, 3, 2, 1].map(|from_end| (events.len() - from_end, "seoul"))
+            [13, 12, 11, 8, 7, 6, 5, 4, 3].map(|from_end| (events.len() - from_end, "seoul"))
         );
 
         // Every primary subject variant appears, by its encoded tag.
@@ -10457,14 +10688,14 @@ mod bincode_tests {
         assert_eq!(
             appended,
             (21..45)
-                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53])
+                .chain([43, 45, 46, 0, 0, 47, 48, 49, 50, 51, 52, 53, 54, 55])
                 .map(Some)
                 .collect::<Vec<_>>()
         );
         tags.extend(appended);
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags, (0..54).map(Some).collect::<Vec<_>>());
+        assert_eq!(tags, (0..56).map(Some).collect::<Vec<_>>());
         assert_eq!(tags.len(), TABLE.len());
     }
 
@@ -11128,7 +11359,7 @@ mod connection_tests {
             assert_eq!(encode(&detail.detection_model()), [tag]);
         }
         assert!(
-            bincode::serde::decode_from_slice::<Detail, _>(&[54], bincode::config::standard())
+            bincode::serde::decode_from_slice::<Detail, _>(&[56], bincode::config::standard())
                 .is_err()
         );
     }
@@ -11251,6 +11482,382 @@ mod connection_tests {
             assert_eq!(encode(&value), [tag]);
             #[cfg(not(any(feature = "client", feature = "server")))]
             let _ = tag;
+        }
+    }
+}
+
+#[cfg(all(test, any(feature = "client", feature = "server")))]
+mod credential_logon_tests {
+    use super::*;
+
+    fn encode(value: &impl Serialize) -> Vec<u8> {
+        bincode::serde::encode_to_vec(value, bincode::config::standard())
+            .expect("valid test fixture")
+    }
+
+    fn round_trip(detail: &Detail) {
+        let bytes = encode(detail);
+        let (decoded, used): (Detail, usize) =
+            bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                .expect("valid test fixture");
+        assert_eq!(&decoded, detail);
+        assert_eq!(used, bytes.len());
+        let json = serde_json::to_string(detail).expect("valid test fixture");
+        assert_eq!(
+            &serde_json::from_str::<Detail>(&json).expect("valid test fixture"),
+            detail
+        );
+        assert_eq!(detail.time_series_id(), None);
+    }
+
+    #[test]
+    fn shared_logon_events_follow_producer_contracts() {
+        let mut events = crate::test::detection_events();
+        let roasted = events.pop().expect("the last fixture is a roasted logon");
+        let mut listed = events
+            .pop()
+            .expect("the preceding fixture is a listed logon");
+        let Detail::ListedAddressLogon(detail) = &listed.detail else {
+            panic!("the listed logon must precede the roasted logon");
+        };
+        assert_eq!(listed.category, Some(EventCategory::InitialAccess));
+        assert_eq!(listed.raw_event_kind, RawEventKind::WindowsEventLog);
+        assert_eq!(listed.score, detail.sources.first().unwrap().list_score);
+        let Target::Subject {
+            primary,
+            related_ips,
+            window,
+        } = &listed.target
+        else {
+            panic!("a listed logon has a subject target");
+        };
+        assert!(matches!(
+            primary,
+            PrimarySubject::Endpoint {
+                role: ThreatRole::Target,
+                ..
+            }
+        ));
+        assert_eq!(listed.time, window.end);
+        assert_eq!(
+            window.start.as_nanosecond(),
+            i128::from(detail.sources.first().unwrap().first_time)
+        );
+        assert_eq!(related_ips.len(), detail.sources.len());
+        for (related, source) in related_ips.iter().zip(&detail.sources) {
+            assert_eq!(related.ip, source.ip);
+            assert_eq!(related.role, EndpointRole::Source);
+        }
+        if let Detail::ListedAddressLogon(detail) = &mut listed.detail {
+            detail.logon_kind = LogonKind::Ssh;
+        }
+        listed.raw_event_kind = RawEventKind::Journald;
+        assert_eq!(listed.validate(), Ok(()));
+        round_trip(&listed.detail);
+
+        let Detail::RoastedAccountLogon(detail) = &roasted.detail else {
+            panic!("the last fixture must be a roasted logon");
+        };
+        assert_eq!(roasted.category, Some(EventCategory::LateralMovement));
+        assert_eq!(roasted.raw_event_kind, RawEventKind::WindowsEventLog);
+        let Target::Subject {
+            primary,
+            related_ips,
+            window,
+        } = &roasted.target
+        else {
+            panic!("a roasted logon has a subject target");
+        };
+        assert!(matches!(
+            primary,
+            PrimarySubject::Host {
+                role: ThreatRole::Actor,
+                ..
+            }
+        ));
+        assert_eq!(related_ips.as_slice(), []);
+        assert_eq!(roasted.time, window.end);
+        assert_eq!(window.start.as_nanosecond(), i128::from(detail.first_time));
+        assert_eq!(window.end.as_nanosecond(), i128::from(detail.last_time));
+        assert!(
+            detail
+                .endpoint_ids
+                .iter()
+                .any(|id| roasted.sensor.as_deref() == Some(id.to_string().as_str()))
+        );
+        for windows in [false, true] {
+            for kerberos in [false, true] {
+                let mut detail = detail.clone();
+                detail.logons_by_kind.windows =
+                    windows.then(|| detail.logons_by_kind.windows.take().unwrap());
+                detail.logons_by_kind.kerberos =
+                    kerberos.then(|| detail.logons_by_kind.kerberos.take().unwrap());
+                round_trip(&Detail::RoastedAccountLogon(detail));
+            }
+        }
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)] // Pins each nested field independently in one wire-contract test.
+    fn credential_details_round_trip_and_pin_field_order() {
+        assert_eq!(encode(&LogonKind::Windows), [0]);
+        assert_eq!(encode(&LogonKind::Ssh), [1]);
+        for mut event in crate::test::detection_events().into_iter().filter(|e| {
+            matches!(
+                e.detail,
+                Detail::Kerberoasting(_)
+                    | Detail::ListedAddressLogon(_)
+                    | Detail::RoastedAccountLogon(_)
+            )
+        }) {
+            assert_eq!(event.validate(), Ok(()));
+            for present in [true, false] {
+                let (tag, fields) = match &mut event.detail {
+                    Detail::Kerberoasting(d) => {
+                        d.burst.new_services = 7;
+                        for s in &mut d.services_requested {
+                            s.encryption_type = present.then(|| "0x17".into());
+                            s.reported_before = present;
+                        }
+                        let services: Vec<_> = d
+                            .services_requested
+                            .iter()
+                            .map(|s| (&s.name, s.first_time, &s.encryption_type, s.reported_before))
+                            .collect();
+                        (
+                            32,
+                            encode(&(
+                                &d.dc_endpoint_ids,
+                                &d.account,
+                                d.services,
+                                services,
+                                (d.burst.start, d.burst.services, d.burst.new_services),
+                                d.history_since,
+                                &d.encryption_types,
+                                d.truncated,
+                            )),
+                        )
+                    }
+                    Detail::ListedAddressLogon(d) => {
+                        d.logon_kind = if present {
+                            LogonKind::Windows
+                        } else {
+                            LogonKind::Ssh
+                        };
+                        for s in &mut d.sources {
+                            s.ip = if present { "192.0.2.1" } else { "2001:db8::1" }
+                                .parse()
+                                .expect("valid test fixture");
+                        }
+                        let sources: Vec<_> = d
+                            .sources
+                            .iter()
+                            .map(|s| {
+                                (
+                                    s.ip,
+                                    s.first_time,
+                                    s.last_time,
+                                    s.logons,
+                                    &s.list_id,
+                                    &s.list_name,
+                                    s.list_score,
+                                    &s.indicator,
+                                )
+                            })
+                            .collect();
+                        (
+                            54,
+                            encode(&(
+                                &d.account,
+                                d.logon_kind,
+                                sources,
+                                d.sources_total,
+                                d.truncated,
+                            )),
+                        )
+                    }
+                    Detail::RoastedAccountLogon(d) => {
+                        d.requests_truncated = present;
+                        d.same_client = !present;
+                        if let Some(count) = &mut d.logons_by_kind.windows {
+                            count.count = 2;
+                        }
+                        if !present {
+                            d.logons_by_kind.windows = None;
+                            d.logons_by_kind.kerberos = None;
+                            d.requests.clear();
+                        }
+                        let counts = |c: &Option<LogonCount>| {
+                            c.as_ref().map(|c| (c.count, c.first_time, c.last_time))
+                        };
+                        for ip in ["192.0.2.1", "2001:db8::1"] {
+                            for r in &mut d.requests {
+                                r.client = ip.parse().expect("valid test fixture");
+                            }
+                            round_trip(&Detail::RoastedAccountLogon(d.clone()));
+                        }
+                        let requests: Vec<_> = d
+                            .requests
+                            .iter()
+                            .map(|r| (&r.account, r.client, r.first_time, r.last_time))
+                            .collect();
+                        (
+                            55,
+                            encode(&(
+                                &d.account,
+                                &d.domains,
+                                (
+                                    counts(&d.logons_by_kind.windows),
+                                    counts(&d.logons_by_kind.kerberos),
+                                ),
+                                &d.endpoint_ids,
+                                d.endpoints_total,
+                                d.first_time,
+                                d.last_time,
+                                requests,
+                                d.requests_truncated,
+                                d.same_client,
+                                d.truncated,
+                            )),
+                        )
+                    }
+                    _ => unreachable!(),
+                };
+                let mut expected = vec![tag];
+                expected.extend(fields);
+                assert_eq!(encode(&event.detail), expected);
+                assert_eq!(encode(&event.detail.detection_model()), [tag]);
+                round_trip(&event.detail);
+            }
+        }
+    }
+
+    /// Literal bytes also pin the nested layouts independently of tuple encoding.
+    #[test]
+    fn credential_detail_bytes_are_pinned() {
+        let ip = "192.0.2.1".parse().expect("valid test IP");
+        let details = [
+            (
+                Detail::Kerberoasting(KerberoastingDetail {
+                    dc_endpoint_ids: vec![],
+                    account: "a".into(),
+                    services: 5,
+                    services_requested: vec![RequestedService {
+                        name: "b".into(),
+                        first_time: -1,
+                        encryption_type: Some("c".into()),
+                        reported_before: true,
+                    }],
+                    burst: ServiceBurst {
+                        start: 2,
+                        services: 3,
+                        new_services: 1,
+                    },
+                    history_since: -2,
+                    encryption_types: vec!["d".into()],
+                    truncated: 7,
+                }),
+                vec![
+                    32, 0, 1, 97, 5, 1, 1, 98, 1, 1, 1, 99, 1, 4, 3, 1, 3, 1, 1, 100, 7,
+                ],
+            ),
+            (
+                Detail::ListedAddressLogon(ListedAddressLogonDetail {
+                    account: "a".into(),
+                    logon_kind: LogonKind::Ssh,
+                    sources: vec![ListedLogonSource {
+                        ip,
+                        first_time: -1,
+                        last_time: 2,
+                        logons: 3,
+                        list_id: "b".into(),
+                        list_name: "c".into(),
+                        list_score: 0.5,
+                        indicator: "d".into(),
+                    }],
+                    sources_total: 4,
+                    truncated: 5,
+                }),
+                vec![
+                    54, 1, 97, 1, 1, 0, 192, 0, 2, 1, 1, 4, 3, 1, 98, 1, 99, 0, 0, 0, 0, 0, 0, 224,
+                    63, 1, 100, 4, 5,
+                ],
+            ),
+            (
+                Detail::RoastedAccountLogon(RoastedAccountLogonDetail {
+                    account: "a".into(),
+                    domains: vec!["b".into()],
+                    logons_by_kind: LogonsByKind {
+                        windows: Some(LogonCount {
+                            count: 2,
+                            first_time: -1,
+                            last_time: 2,
+                        }),
+                        kerberos: None,
+                    },
+                    endpoint_ids: vec![],
+                    endpoints_total: 3,
+                    first_time: 4,
+                    last_time: 5,
+                    requests: vec![TicketRequester {
+                        account: "c".into(),
+                        client: ip,
+                        first_time: 6,
+                        last_time: 7,
+                    }],
+                    requests_truncated: true,
+                    same_client: false,
+                    truncated: 8,
+                }),
+                vec![
+                    55, 1, 97, 1, 1, 98, 1, 2, 1, 4, 0, 0, 3, 8, 10, 1, 1, 99, 0, 192, 0, 2, 1, 12,
+                    14, 1, 0, 8,
+                ],
+            ),
+        ];
+        for (detail, bytes) in details {
+            assert_eq!(encode(&detail), bytes);
+            round_trip(&detail);
+        }
+    }
+
+    #[test]
+    fn producer_list_limits_are_not_validation_rules() {
+        for mut event in crate::test::detection_events().into_iter().filter(|e| {
+            matches!(
+                e.detail,
+                Detail::Kerberoasting(_)
+                    | Detail::ListedAddressLogon(_)
+                    | Detail::RoastedAccountLogon(_)
+            )
+        }) {
+            match &mut event.detail {
+                Detail::Kerberoasting(d) => d.services_requested.resize(
+                    101,
+                    d.services_requested
+                        .first()
+                        .expect("valid test fixture")
+                        .clone(),
+                ),
+                Detail::ListedAddressLogon(d) => {
+                    d.sources
+                        .resize(17, d.sources.first().expect("valid test fixture").clone());
+                    d.sources_total = 65;
+                }
+                Detail::RoastedAccountLogon(d) => {
+                    d.domains.resize(5, "example.test".into());
+                    d.endpoint_ids.resize(17, Uuid::nil());
+                    d.endpoints_total = 65;
+                    d.requests
+                        .resize(33, d.requests.first().expect("valid test fixture").clone());
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(event.validate(), Ok(()));
+            if event.detection_model == DetectionModel::ListedAddressLogon {
+                event.sensor = Some(Uuid::nil().to_string());
+                assert_eq!(event.validate().unwrap_err().rule(), 11);
+            }
         }
     }
 }

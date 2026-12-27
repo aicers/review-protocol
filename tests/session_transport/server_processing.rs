@@ -1643,7 +1643,7 @@ async fn runner_serves_signature_requests() {
     #[derive(Debug, PartialEq)]
     enum Received {
         Pull(String, Option<u64>),
-        Report(String, SignatureStatusReport),
+        Report(String, Box<SignatureStatusReport>),
     }
 
     #[derive(Default)]
@@ -1676,7 +1676,7 @@ async fn runner_serves_signature_requests() {
             self.0
                 .lock()
                 .unwrap()
-                .push(Received::Report(peer.to_string(), report.clone()));
+                .push(Received::Report(peer.to_string(), Box::new(report.clone())));
             if report.loaded.is_empty() {
                 Err("nothing loaded".to_string())
             } else {
@@ -1750,7 +1750,7 @@ async fn runner_serves_signature_requests() {
             .chain(
                 reports
                     .iter()
-                    .map(|report| Received::Report(peer(), report.clone()))
+                    .map(|report| Received::Report(peer(), Box::new(report.clone())))
             )
             .collect::<Vec<_>>()
     );
