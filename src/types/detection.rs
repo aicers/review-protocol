@@ -873,8 +873,9 @@ pub struct DetectionEvent {
     /// were read from ([`validate`](Self::validate) rules 11 and 12).
     ///
     /// A [`PrimarySubject::Host`] event whose `sensor` is a registered
-    /// endpoint id, such as a [`DetectionModel::PasswordSpray`] or
-    /// [`DetectionModel::Kerberoasting`] detection, is a detection about that
+    /// endpoint id, such as a [`DetectionModel::PasswordSpray`],
+    /// [`DetectionModel::Kerberoasting`] or [`DetectionModel::RoastedAccountLogon`]
+    /// detection, is a detection about that
     /// endpoint, and the receiver applies rule 13 to it.
     pub sensor: Option<String>,
     /// The model that made the detection.
@@ -2063,10 +2064,13 @@ pub struct RequestedService {
     /// the first encryption type; `None` if no record had one.
     pub encryption_type: Option<String>,
     /// Whether an earlier detection of the same account and client contained it.
+    /// False can also mean the engine no longer remembers the earlier report;
+    /// see [`KerberoastingDetail::history_since`].
     pub reported_before: bool,
 }
 
-/// The busiest burst of first requests in a Kerberoasting window.
+/// The 60 seconds of a Kerberoasting window in which the most services not
+/// reported before were first requested.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceBurst {
     /// The start in nanoseconds since the Unix epoch, UTC.
@@ -4812,8 +4816,8 @@ mod tests {
                 .collect(),
             burst: ServiceBurst {
                 start: 0,
-                services: 25,
-                new_services: 25,
+                services: 125,
+                new_services: 125,
             },
             history_since: 0,
             encryption_types: vec!["0x17".to_string(), "0x12".to_string()],

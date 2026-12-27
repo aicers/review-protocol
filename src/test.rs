@@ -1247,12 +1247,12 @@ fn credential_logon_events() -> Vec<crate::types::DetectionEvent> {
         domains: vec!["example.test".into()],
         logons_by_kind: LogonsByKind {
             windows: Some(LogonCount {
-                count: 1,
+                count: 2,
                 first_time,
                 last_time,
             }),
             kerberos: Some(LogonCount {
-                count: 1,
+                count: 2,
                 first_time,
                 last_time,
             }),
@@ -2441,17 +2441,31 @@ fn host_detection_events() -> Vec<crate::types::DetectionEvent> {
             Detail::Kerberoasting(KerberoastingDetail {
                 dc_endpoint_ids: vec![DC_ENDPOINT_ID],
                 account: "alice".to_string(),
-                services: 18,
-                services_requested: vec![crate::types::RequestedService {
-                    name: "MSSQLSvc/db-1:1433".into(),
-                    first_time: 1_773_589_700_000_000_000,
-                    encryption_type: Some("0x17".into()),
-                    reported_before: false,
-                }],
+                services: 3,
+                services_requested: vec![
+                    crate::types::RequestedService {
+                        name: "MSSQLSvc/db-1:1433".into(),
+                        first_time: 1_773_589_700_000_000_000,
+                        encryption_type: Some("0x17".into()),
+                        reported_before: false,
+                    },
+                    crate::types::RequestedService {
+                        name: "MSSQLSvc/db-2:1433".into(),
+                        first_time: 1_773_589_710_000_000_000,
+                        encryption_type: None,
+                        reported_before: false,
+                    },
+                    crate::types::RequestedService {
+                        name: "MSSQLSvc/db-3:1433".into(),
+                        first_time: 1_773_589_705_000_000_000,
+                        encryption_type: Some("0x17".into()),
+                        reported_before: true,
+                    },
+                ],
                 burst: crate::types::ServiceBurst {
                     start: 1_773_589_700_000_000_000,
-                    services: 18,
-                    new_services: 18,
+                    services: 3,
+                    new_services: 2,
                 },
                 history_since: 0,
                 encryption_types: vec!["0x17".to_string()],
