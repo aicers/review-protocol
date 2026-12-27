@@ -373,7 +373,15 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.84.0`. It appends the `YaraForge` signature source,
+//! The protocol is `0.85.0`. It removes `LdapBruteForce` and appends seven
+//! network account-attack and IPv6 detection models and details, plus bodyless
+//! kinds `Dhcpv6` and `Ndp`. Every detail after the removed one is encoded
+//! differently, with no fallback. Detection events cannot be exchanged with an
+//! earlier peer in either direction. A manager accepting detections sets its own
+//! floor to `0.85.0`; detection events stored in this encoding by an earlier
+//! version must not be read. The library's `>=0.49.0` suggested floor is unchanged.
+//!
+//! `0.84.0` appends the `YaraForge` signature source,
 //! `YaraSignature` model and detail, and trailing `yara` scan status in
 //! `SignatureStatusReport`. The report's bytes differ, with no fallback;
 //! earlier peers can decode neither the report nor the new variants. Payloads

@@ -408,3 +408,24 @@ Every other byte is unchanged:
   - `Nfs`: `04` for `part` 4.
 
 No other file holds one of these bodies, and every other file is unchanged.
+
+## Account and IPv6 detections in protocol 0.84.0
+
+Protocol 0.84.0 removes `LdapBruteForce`, leaving model number 9 unused.
+Every later detail tag decreases by one; model numbers stay unchanged.
+Detection events stored with the earlier encoding must not be read.
+
+The detection fixtures were composed from the preceding bytes, changing only
+these spans (offsets refer to the preceding files, starting at zero):
+
+- `0.32.0/detection-events.bin`: remove the 77-byte event at offset 730;
+  decrease the detail tag at offsets 871, 950, 1025 and 1180 by one.
+  Nine subject events remain.
+- `0.32.0/raw-event-detection-events.bin`: decrease the `NonBrowser` detail
+  tag at offsets 77 and 161 from 13 to 12.
+- `current/http-detection-event.bin`: decrease the `NonBrowser` detail tag
+  at offset 641 from 13 to 12.
+
+Every other byte in those files, and every other fixture file, matches the
+preceding version byte for byte. The shared events drop the removed model
+and end with the seven new models in model order.

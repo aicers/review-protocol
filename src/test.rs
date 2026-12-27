@@ -429,12 +429,12 @@ pub const INVALID_DETECTION_EVENT: usize = 9;
 
 /// The number of leading events of [`detection_events`] whose shapes were
 /// released before protocol `0.52.0`, so their bytes are pinned by fixtures.
-pub const RELEASED_DETECTION_EVENTS: usize = 25;
+pub const RELEASED_DETECTION_EVENTS: usize = 24;
 
 /// Returns a batch of synthetic detection events.
 ///
 /// Between them they carry every `Detail` variant, both `Target` kinds and
-/// every `PrimarySubject`; the `LabelDbMatch`, `FarOutlier` and
+/// every `PrimarySubject` except `Sensor`; the `LabelDbMatch`, `FarOutlier` and
 /// `WindowOutlier` details appear twice each, once with their `Option` fields
 /// `Some` and once `None`. Every event is valid except the one at
 /// [`INVALID_DETECTION_EVENT`], which carries a detail of another model and
@@ -475,8 +475,11 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// Protocol `0.81.0` appends listed-address and roasted-account logons, in
 /// model order. Protocol `0.83.0` appends a Snort Community signature match
 /// on an HTTP raw event, with no category and a severity score on a 0 to 1 scale.
-/// Protocol `0.84.0` ends with a YARA script detection on an AMSI raw event,
+/// Protocol `0.84.0` appends a YARA script detection on an AMSI raw event,
 /// with matched rules, string locations, and additional rules grouped by author.
+/// Protocol `0.85.0` removes the legacy LDAP brute-force event and appends the
+/// seven network account-attack and IPv6 host-subject events in model order,
+/// each with a `site`.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -486,11 +489,10 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         ArpDhcpLease, ArpDhcpMismatchDetail, CryptocurrencyMiningPoolDetail, Detail,
         DetectionEvent, DetectionModel, DetectionOrigin, EndpointRole, EventCategory,
         ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, LabelDbMatchDetail,
-        LdapBruteForceDetail, MultiHostPortScanDetail, PortScanDetail, PrimarySubject,
-        RawEventBody, RawEventKind, RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail,
-        RogueDhcpServerDetail, SignatureMatchDetail, SignatureSource, SlotDeviation, Target,
-        ThreatRole, TimeWindow, UnusualDestinationPatternDetail, WatchlistMatchDetail,
-        WindowOutlierDetail, raw_event,
+        MultiHostPortScanDetail, PortScanDetail, PrimarySubject, RawEventBody, RawEventKind,
+        RdpBruteForceDetail, RelatedIp, RepeatedHttpSessionsDetail, RogueDhcpServerDetail,
+        SignatureMatchDetail, SignatureSource, SlotDeviation, Target, ThreatRole, TimeWindow,
+        UnusualDestinationPatternDetail, WatchlistMatchDetail, WindowOutlierDetail, raw_event,
     };
 
     const ENDPOINT_ID: &str = "3c9e5b2a-7d41-4f86-b0a3-e5d2c8f17a64";
@@ -723,21 +725,6 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
             ftp_conn(),
             0.5,
             Detail::LockyRansomware,
-        ),
-        subject(
-            10,
-            Some("sensor-2"),
-            DetectionModel::LdapBruteForce,
-            Some(EventCategory::CredentialAccess),
-            PrimarySubject::Sensor,
-            Vec::new(),
-            window(0, 10),
-            3.0,
-            Detail::LdapBruteForce(LdapBruteForceDetail {
-                resp_port: 389,
-                proto: 6,
-                user_pw_list: vec![("user-a".to_string(), "synthetic-1".to_string())],
-            }),
         ),
         raw_event(
             11,
@@ -1259,7 +1246,8 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
         }),
         ..template.clone()
     });
-    events.push(yara_detection_event(template));
+    events.push(yara_detection_event(template.clone()));
+    events.extend(account_ipv6_detection_events());
     events
 }
 
@@ -5265,3 +5253,279 @@ mod packet;
 mod sensor;
 #[cfg(all(test, feature = "client", feature = "server"))]
 mod server_operations;
+
+/// One host-subject detection per network account-attack and IPv6 model.
+#[allow(clippy::too_many_lines)] // One complete example per wire detail.
+fn account_ipv6_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use crate::types::{
+        AccountEnumerationBasis, AccountEnumerationDetail, AccountForm, AsRepRoastingBasis,
+        AsRepRoastingDetail, AuthAccount, AuthProtocol, AuthServer, Detail, DetectionEvent,
+        EventCategory, Ipv6AddressConflictBasis, Ipv6AddressConflictDetail,
+        NetworkKerberoastingBasis, NetworkKerberoastingDetail, NetworkPasswordGuessingBasis,
+        NetworkPasswordGuessingDetail, NetworkPasswordSprayBasis, NetworkPasswordSprayDetail,
+        PrimarySubject, RawEventKind, RequestedServiceTicket, RogueIpv6RouterBasis,
+        RogueIpv6RouterDetail, RouterRole, SegmentRef, Target, ThreatRole, TimeWindow,
+    };
+    let details = vec![
+        Detail::NetworkPasswordSpray(NetworkPasswordSprayDetail {
+            accounts: 1,
+            account_list: vec![AuthAccount {
+                name: "sample-1".into(),
+                form: AccountForm::Sam,
+                domain: Some("sample-3".into()),
+                wrong_password: 2,
+                locked: 1,
+                unknown: 0,
+                last: 7,
+                correct_credential_at: None,
+                possibly_correct: true,
+            }],
+            servers: vec![AuthServer {
+                ip: "2001:db8::1".parse().unwrap(),
+                port: 2,
+                protocol: AuthProtocol::Kerberos,
+                udp: true,
+                sensor: "sensor-1".into(),
+                failures: 3,
+            }],
+            failures: 3,
+            unattributed_failures: 0,
+            usual_level: Some(0.25),
+            history_days: 7,
+            low_per_account_share: 0.25,
+            prefix: None,
+            truncated_accounts: 0,
+            truncated_servers: 0,
+            basis: NetworkPasswordSprayBasis::Burst,
+            repeated: true,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+        Detail::NetworkPasswordGuessing(NetworkPasswordGuessingDetail {
+            accounts: 1,
+            account_list: vec![AuthAccount {
+                name: "sample-1".into(),
+                form: AccountForm::Sam,
+                domain: Some("sample-3".into()),
+                wrong_password: 2,
+                locked: 1,
+                unknown: 0,
+                last: 7,
+                correct_credential_at: None,
+                possibly_correct: true,
+            }],
+            servers: vec![AuthServer {
+                ip: "2001:db8::1".parse().unwrap(),
+                port: 2,
+                protocol: AuthProtocol::Kerberos,
+                udp: true,
+                sensor: "sensor-1".into(),
+                failures: 3,
+            }],
+            failures: 3,
+            sources: 1,
+            locked_at: Some(6),
+            stale: true,
+            same_password: Some(true),
+            last_success_before: Some(1),
+            per_hour: 0.25,
+            truncated_accounts: 0,
+            truncated_servers: 0,
+            basis: NetworkPasswordGuessingBasis::Hour,
+            repeated: true,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+        Detail::AccountEnumeration(AccountEnumerationDetail {
+            names: 1,
+            unknown_names: 0,
+            existing_names: 1,
+            account_list: vec![AuthAccount {
+                name: "sample-1".into(),
+                form: AccountForm::Sam,
+                domain: Some("sample-3".into()),
+                wrong_password: 2,
+                locked: 1,
+                unknown: 0,
+                last: 7,
+                correct_credential_at: None,
+                possibly_correct: true,
+            }],
+            servers: vec![AuthServer {
+                ip: "2001:db8::1".parse().unwrap(),
+                port: 2,
+                protocol: AuthProtocol::Kerberos,
+                udp: true,
+                sensor: "sensor-1".into(),
+                failures: 3,
+            }],
+            usual_level: Some(0.25),
+            history_days: 7,
+            prefix: None,
+            truncated_accounts: 0,
+            truncated_servers: 0,
+            basis: AccountEnumerationBasis::Hour,
+            repeated: true,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+        Detail::NetworkKerberoasting(NetworkKerberoastingDetail {
+            account: "sample-1".into(),
+            realm: Some("sample-2".into()),
+            services: 1,
+            service_list: vec![RequestedServiceTicket {
+                name: "sample-1".into(),
+                encryption_type: 23,
+                first: 3,
+            }],
+            weak_services: 1,
+            truncated_services: 0,
+            sources: vec!["2001:db8::7".parse().unwrap()],
+            servers: vec![AuthServer {
+                ip: "2001:db8::1".parse().unwrap(),
+                port: 2,
+                protocol: AuthProtocol::Kerberos,
+                udp: true,
+                sensor: "sensor-1".into(),
+                failures: 0,
+            }],
+            truncated_servers: 0,
+            basis: NetworkKerberoastingBasis::WeakTickets,
+            repeated: true,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+        Detail::AsRepRoasting(AsRepRoastingDetail {
+            realm: Some("sample-1".into()),
+            accounts: 1,
+            account_list: vec![AuthAccount {
+                name: "sample-1".into(),
+                form: AccountForm::Sam,
+                domain: Some("sample-3".into()),
+                wrong_password: 0,
+                locked: 0,
+                unknown: 0,
+                last: 7,
+                correct_credential_at: None,
+                possibly_correct: true,
+            }],
+            encryption_types: vec![4],
+            servers: vec![AuthServer {
+                ip: "2001:db8::1".parse().unwrap(),
+                port: 2,
+                protocol: AuthProtocol::Kerberos,
+                udp: true,
+                sensor: "sensor-1".into(),
+                failures: 0,
+            }],
+            realm_accounts: 6,
+            realm_without_preauth: 1,
+            truncated_accounts: 0,
+            truncated_servers: 0,
+            basis: AsRepRoastingBasis::Account,
+            repeated: true,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+        Detail::RogueIpv6Router(RogueIpv6RouterDetail {
+            role: RouterRole::Router,
+            address: Some("2001:db8::1".parse().unwrap()),
+            mac: Some([2, 3, 4, 5, 6, 7]),
+            option_mac: Some([2, 3, 4, 5, 6, 7]),
+            duid: Some(vec![5]),
+            segments: vec![SegmentRef {
+                sensor: "sensor-1".into(),
+                input_port: "sample-2".into(),
+                channel_vlan: Some(3),
+                vlan: Some(4),
+            }],
+            segments_total: 1,
+            prefixes: vec![("2001:db8::".parse().unwrap(), 64)],
+            dns_servers: vec!["2001:db8::9".parse().unwrap()],
+            known_dns_servers: vec!["2001:db8::10".parse().unwrap()],
+            managed: true,
+            other_config: true,
+            router_lifetime: Some(13),
+            redirect_target: Some("2001:db8::14".parse().unwrap()),
+            senders: 15,
+            learned: vec![],
+            learned_total: 0,
+            basis: RogueIpv6RouterBasis::ToolLike,
+            repeated: true,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+        Detail::Ipv6AddressConflict(Ipv6AddressConflictDetail {
+            address: "2001:db8::1".parse().unwrap(),
+            owner_mac: Some([2, 0, 0, 0, 0, 1]),
+            claiming_mac: [2, 3, 4, 5, 6, 7],
+            addresses: vec!["2001:db8::1".parse().unwrap()],
+            addresses_total: 1,
+            claims: 1,
+            owner_claims_after: 0,
+            is_router: true,
+            is_dns_server: true,
+            override_seen: true,
+            virtual_mac: true,
+            mixed_segment: true,
+            segment: SegmentRef {
+                sensor: "sensor-1".into(),
+                input_port: "sample-2".into(),
+                channel_vlan: Some(3),
+                vlan: Some(4),
+            },
+            basis: Ipv6AddressConflictBasis::Contested,
+            repeated: true,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+    ];
+    let time = jiff::Timestamp::from_nanosecond(8).unwrap();
+    details
+        .into_iter()
+        .enumerate()
+        .map(|(i, detail)| DetectionEvent {
+            detection_model: detail.detection_model(),
+            raw_event_kind: if i < 5 {
+                RawEventKind::Kerberos
+            } else {
+                RawEventKind::Ndp
+            },
+            category: Some(if i == 2 {
+                EventCategory::Discovery
+            } else {
+                EventCategory::CredentialAccess
+            }),
+            target: Target::Subject {
+                primary: PrimarySubject::Host {
+                    ip: if i == 3 { "2001:db8::7" } else { "2001:db8::1" }
+                        .parse()
+                        .unwrap(),
+                    role: if i == 6 {
+                        ThreatRole::Target
+                    } else {
+                        ThreatRole::Actor
+                    },
+                },
+                related_ips: if i < 5 {
+                    vec![crate::types::RelatedIp {
+                        ip: "2001:db8::1".parse().unwrap(),
+                        role: crate::types::EndpointRole::Destination,
+                    }]
+                } else {
+                    vec![]
+                },
+                window: TimeWindow {
+                    start: jiff::Timestamp::from_nanosecond(3).unwrap(),
+                    end: jiff::Timestamp::from_nanosecond(7).unwrap(),
+                },
+            },
+            time,
+            sensor: Some("sensor-1".into()),
+            score: 0.5,
+            detail,
+            origin: None,
+            site: Some("site-1".into()),
+        })
+        .collect()
+}
