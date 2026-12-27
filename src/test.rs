@@ -472,6 +472,8 @@ pub const RELEASED_DETECTION_EVENTS: usize = 25;
 /// events for periodic connections, transfers and remote administration, in
 /// model order, each with a `site`. The `site` is `None` in every event other
 /// than the tagged channel event, the scenario events and these six events.
+/// Protocol `0.81.0` ends with listed-address and roasted-account logons, in
+/// model order.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1181,7 +1183,96 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     }));
     events.push(emerging_pattern_event());
     events.extend(connection_detection_events());
+    events.extend(credential_logon_events());
     events
+}
+
+/// Returns listed-address and roasted-account logons in model order.
+fn credential_logon_events() -> Vec<crate::types::DetectionEvent> {
+    use crate::types::{
+        Detail, EndpointRole, EventCategory, ListedAddressLogonDetail, ListedLogonSource,
+        LogonCount, LogonKind, LogonsByKind, PrimarySubject, RelatedIp, RoastedAccountLogonDetail,
+        Target, ThreatRole, TicketRequester,
+    };
+    let mut base = host_detection_events().remove(0);
+    let ip: IpAddr = "2001:db8::5".parse().expect("the test IP parses");
+    let first_time = 1_773_589_400_000_000_000;
+    let last_time = 1_773_590_000_000_000_000;
+    if let Target::Subject { related_ips, .. } = &mut base.target {
+        *related_ips = vec![RelatedIp {
+            ip,
+            role: EndpointRole::Source,
+        }];
+    }
+    base.category = Some(EventCategory::InitialAccess);
+    base.detail = Detail::ListedAddressLogon(ListedAddressLogonDetail {
+        account: "alice".into(),
+        logon_kind: LogonKind::Windows,
+        sources: vec![ListedLogonSource {
+            ip,
+            first_time,
+            last_time,
+            logons: 2,
+            list_id: "addresses".into(),
+            list_name: "Listed addresses".into(),
+            list_score: 0.9,
+            indicator: "2001:db8::5".into(),
+        }],
+        sources_total: 1,
+        truncated: 0,
+    });
+    base.detection_model = base.detail.detection_model();
+    let mut roasted = base.clone();
+    let endpoint_id = base
+        .sensor
+        .as_ref()
+        .expect("the endpoint sensor exists")
+        .parse()
+        .expect("the endpoint UUID parses");
+    if let Target::Subject {
+        primary,
+        related_ips,
+        ..
+    } = &mut roasted.target
+    {
+        *primary = PrimarySubject::Host {
+            ip,
+            role: ThreatRole::Actor,
+        };
+        related_ips.clear();
+    }
+    roasted.category = Some(EventCategory::LateralMovement);
+    roasted.detail = Detail::RoastedAccountLogon(RoastedAccountLogonDetail {
+        account: "alice".into(),
+        domains: vec!["example.test".into()],
+        logons_by_kind: LogonsByKind {
+            windows: Some(LogonCount {
+                count: 1,
+                first_time,
+                last_time,
+            }),
+            kerberos: Some(LogonCount {
+                count: 1,
+                first_time,
+                last_time,
+            }),
+        },
+        endpoint_ids: vec![endpoint_id],
+        endpoints_total: 1,
+        first_time,
+        last_time,
+        requests: vec![TicketRequester {
+            account: "scanner".into(),
+            client: "192.0.2.1".parse().expect("the test IP parses"),
+            first_time,
+            last_time,
+        }],
+        requests_truncated: false,
+        same_client: false,
+        truncated: 0,
+    });
+    roasted.detection_model = roasted.detail.detection_model();
+    vec![base, roasted]
 }
 
 /// Returns an emerging pattern built per the model's producer contract.
@@ -2351,7 +2442,18 @@ fn host_detection_events() -> Vec<crate::types::DetectionEvent> {
                 dc_endpoint_ids: vec![DC_ENDPOINT_ID],
                 account: "alice".to_string(),
                 services: 18,
-                service_sample: vec!["MSSQLSvc/db-1:1433".to_string()],
+                services_requested: vec![crate::types::RequestedService {
+                    name: "MSSQLSvc/db-1:1433".into(),
+                    first_time: 1_773_589_700_000_000_000,
+                    encryption_type: Some("0x17".into()),
+                    reported_before: false,
+                }],
+                burst: crate::types::ServiceBurst {
+                    start: 1_773_589_700_000_000_000,
+                    services: 18,
+                    new_services: 18,
+                },
+                history_since: 0,
                 encryption_types: vec!["0x17".to_string()],
                 truncated: 0,
             }),
@@ -3012,6 +3114,25 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
                 records_without_sha256: 7,
                 hashes_evicted: 9,
             }),
+            kerberoasting: Some(crate::types::KerberoastingStatus {
+                reported_services_evicted: 1,
+            }),
+            listed_address_logon: Some(crate::types::ListedAddressLogonStatus {
+                reported_sources_evicted: 2,
+                dropped_queue_full: 3,
+                dropped_expired: 4,
+            }),
+            roasted_account_logon: Some(crate::types::RoastedAccountLogonStatus {
+                addresses_evicted: 5,
+                account_marks_evicted: 6,
+                address_details_evicted: 7,
+                settled_addresses_evicted: 8,
+                watched_accounts_evicted: 9,
+                ticket_requesters_evicted: 10,
+                logons_without_host_name: 11,
+                dropped_queue_full: 12,
+                dropped_expired: 13,
+            }),
         },
         SignatureStatusReport {
             loaded: Vec::new(),
@@ -3022,6 +3143,9 @@ pub fn signature_status_reports() -> Vec<crate::types::SignatureStatusReport> {
             home_net_fallback: false,
             applied_revision: None,
             first_seen_binary: None,
+            kerberoasting: None,
+            listed_address_logon: None,
+            roasted_account_logon: None,
         },
     ]
 }

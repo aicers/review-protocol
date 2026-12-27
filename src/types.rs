@@ -59,14 +59,16 @@ pub use self::detection::{
     EndpointTelemetryGapDetail, EndpointVerdictDetail, EndpointVerdictRuleDetail,
     ExternalDdosDetail, FarOutlierDetail, FtpBruteForceDetail, HostLogonBruteForceDetail,
     HostStateChange, HostStateChangeDetail, IndicatorContext, IndicatorKind, IndicatorMatchDetail,
-    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, MAX_OTHER_IPS, MAX_RELATED_IPS,
+    KerberoastingDetail, LabelDbMatchDetail, LdapBruteForceDetail, ListedAddressLogonDetail,
+    ListedLogonSource, LogonCount, LogonKind, LogonsByKind, MAX_OTHER_IPS, MAX_RELATED_IPS,
     MAX_REPRESENTATIVES, MultiHostPortScanDetail, OutboundTransferDetail, PasswordSprayDetail,
     PasswordSpraySuccess, PatternColumn, PatternValue, PeriodicConnectionsDetail, PortScanDetail,
     PrimarySubject, RdpBruteForceDetail, RelatedIp, RemoteAction, RemoteAdminChannel,
     RemoteAdminDetail, RemoteInterface, RemoteOperation, RepeatedHttpSessionsDetail,
-    RepeatedOutlierDetail, RepresentativeEvent, RogueDhcpServerDetail, ScenarioGroupBy,
-    ScenarioMatchDetail, ScenarioMatchViolation, ScenarioMethod, SignatureMatchDetail,
-    SignatureSource, SlotDeviation, SourceConcentratedOutlierDetail, Target, ThreatRole,
+    RepeatedOutlierDetail, RepresentativeEvent, RequestedService, RoastedAccountLogonDetail,
+    RogueDhcpServerDetail, ScenarioGroupBy, ScenarioMatchDetail, ScenarioMatchViolation,
+    ScenarioMethod, ServiceBurst, SignatureMatchDetail, SignatureSource, SlotDeviation,
+    SourceConcentratedOutlierDetail, Target, ThreatRole, TicketRequester,
     TimeOfWeekDeviationDetail, TimeSeriesDetailViolation, TimeSeriesFirstSeenDetail, TimeWindow,
     TransferBasis, UnusualDestinationPatternDetail, WatchlistMatchDetail,
     WindowClusterNoveltyDetail, WindowClusterShiftDetail, WindowOutlierDetail,
@@ -677,6 +679,62 @@ pub struct SignatureStatusReport {
     /// Cumulative counts while the customer first-seen binary model is enabled;
     /// `None` while disabled. `REview` never acknowledges or resets these counts.
     pub first_seen_binary: Option<FirstSeenBinaryStatus>,
+    /// Cumulative counts since engine start while enabled; `None` while disabled.
+    /// The manager never acknowledges or resets these counts.
+    pub kerberoasting: Option<KerberoastingStatus>,
+    /// Cumulative counts since engine start while enabled; `None` while disabled.
+    /// The manager never acknowledges or resets these counts.
+    pub listed_address_logon: Option<ListedAddressLogonStatus>,
+    /// Cumulative counts since engine start while enabled; `None` while disabled.
+    /// The manager never acknowledges or resets these counts.
+    pub roasted_account_logon: Option<RoastedAccountLogonStatus>,
+}
+
+/// Kerberoasting counts since engine start while the model is enabled.
+///
+/// Eviction counts cover limits on the number of entries, not expiry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KerberoastingStatus {
+    /// Reported (account, client, service) entries forgotten.
+    pub reported_services_evicted: u64,
+}
+
+/// Listed-address logon counts since engine start while the model is enabled.
+///
+/// Eviction counts cover limits on the number of entries, not expiry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedAddressLogonStatus {
+    /// Reported (endpoint, account, address) entries forgotten.
+    pub reported_sources_evicted: u64,
+    /// Detections dropped because too many were waiting.
+    pub dropped_queue_full: u64,
+    /// Detections dropped because they waited too long.
+    pub dropped_expired: u64,
+}
+
+/// Roasted-account logon counts since engine start while the model is enabled.
+///
+/// Eviction counts cover limits on the number of entries, not expiry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoastedAccountLogonStatus {
+    /// Addresses accounts log on from, forgotten.
+    pub addresses_evicted: u64,
+    /// Per-account state apart from its addresses, forgotten.
+    pub account_marks_evicted: u64,
+    /// Details of a new address, forgotten.
+    pub address_details_evicted: u64,
+    /// Addresses already dealt with and no longer among an account's addresses, forgotten.
+    pub settled_addresses_evicted: u64,
+    /// Accounts whose tickets were requested, forgotten.
+    pub watched_accounts_evicted: u64,
+    /// Requesters of a watched account's ticket, forgotten.
+    pub ticket_requesters_evicted: u64,
+    /// Logon records not used because no host name told whether the account is local.
+    pub logons_without_host_name: u64,
+    /// Detections dropped because too many were waiting.
+    pub dropped_queue_full: u64,
+    /// Detections dropped because they waited too long.
+    pub dropped_expired: u64,
 }
 
 /// Customer first-seen binary counts since the engine started.
@@ -6757,6 +6815,7 @@ mod tests {
             report.first_seen_binary = status;
             let mut expected = vec![0; 6];
             expected.extend(suffix);
+            expected.extend([0, 0, 0]);
             let config = bincode::config::standard();
             assert_eq!(
                 bincode::serde::encode_to_vec(&report, config).unwrap(),
@@ -6860,7 +6919,10 @@ mod tests {
                     report.home_net_fallback,
                     &report.indicator_lists,
                     report.applied_revision,
-                    &report.first_seen_binary
+                    &report.first_seen_binary,
+                    &report.kerberoasting,
+                    &report.listed_address_logon,
+                    &report.roasted_account_logon,
                 ))
             );
             let (decoded, used): (super::SignatureStatusReport, usize) =
@@ -7402,6 +7464,38 @@ mod host_kind_tests {
                 HOST_NUMBERS.contains(&u32::from(kind)),
                 "{kind:?}"
             );
+        }
+    }
+}
+
+#[cfg(all(test, any(feature = "client", feature = "server")))]
+mod credential_status_tests {
+    #[test]
+    fn status_counts_have_pinned_trailing_bytes() {
+        let reports = crate::test::signature_status_reports();
+        let filled = reports.first().expect("valid test fixture");
+        let mut report = reports.last().expect("valid test fixture").clone();
+        for enabled in [false, true] {
+            if enabled {
+                report.kerberoasting = filled.kerberoasting.clone();
+                report.listed_address_logon = filled.listed_address_logon.clone();
+                report.roasted_account_logon = filled.roasted_account_logon.clone();
+            }
+            let mut expected = vec![0; 8];
+            if enabled {
+                expected.extend([1, 1, 1, 2, 3, 4, 1, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
+            } else {
+                expected.extend([0, 0, 0]);
+            }
+            let config = bincode::config::standard();
+            assert_eq!(
+                bincode::serde::encode_to_vec(&report, config).expect("valid test fixture"),
+                expected
+            );
+            let (decoded, used): (super::SignatureStatusReport, usize) =
+                bincode::serde::decode_from_slice(&expected, config).expect("valid test fixture");
+            assert_eq!(decoded, report);
+            assert_eq!(used, expected.len());
         }
     }
 }
