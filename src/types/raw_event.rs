@@ -23,10 +23,11 @@
 //!   [`Rdp`], [`Smtp`], [`Ntlm`], [`Kerberos`], [`Ssh`], [`DceRpc`], [`Ftp`],
 //!   [`Mqtt`], [`Ldap`], [`Tls`], [`Smb`], [`Nfs`], [`Bootp`], [`Dhcp`],
 //!   [`Radius`], [`Icmp`] and [`Arp`], from `ingest::network`), with their
-//!   nested records and [`CaptureOrigin`], follow tag `0.41.0`. By deliberate
+//!   nested records and [`CaptureOrigin`], follow tag `0.44.0`. By deliberate
 //!   exception, [`Kerberos`], [`Dhcp`] and [`Radius`] leave out fields that
-//!   giganto-client added after tag `0.29.2`, other than `origin`; the
-//!   documentation of each names them.
+//!   giganto-client added after tag `0.29.2`, other than `origin`, and [`Ftp`]
+//!   leaves out `logins` and `omitted_logins`, added after tag `0.41.0`;
+//!   the documentation of each names them.
 //! - [`HostStateValue`], copying `ingest::host_state::HostStateValue`,
 //!   follows tag `0.36.0`. It is not a raw event body, since
 //!   [`RawEventKind::HostState`](super::RawEventKind::HostState) has none; it
@@ -1335,7 +1336,18 @@ pub struct Ssh {
     pub origin: CaptureOrigin,
 }
 
-/// The `DceRpc` raw event body, copying giganto-client's `ingest::network::DceRpc`.
+/// The `DceRpc` raw event body, copying giganto-client `0.44.0`'s `ingest::network::DceRpc`.
+///
+/// Inside SMB pipes, one or more records cover each open pipe, rather than each
+/// connection. Context IDs are valid only within that pipe. Later records repeat
+/// accepted contexts and those whose response was not seen; operations in
+/// `request` are not repeated. Over TCP too, a context whose response was not
+/// seen has `acceptance` 0 and `transfer_syntax` 0.
+///
+/// A pipe record uses the SMB connection's addresses and ports. Its four packet
+/// and byte counts are 0; `start_time` and `duration` cover the first to the last
+/// DCE/RPC message in the record. A nonzero `fid` marks traffic inside a pipe,
+/// even when `pipe` is empty. All four SMB fields are empty or 0 over direct TCP.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DceRpc {
     pub orig_addr: IpAddr,
@@ -1359,6 +1371,17 @@ pub struct DceRpc {
     ///
     /// Unknown value: `0`.
     pub omitted_requests: u64,
+    /// The SMB named pipe name from the open request; it can contain a host name.
+    /// Empty over direct TCP or when the open was not seen.
+    pub pipe: String,
+    /// The SMB session that opened the pipe, as in [`Smb`]; 0 when unknown
+    /// or over direct TCP.
+    pub session_id: u64,
+    /// The SMB2 file ID of the pipe; a value not all 0 marks traffic inside a pipe.
+    /// All 0 over direct TCP.
+    pub fid: [u8; 16],
+    /// The SMB server GUID, as in [`Smb`]; all 0 when unknown or over direct TCP.
+    pub server_guid: [u8; 16],
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1386,6 +1409,9 @@ pub struct DceRpcContext {
 ///
 /// `user` and `password` are those sent during the part, and empty if none
 /// were. [`FtpCommand::user`] names the user of a command, if known.
+///
+/// This copy deliberately leaves out `logins` and `omitted_logins`, added to
+/// giganto-client after tag `0.41.0`.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ftp {
     pub orig_addr: IpAddr,
@@ -1648,11 +1674,31 @@ pub struct Tls {
     pub origin: CaptureOrigin,
 }
 
-/// The `Smb` raw event body, copying giganto-client's `ingest::network::Smb`.
+/// The `Smb` raw event body, copying giganto-client `0.44.0`'s `ingest::network::Smb`.
 ///
 /// A record is about one session setup, tree connect or open file, or about
-/// the encrypted traffic of one session.
+/// the encrypted traffic of one session. An open file can be emitted before it
+/// closes. Later records have `continued` true and repeat `file_size`,
+/// `resource_type`, the four file times, `create_options` and `file_attributes`.
+/// `min_write_offset`, `set_file_size`, `rename_replaces`, `read_bytes` and
+/// `write_bytes` cover only the record itself, and only what the server
+/// answered with success.
+/// Blocks cloned into the file count in `write_bytes`; a zeroed range does not.
+///
+/// `duration` ends at the last command the producer reads. Commands it passes
+/// over, such as queries, do not extend it. `status` and `create_action` are
+/// both `0xffff_ffff` when the open or its response was not seen. When the open
+/// was not seen, `file_size`, `resource_type`, `create_options` and
+/// `file_attributes` are 0, meaning unknown. When only its response was not seen,
+/// `continued` is false, `fid` is all 0, and the name and other request values
+/// are present.
+///
+/// SMB1 and encrypted traffic have the unknown value in all six fields added
+/// in tag `0.44.0`: `u64::MAX` in `min_write_offset` and `set_file_size`, false
+/// in `rename_replaces`, and 0 in `create_options`, `file_attributes` and
+/// `server_flags`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent SMB flags copied field for field.
 pub struct Smb {
     pub orig_addr: IpAddr,
     pub orig_port: u16,
@@ -1671,8 +1717,12 @@ pub struct Smb {
     pub command: u16,
     pub path: String,
     pub service: String,
+    /// The file name. An open by number (`create_options` has `0x2000`) uses
+    /// `#` followed by the supplied bytes in packet order, in lowercase hexadecimal.
     pub file_name: String,
     pub file_size: u64,
+    /// In SMB2 and SMB3, the share type: 0 for disk or unknown, 2 for pipe,
+    /// and 3 for printer.
     pub resource_type: u16,
     /// The SMB2 file ID, as the 16 bytes in the packet.
     ///
@@ -1685,7 +1735,8 @@ pub struct Smb {
     pub access_time: i64,
     pub write_time: i64,
     pub change_time: i64,
-    /// The negotiated dialect. `0x0001` for SMB1.
+    /// The negotiated dialect. `0x0001` for SMB1, `0x02ff` when headers show
+    /// SMB2 or SMB3 but the version is unknown.
     ///
     /// Unknown value: `0`.
     pub dialect: u16,
@@ -1731,11 +1782,12 @@ pub struct Smb {
     pub read_bytes: u64,
     /// The bytes written to the file during this record, including data
     /// exchanged through a named pipe and data copied into the file inside the
-    /// server.
+    /// server, including cloned blocks but excluding zeroed ranges.
     ///
     /// Unknown value: `0`.
     pub write_bytes: u64,
-    /// The new name, if the server accepted a rename.
+    /// The last new name, if the server accepted one or more renames. A hard
+    /// link requested with replacement is recorded like a rename.
     ///
     /// Unknown value: empty.
     pub new_file_name: String,
@@ -1744,12 +1796,14 @@ pub struct Smb {
     ///
     /// Unknown value: `false`.
     pub deleted: bool,
-    /// Whether SMB3 encryption hides the content.
+    /// Whether SMB3 encryption or compression covering the command header
+    /// hides the content.
     ///
     /// Unknown value: `false`.
     pub encrypted: bool,
     /// Whether this record does not start something new. When `true`, the
-    /// record must not be counted as a newly opened file or a new logon.
+    /// record must not be counted as a newly opened file or a new successful
+    /// logon. A refused session setup is its own attempt regardless of this flag.
     ///
     /// For a file, it is `true` when an earlier record covers the open, when
     /// the server accepted an open that resumes a file after a lost
@@ -1775,6 +1829,26 @@ pub struct Smb {
     ///
     /// Unknown value: all 0.
     pub server_guid: [u8; 16],
+    /// The lowest file offset successfully written in this record, including
+    /// server-side copies, zeroed ranges and cloned blocks at their affected
+    /// offsets, but excluding append requests. Recorded as seen even without
+    /// the open; below `file_size` with a known open means existing content was
+    /// overwritten. Unknown or no write: `u64::MAX`.
+    pub min_write_offset: u64,
+    /// The smallest file length successfully set in this record, by setting
+    /// the end of file or an allocation size that shortens it.
+    /// Unknown or none: `u64::MAX`.
+    pub set_file_size: u64,
+    /// Whether the rename in `new_file_name` requested replacing a file already
+    /// at the new name; this does not say that one existed. Unknown or none: false.
+    pub rename_replaces: bool,
+    /// The create options requested by the open. Unknown: 0.
+    pub create_options: u32,
+    /// The file attributes reported by the open response. Unknown: 0.
+    pub file_attributes: u32,
+    /// Session setup response `SessionFlags`, or tree connect response
+    /// `ShareFlags`; 0 in every other record. Unknown: 0, also a real value.
+    pub server_flags: u32,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -3074,7 +3148,14 @@ pub(super) mod tests {
                 "Conn" => &["continued", "orig_missed_bytes", "resp_missed_bytes"],
                 "Http" => &["file_sha256", "omitted_files"],
                 "Smtp" => &["message_sha256"],
-                "DceRpc" => &["omitted_contexts", "omitted_requests"],
+                "DceRpc" => &[
+                    "omitted_contexts",
+                    "omitted_requests",
+                    "pipe",
+                    "session_id",
+                    "fid",
+                    "server_guid",
+                ],
                 "Ftp" | "Nfs" => &["part"],
                 "Mqtt" => &["omitted_subscriptions"],
                 "Ldap" => &["times", "omitted_operations"],
@@ -3099,6 +3180,12 @@ pub(super) mod tests {
                     "continued",
                     "previous_session_id",
                     "server_guid",
+                    "min_write_offset",
+                    "set_file_size",
+                    "rename_replaces",
+                    "create_options",
+                    "file_attributes",
+                    "server_flags",
                 ],
                 _ => &[],
             };
@@ -3548,7 +3635,7 @@ pub(super) mod tests {
     }
 
     /// Returns the network bodies of [`bodies`] with the unknown value in
-    /// every field protocols `0.67.0` and `0.71.0` added or retyped.
+    /// every field protocols `0.67.0`, `0.71.0` and `0.86.0` added or retyped.
     pub(in crate::types) fn network_bodies_with_unknown_values() -> Vec<RawEventBody> {
         network_bodies()
             .into_iter()
@@ -3575,6 +3662,10 @@ pub(super) mod tests {
                     RawEventBody::DceRpc(body) => {
                         body.omitted_contexts = 0;
                         body.omitted_requests = 0;
+                        body.pipe.clear();
+                        body.session_id = 0;
+                        body.fid = [0; 16];
+                        body.server_guid = [0; 16];
                     }
                     RawEventBody::Mqtt(body) => body.omitted_subscriptions = 0,
                     RawEventBody::Ldap(body) => {
@@ -3624,6 +3715,12 @@ pub(super) mod tests {
             continued: false,
             previous_session_id: 0,
             server_guid: [0; 16],
+            min_write_offset: u64::MAX,
+            set_file_size: u64::MAX,
+            rename_replaces: false,
+            create_options: 0,
+            file_attributes: 0,
+            server_flags: 0,
             origin: CaptureOrigin::default(),
             ..smb()
         }
@@ -3641,9 +3738,24 @@ pub(super) mod tests {
             session_id: 0x0800,
             tree_id: 0x0801,
             server_guid: [0; 16],
+            min_write_offset: u64::MAX,
+            set_file_size: u64::MAX,
+            rename_replaces: false,
+            create_options: 0,
+            file_attributes: 0,
+            server_flags: 0,
             ..smb()
         };
         let mut variants = vec![smb(), smb1, smb_with_unknown_values()];
+        variants.push(Smb {
+            min_write_offset: u64::MAX,
+            set_file_size: u64::MAX,
+            rename_replaces: true,
+            create_options: u32::MAX,
+            file_attributes: u32::MAX,
+            server_flags: u32::MAX,
+            ..smb()
+        });
         for flag in 0..3 {
             variants.push(Smb {
                 deleted: flag == 0,
@@ -3653,6 +3765,64 @@ pub(super) mod tests {
             });
         }
         variants
+    }
+
+    /// Returns pipe records with and without the open name, direct TCP, and maximum IDs.
+    pub(super) fn dce_rpc_variants() -> Vec<DceRpc> {
+        let record = network_bodies()
+            .into_iter()
+            .find_map(|body| match body {
+                RawEventBody::DceRpc(body) => Some(body),
+                _ => None,
+            })
+            .expect("the bodies include DCE/RPC");
+        vec![
+            record.clone(),
+            DceRpc {
+                pipe: String::new(),
+                ..record.clone()
+            },
+            DceRpc {
+                pipe: String::new(),
+                session_id: 0,
+                fid: [0; 16],
+                server_guid: [0; 16],
+                ..record.clone()
+            },
+            DceRpc {
+                session_id: u64::MAX,
+                fid: [u8::MAX; 16],
+                server_guid: [u8::MAX; 16],
+                ..record
+            },
+        ]
+    }
+
+    #[test]
+    fn smb_and_dce_rpc_variants_round_trip_through_json_and_print_names() {
+        let bodies = smb_variants()
+            .into_iter()
+            .map(RawEventBody::Smb)
+            .chain(dce_rpc_variants().into_iter().map(RawEventBody::DceRpc));
+        for body in bodies {
+            let json = serde_json::to_string(&body).expect("serializes");
+            assert_eq!(
+                serde_json::from_str::<RawEventBody>(&json).expect("deserializes"),
+                body
+            );
+            let debug = format!("{body:?}");
+            match &body {
+                RawEventBody::Smb(smb) => {
+                    for value in [&smb.user, &smb.path, &smb.file_name, &smb.new_file_name] {
+                        assert!(debug.contains(&format!("{value:?}")));
+                    }
+                }
+                RawEventBody::DceRpc(rpc) => {
+                    assert!(debug.contains(&format!("pipe: {:?}", rpc.pipe)));
+                }
+                _ => unreachable!("only SMB and DCE/RPC bodies"),
+            }
+        }
     }
 
     pub(in crate::types) fn arp() -> Arp {
@@ -4460,6 +4630,10 @@ pub(super) mod tests {
                 request: strings("request"),
                 omitted_contexts: 3,
                 omitted_requests: 70_000,
+                pipe: s("host\\pipe\\winreg"),
+                session_id: 0x4000_0000_0042,
+                fid: [0x31; 16],
+                server_guid: [0x32; 16],
                 origin: origin(9),
             }),
             RawEventBody::Ftp(Ftp {
@@ -4637,6 +4811,12 @@ pub(super) mod tests {
                     0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c,
                     0x2d, 0x2e, 0x2f,
                 ],
+                min_write_offset: 17,
+                set_file_size: 300,
+                rename_replaces: true,
+                create_options: 0x2000,
+                file_attributes: 0x80,
+                server_flags: 0x8000,
                 origin: origin(14),
             }),
             RawEventBody::Nfs(Nfs {
@@ -5442,8 +5622,13 @@ pub(super) mod tests {
                 RawEventBody::DceRpc(body) => (
                     format!(
                         ", request: {:?}, omitted_contexts: 3, omitted_requests: 70000, \
-                         origin: {:?} }})",
-                        body.request, body.origin
+                         pipe: {:?}, session_id: {}, fid: {:?}, server_guid: {:?}, origin: {:?} }})",
+                        body.request,
+                        body.pipe,
+                        body.session_id,
+                        body.fid,
+                        body.server_guid,
+                        body.origin
                     ),
                     0,
                 ),
@@ -5482,12 +5667,12 @@ pub(super) mod tests {
     }
 }
 
-/// Maps giganto-client 0.42.0's host header, Sysmon, log, endpoint verdict,
+/// Maps giganto-client 0.44.0's host header, Sysmon, log, endpoint verdict,
 /// host state, network and macOS structs to their copies here; the module
 /// documentation says which release each copy follows. Every conversion
 /// destructures without `..` and every enum match has no wildcard, so a field
 /// or variant giganto-client adds, removes, renames or retypes fails to compile
-/// here. The fields that the `Kerberos`, `Dhcp` and `Radius` copies leave out
+/// here. The fields that the `Kerberos`, `Ftp`, `Dhcp` and `Radius` copies leave out
 /// are listed by name.
 #[cfg(test)]
 pub(super) mod giganto_field_mapping {
@@ -5928,11 +6113,11 @@ pub(super) mod giganto_field_mapping {
         server_shka,
     });
     network!(dce_rpc: DceRpc {
-        request, omitted_contexts, omitted_requests,
+        request, omitted_contexts, omitted_requests, pipe, session_id, fid, server_guid,
     } nested { context: dce_rpc_context });
     network!(ftp: Ftp {
         user, password, part,
-    } nested { commands: ftp_command });
+    } nested { commands: ftp_command } leaves_out { logins, omitted_logins, });
     network!(mqtt: Mqtt {
         protocol, version, client_id, connack_reason, subscribe, suback_reason,
         omitted_subscriptions,
@@ -5953,6 +6138,7 @@ pub(super) mod giganto_field_mapping {
         access_time, write_time, change_time, dialect, status, session_id, tree_id, user,
         domain, desired_access, create_disposition, create_action, read_bytes, write_bytes,
         new_file_name, deleted, encrypted, continued, previous_session_id, server_guid,
+        min_write_offset, set_file_size, rename_replaces, create_options, file_attributes, server_flags,
     });
     network!(nfs: Nfs {
         read_files, write_files, part,
@@ -5977,9 +6163,11 @@ pub(super) mod giganto_field_mapping {
         framed_ipv6_prefixes, framed_interface_id,
     });
 
-    // The fields that the `Kerberos`, `Dhcp` and `Radius` copies leave out, as
+    // The fields that the `Kerberos`, `Ftp`, `Dhcp` and `Radius` copies leave out, as
     // giganto-client serializes them in JSON: by name, in declaration order,
     // each with a value that is not its unknown value.
+    pub(in crate::types) const FTP_LEAVES_OUT: &str =
+        r#""logins":[{"time":17,"user":"ftp-user","reply_code":"530"}],"omitted_logins":3"#;
     pub(in crate::types) const KERBEROS_LEAVES_OUT: &str = r#""msg_type":11,"preauth":2,"req_etypes":[18,17,-133],"enc_part_etype":18,"ticket_etype":23"#;
     pub(in crate::types) const DHCP_LEAVES_OUT: &str = r#""xid":901,"chaddr":[1,2,3],"src_mac":[4,5,6,7,8,9],"op":2,"htype":1,"hops":3,"flags":32768,"sname":"server","file":"boot","ip_ttl":64,"option_codes":[53,54],"max_msg_size":1500"#;
     pub(in crate::types) const RADIUS_LEAVES_OUT: &str = r#""acct_status_type":1,"framed_ip":"192.0.2.250","calling_station_id":[1],"called_station_id":[2],"nas_port_id":[3],"acct_session_id":[4],"acct_session_time":902,"acct_terminate_cause":903,"framed_ipv6_addrs":["2001:db8::fa"],"framed_ipv6_prefixes":[["2001:db8:1::",48]],"framed_interface_id":[1,2,3,4,5,6,7,8]"#;
@@ -6027,7 +6215,7 @@ pub(super) mod giganto_field_mapping {
                     }
                 }
                 RawEventBody::Ftp(copy) => {
-                    assert_maps(copy, ftp);
+                    assert_maps_leaving_out(copy, FTP_LEAVES_OUT, ftp);
                     for command in &copy.commands {
                         assert_maps(command, ftp_command);
                     }
@@ -6058,6 +6246,9 @@ pub(super) mod giganto_field_mapping {
     fn arp_and_smb_variants_map_every_field() {
         for copy in super::tests::arp_variants() {
             assert_maps(&copy, arp);
+        }
+        for copy in super::tests::dce_rpc_variants() {
+            assert_maps(&copy, dce_rpc);
         }
         for copy in super::tests::smb_variants() {
             assert_maps(&copy, smb);
@@ -7369,6 +7560,10 @@ mod bincode_tests {
                     &body.request,
                     body.omitted_contexts,
                     body.omitted_requests,
+                    &body.pipe,
+                    body.session_id,
+                    body.fid,
+                    body.server_guid,
                     origin_fields(&body.origin),
                 )),
                 RawEventBody::Ftp(body) => {
@@ -7467,6 +7662,12 @@ mod bincode_tests {
             smb.continued,
             smb.previous_session_id,
             smb.server_guid,
+            smb.min_write_offset,
+            smb.set_file_size,
+            smb.rename_replaces,
+            smb.create_options,
+            smb.file_attributes,
+            smb.server_flags,
             origin_fields(&smb.origin),
         )));
         bytes
@@ -7493,6 +7694,38 @@ mod bincode_tests {
         assert_eq!(encode(&unknown.command), [0xfb, 0xff, 0xff]);
         for value in [unknown.status, unknown.create_action] {
             assert_eq!(encode(&value), [0xfc, 0xff, 0xff, 0xff, 0xff]);
+        }
+    }
+
+    #[test]
+    fn dce_rpc_pipe_fields_keep_their_wire_order() {
+        for body in super::tests::dce_rpc_variants() {
+            let mut expected = encode(&(
+                body.orig_addr,
+                body.orig_port,
+                body.resp_addr,
+                body.resp_port,
+                body.proto,
+                body.start_time,
+                body.duration,
+                body.orig_pkts,
+                body.resp_pkts,
+                body.orig_l2_bytes,
+                body.resp_l2_bytes,
+            ));
+            expected.extend(encode(&(
+                &body.context,
+                &body.request,
+                body.omitted_contexts,
+                body.omitted_requests,
+                &body.pipe,
+                body.session_id,
+                body.fid,
+                body.server_guid,
+                origin_fields(&body.origin),
+            )));
+            assert_eq!(encode(&body), expected);
+            assert_eq!(decode::<super::DceRpc>(&expected), body);
         }
     }
 

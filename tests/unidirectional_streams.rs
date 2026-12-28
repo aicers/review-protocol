@@ -168,6 +168,7 @@ async fn part_numbers_and_omitted_counts_cross_the_event_stream() {
                 serde_json::json!({
                     "context": [], "request": ["0:0"],
                     "omitted_contexts": first, "omitted_requests": second,
+                    "pipe": "", "session_id": 0, "fid": vec![0_u8; 16], "server_guid": vec![0_u8; 16],
                 }),
             ),
             raw_event(

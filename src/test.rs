@@ -479,7 +479,8 @@ pub const RELEASED_DETECTION_EVENTS: usize = 24;
 /// with matched rules, string locations, and additional rules grouped by author.
 /// Protocol `0.85.0` removes the legacy LDAP brute-force event and appends the
 /// seven network account-attack and IPv6 host-subject events in model order,
-/// each with a `site`.
+/// each with a `site`. Protocol `0.86.0` appends `RemoteFileEncryption` and
+/// `CredentialStoreRead` host-subject events in model order.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1248,6 +1249,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     });
     events.push(yara_detection_event(template));
     events.extend(account_ipv6_detection_events());
+    events.extend(smb_detection_events());
     events
 }
 
@@ -1596,6 +1598,7 @@ fn connection_detection_events() -> Vec<crate::types::DetectionEvent> {
             previous_max: 2,
             source_first_seen: -3,
             target_limit_reached: true,
+            uploaded_file: None,
             repeated: true,
             suppressed_detections: 5,
             truncated_related_ips: 0,
@@ -5526,6 +5529,105 @@ fn account_ipv6_detection_events() -> Vec<crate::types::DetectionEvent> {
             },
             time,
             sensor: Some("sensor-1".into()),
+            score: 0.5,
+            detail,
+            origin: None,
+            site: Some("site-1".into()),
+        })
+        .collect()
+}
+
+/// Returns one valid event per SMB file detection model, in model order.
+fn smb_detection_events() -> Vec<crate::types::DetectionEvent> {
+    use crate::types::{
+        AccountForm, AuthAccount, CredentialStoreReadDetail, Detail, DetectionEvent, EndpointRole,
+        EventCategory, PrimarySubject, RawEventKind, RelatedIp, RemoteFileEncryptionBasis,
+        RemoteFileEncryptionDetail, RenamedFile, SmbServer, Target, ThreatRole, TimeWindow,
+    };
+    let source = "192.0.2.1".parse().expect("test address");
+    let server = "192.0.2.2".parse().expect("test address");
+    let servers = vec![SmbServer {
+        address: server,
+        files: 7,
+        sensor: "sensor-1".into(),
+    }];
+    let account = Some(AuthAccount {
+        name: "smb-user".into(),
+        form: AccountForm::Sam,
+        domain: Some("SMBDOMAIN".into()),
+        wrong_password: 0,
+        locked: 0,
+        unknown: 0,
+        last: 6,
+        correct_credential_at: None,
+        possibly_correct: false,
+    });
+    let details = [
+        Detail::RemoteFileEncryption(RemoteFileEncryptionDetail {
+            bases: vec![RemoteFileEncryptionBasis::SameNewSuffix],
+            lost_files: 7,
+            counts: vec![(RemoteFileEncryptionBasis::SameNewSuffix, 6)],
+            written_files: 5,
+            servers: servers.clone(),
+            sources: vec![source],
+            shares: vec![r"\\server\share".into()],
+            new_suffix: Some(".locked".into()),
+            examples: vec![RenamedFile {
+                share: r"\\server\share".into(),
+                name: r"docs\report.txt".into(),
+                new_name: Some(r"docs\report.txt.locked".into()),
+            }],
+            read_bytes: 100,
+            written_bytes: 200,
+            usual_level: Some(3),
+            history_days: 2,
+            account: account.clone(),
+            truncated_servers: 0,
+            repeated: false,
+            suppressed_detections: 4,
+            truncated_related_ips: 0,
+        }),
+        Detail::CredentialStoreRead(CredentialStoreReadDetail {
+            servers,
+            share: r"\\server\C$".into(),
+            files: vec![r"Windows\System32\config\SAM".into()],
+            registry_save: true,
+            read_bytes: 300,
+            written_bytes: 400,
+            account,
+            previous_days: 1,
+            truncated_servers: 0,
+            repeated: false,
+            suppressed_detections: 2,
+            truncated_related_ips: 0,
+        }),
+    ];
+    details
+        .into_iter()
+        .map(|detail| DetectionEvent {
+            detection_model: detail.detection_model(),
+            raw_event_kind: RawEventKind::Smb,
+            category: Some(if matches!(detail, Detail::RemoteFileEncryption(_)) {
+                EventCategory::Impact
+            } else {
+                EventCategory::CredentialAccess
+            }),
+            time: jiff::Timestamp::from_nanosecond(8).expect("test timestamp"),
+            sensor: Some("sensor-1".into()),
+            target: Target::Subject {
+                primary: PrimarySubject::Host {
+                    ip: source,
+                    role: ThreatRole::Actor,
+                },
+                related_ips: vec![RelatedIp {
+                    ip: server,
+                    role: EndpointRole::Destination,
+                }],
+                window: TimeWindow {
+                    start: jiff::Timestamp::from_nanosecond(3).expect("test timestamp"),
+                    end: jiff::Timestamp::from_nanosecond(7).expect("test timestamp"),
+                },
+            },
             score: 0.5,
             detail,
             origin: None,
