@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.65.0](https://github.com/aicers/review-protocol/compare/0.64.0...0.65.0) - 2026-12-28
+
+### Added
+
+- [**breaking**] add SMB file detections and remote administration evidence ([#527](https://github.com/aicers/review-protocol/pull/527))
+
 ## [0.64.0](https://github.com/aicers/review-protocol/compare/0.63.0...0.64.0) - 2026-12-27
 
 ### Added
