@@ -37,8 +37,8 @@ use crate::types::{
     EngineEndpoints, EngineExclusionReport, IndicatorLists, NetworkListItem, PacketChannel,
     PacketExtractionRequest, PacketHold, PacketHoldAnswer, PacketJobStatus, PacketStorageRule,
     PacketStorageStatus, PacketUploadRequest, QuietEndpoints, ReportedRunState, RoundFilterReport,
-    ScenarioStatusReport, SensorMetrics, SignatureRules, SignatureStatusReport, SiteMap,
-    TrainModelRequest, TrainingFilterReport,
+    RuleOutlines, ScenarioStatusReport, SensorMetrics, SignatureRules, SignatureStatusReport,
+    SiteMap, TrainModelRequest, TrainingFilterReport,
 };
 #[cfg(feature = "server")]
 use crate::{
@@ -1154,6 +1154,8 @@ server_operations! {
             => |h, peer, (run_id, report)| h.report_training_filter(peer, run_id, &report).await,
         ReportRoundFilter((i32, String, RoundFilterReport)) -> ()
             => |h, peer, (detector_id, model, report)| h.report_round_filter(peer, detector_id, &model, &report).await,
+        GetRuleOutlines(Option<u64>) -> Option<RuleOutlines>
+            => |h, peer, known_revision| h.get_rule_outlines(peer, known_revision).await,
         GetSignatureRules(Option<u64>) -> Option<SignatureRules>
             => |h, peer, known_revision| h.get_signature_rules(peer, known_revision).await,
         GetIndicatorLists(Option<u64>) -> Option<IndicatorLists>
@@ -3478,6 +3480,23 @@ impl super::AgentHandle {
         self.0
             .unary(
                 u32::from(crate::server::RequestCode::GetSignatureRules),
+                known_revision,
+            )
+            .await
+    }
+
+    /// Pulls rule outlines with the revision the engine knows, if any.
+    /// Returns `None` for the current revision and the complete snapshot otherwise.
+    ///
+    /// # Errors
+    /// Returns transport, malformed data, rejection, limit, or deadline errors.
+    pub async fn get_rule_outlines(
+        &self,
+        known_revision: Option<u64>,
+    ) -> Result<Option<RuleOutlines>, SessionError> {
+        self.0
+            .unary(
+                u32::from(crate::server::RequestCode::GetRuleOutlines),
                 known_revision,
             )
             .await

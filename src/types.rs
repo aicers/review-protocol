@@ -28,6 +28,7 @@ mod network_series;
 mod occupancy;
 mod packet;
 pub mod raw_event;
+mod rule_likeness;
 mod scenario;
 mod sensor;
 mod site;
@@ -93,6 +94,12 @@ pub use self::packet::{
     PacketPartUrl, PacketPortRange, PacketQueueReason, PacketRangeConditions, PacketSegment,
     PacketSegmentState, PacketSession, PacketSessionVlans, PacketStorageRule, PacketStorageStatus,
     PacketTimeRange, PacketUploadRequest, PacketUploadUrl, UnlistedPacketHold,
+};
+pub use self::rule_likeness::{
+    MAX_RULE_AUTHOR_BYTES, MAX_RULE_AUTHORS_BYTES, MAX_RULE_CANDIDATES, MAX_RULE_MATCHED_WORDS,
+    MAX_RULE_MEMBERS, MAX_RULE_TECHNIQUES, MAX_RULE_TITLE_BYTES, MAX_RULE_WORD_BYTES,
+    NotComparedReason, OutlineCondition, OutlineText, RuleCandidate, RuleLikeness,
+    RuleLikenessError, RuleMember, RuleOutline, RuleOutlines,
 };
 pub use self::scenario::{
     DetectionScenario, DetectionScenarios, ScenarioDayCount, ScenarioError, ScenarioSample,
@@ -1778,6 +1785,9 @@ pub struct UpdateClusterRequest {
     pub event_ids: Vec<(i64, String)>,
     pub status_id: i32,
     pub labels: Option<Vec<String>>,
+    /// The cluster comparison; `None` leaves the stored result unchanged.
+    /// Producers send only [`RuleLikeness::Compared`] here.
+    pub rule_likeness: Option<RuleLikeness>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

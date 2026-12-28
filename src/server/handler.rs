@@ -11,9 +11,9 @@ use crate::types::{
     DetectorStatusReport, DeviceOccupancyAnswer, DeviceOccupancyRequest, EndpointSources,
     EndpointSourcesRequest, EngineEndpoints, EngineExclusionReport, HostNetworkGroup,
     IndicatorLists, LabelDb, NetworkListItem, OutlierInfo, QuietEndpoints, ReportedRunState,
-    RoundFilterReport, ScenarioStatusReport, SensorMetrics, SignatureRules, SignatureStatusReport,
-    SiteMap, TimeSeriesGenerationPolicy, TimeSeriesUpdate, TrainingFilterReport,
-    UpdateClusterRequest,
+    RoundFilterReport, RuleOutlines, ScenarioStatusReport, SensorMetrics, SignatureRules,
+    SignatureStatusReport, SiteMap, TimeSeriesGenerationPolicy, TimeSeriesUpdate,
+    TrainingFilterReport, UpdateClusterRequest,
 };
 
 /// A request handler that can handle a request to the server.
@@ -547,6 +547,20 @@ pub trait Handler {
         _peer: &str,
         _known_revision: Option<u64>,
     ) -> Result<Option<SignatureRules>, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Answers a pull of rule outlines for the calling engine.
+    /// Returns `None` when the known revision is current, or the complete
+    /// snapshot otherwise.
+    ///
+    /// # Errors
+    /// Returns an error if unsupported or refused by the manager.
+    async fn get_rule_outlines(
+        &self,
+        _peer: &str,
+        _known_revision: Option<u64>,
+    ) -> Result<Option<RuleOutlines>, String> {
         Err("not supported".to_string())
     }
 

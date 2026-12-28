@@ -2133,6 +2133,57 @@ async fn runner_denies_indicator_list_pull_before_parsing_or_dispatch() {
     );
 }
 
+#[tokio::test]
+async fn runner_denies_rule_outline_pull_before_parsing_or_dispatch() {
+    struct UnreachableHandler;
+    #[async_trait::async_trait]
+    impl Handler for UnreachableHandler {
+        async fn get_rule_outlines(
+            &self,
+            _: &str,
+            _: Option<u64>,
+        ) -> Result<Option<review_protocol::types::RuleOutlines>, String> {
+            panic!("a denied pull must not reach the handler")
+        }
+    }
+
+    let (incoming, _, _, node) = raw_sessions(SessionOptions::legacy_compatible()).await;
+    let service = service_id::SERVER_RULE_OUTLINES_GET;
+    let policy = Policy {
+        deny: Some(service),
+        ..Policy::default()
+    };
+    let trace = policy.trace.clone();
+    let mut incoming = incoming.with_authorization(context(), Arc::new(policy));
+    // A missing Option tag is malformed, but authorization must happen first.
+    let requests = [request_frame(71, &()).as_slice(), GET_CONFIG].concat();
+    let (mut send, mut recv) = open_requests(&node, &requests).await;
+    send.finish().unwrap();
+    let result = request_stream(&mut incoming)
+        .await
+        .run(Arc::new(UnreachableHandler))
+        .await;
+    assert!(matches!(
+        result,
+        Err(ServerRunError::AuthorizationDenied { service: actual, source })
+            if actual == service && source.reason() == "private policy reason"
+    ));
+    let mut responses = Vec::new();
+    recv.read_to_end(&mut responses).await.unwrap();
+    let frames = response_frames(&responses);
+    let [answer] = frames.as_slice() else {
+        panic!("expected only the denial response");
+    };
+    assert_eq!(
+        decode_response::<()>(answer),
+        Err("authorization denied".into())
+    );
+    assert_eq!(
+        *trace.lock().unwrap(),
+        [Observation::Authorization(service)]
+    );
+}
+
 /// The runner authorizes requests 59 and 60 under their own service ids and
 /// serves them from the handler's endpoint lists or refusal.
 #[cfg(feature = "test-support")]

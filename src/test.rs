@@ -857,6 +857,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 diverged_token: Some("v9".to_string()),
                 pattern_count: 1_200,
                 truncated_in_pattern: 1_100,
+                rule_likeness: None,
             }),
         ),
         raw_event(
@@ -873,6 +874,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
                 diverged_token: None,
                 pattern_count: 1,
                 truncated_in_pattern: 0,
+                rule_likeness: None,
             }),
         ),
         DetectionEvent {
@@ -2346,6 +2348,7 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
                     "192.0.2.72".to_string(),
                 ],
                 truncated_in_pattern: 1,
+                rule_likeness: None,
             }),
             origin: None,
             site: None,
@@ -2398,6 +2401,7 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
                     representative("sensor-1", ROUND_START - 259_200_000_000_000),
                     representative("sensor-2", ROUND_START + 5_000),
                 ],
+                rule_likeness: None,
             }),
         ),
         subject_event(
@@ -2426,6 +2430,7 @@ fn clustering_detection_events() -> Vec<crate::types::DetectionEvent> {
                     representative("sensor-3", ROUND_START - 3_600_000_000_000),
                     representative("sensor-1", ROUND_START + 7_000),
                 ],
+                rule_likeness: None,
             }),
         ),
     ]
@@ -5168,6 +5173,23 @@ impl crate::server::Handler for TestServerHandler {
         }
     }
 
+    async fn get_rule_outlines(
+        &self,
+        peer: &str,
+        known_revision: Option<u64>,
+    ) -> Result<Option<crate::types::RuleOutlines>, String> {
+        if peer != "test-peer" {
+            return Err(format!("unexpected peer: {peer}"));
+        }
+        let mut rules = rule_outlines().into_iter();
+        let current = rules.next().expect("rule_outlines() is not empty");
+        match known_revision {
+            Some(revision) if revision == current.revision => Ok(None),
+            Some(REJECTED_SIGNATURE_REVISION) => Err("revision rejected".to_string()),
+            _ => Ok(Some(current)),
+        }
+    }
+
     // Accepts each of `signature_status_reports()` and rejects anything else.
     async fn report_signature_status(
         &self,
@@ -5634,4 +5656,34 @@ fn smb_detection_events() -> Vec<crate::types::DetectionEvent> {
             site: Some("site-1".into()),
         })
         .collect()
+}
+
+/// Rule outline snapshots for revision-aware pull tests.
+#[must_use]
+pub fn rule_outlines() -> Vec<crate::types::RuleOutlines> {
+    use crate::types::{OutlineCondition, OutlineText, RuleOutline, RuleOutlines};
+
+    vec![RuleOutlines {
+        revision: 12,
+        rules_digest: [9; 32],
+        rules_left_out: 2,
+        outlines: vec![RuleOutline {
+            source: crate::types::SignatureSource::SnortCommunity,
+            rule_id: "rule-1".into(),
+            title: "Example rule".into(),
+            author: Some("Example author".into()),
+            classification: Some("example".into()),
+            techniques: vec!["T1".into()],
+            severity: Some("high".into()),
+            os: None,
+            raw_event_kind: crate::types::RawEventKind::Conn,
+            condition: OutlineCondition::Text(OutlineText {
+                field: "uri.normalized".into(),
+                text: "example".into(),
+                open_start: true,
+                open_end: true,
+                case_sensitive: false,
+            }),
+        }],
+    }]
 }

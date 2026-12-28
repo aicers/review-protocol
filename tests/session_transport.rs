@@ -673,7 +673,7 @@ async fn connector_advertises_library_protocol() {
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.86.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.87.0")
     );
 }
 
@@ -833,7 +833,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.86.0".into())
+            Ok("0.87.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -1514,6 +1514,7 @@ async fn signature_rule_pulls_and_status_reports_round_trip() {
     let pulls = [
         (None, Ok(Some(current.clone()))),
         (Some(current.revision), Ok(None)),
+        (Some(0), Ok(Some(current.clone()))),
         (Some(3), Err("revision unknown".to_string())),
     ];
     let mut reports = signature_status_reports();
@@ -4297,7 +4298,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         previous::ServerListenerOptions {
             transport: previous::ServerTransportOptions::default(),
             session: previous::SessionOptions::legacy_compatible(),
-            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.86.0").unwrap(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.87.0").unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -4314,7 +4315,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         async { listener.accept().await.unwrap().unwrap().handshake().await },
         connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
-    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.86.0");
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.87.0");
     assert!(client.is_ok());
 }
 
@@ -4377,8 +4378,8 @@ async fn explicit_test_versions_cover_window_boundaries() {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn current_version_meets_the_previous_one() {
-    const PREVIOUS: &str = "0.85.0";
-    const CURRENT: &str = "0.86.0";
+    const PREVIOUS: &str = "0.86.0";
+    const CURRENT: &str = "0.87.0";
 
     let current = |requirement| ProtocolWindow::new(requirement).unwrap();
     let previous =
@@ -4390,9 +4391,9 @@ async fn current_version_meets_the_previous_one() {
             PREVIOUS,
             None,
         ),
-        (current(">=0.86.0"), PREVIOUS, Some(">=0.86.0, <=0.86.0")),
-        (current(">=0.86.0"), CURRENT, None),
-        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.85.0")),
+        (current(">=0.87.0"), PREVIOUS, Some(">=0.87.0, <=0.87.0")),
+        (current(">=0.87.0"), CURRENT, None),
+        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.86.0")),
     ] {
         let (server_tls, client_tls) = tls();
         let listener = ServerListener::bind(
@@ -4445,4 +4446,46 @@ async fn current_version_meets_the_previous_one() {
             assert!(client.is_ok());
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn rule_outline_pulls_round_trip() {
+    use review_protocol::test::rule_outlines;
+
+    let rules = rule_outlines();
+    let current = rules[0].clone();
+    let pulls = [
+        (None, Ok(Some(current.clone()))),
+        (Some(current.revision), Ok(None)),
+        (Some(0), Ok(Some(current.clone()))),
+        (Some(3), Err("revision unknown".to_string())),
+    ];
+    let (_, mut incoming, engine, _) = sessions(SessionOptions::legacy_compatible()).await;
+    let ((), ()) = tokio::join!(
+        async {
+            for (known_revision, answer) in &pulls {
+                let result = engine.get_rule_outlines(*known_revision).await;
+                match answer {
+                    Ok(expected) => assert_eq!(&result.unwrap(), expected),
+                    Err(reason) => assert!(
+                        matches!(result, Err(SessionError::RemoteRejection(message)) if &message == reason)
+                    ),
+                }
+            }
+        },
+        async {
+            for (known_revision, answer) in &pulls {
+                let mut stream = request_stream(&mut incoming).await;
+                let ServerRequest::GetRuleOutlines { request, reply } =
+                    stream.next().await.unwrap().unwrap()
+                else {
+                    panic!("wrong request")
+                };
+                assert_eq!(&request, known_revision);
+                reply.respond(answer.clone()).await.unwrap();
+                stream.finish().unwrap();
+            }
+        }
+    );
 }
