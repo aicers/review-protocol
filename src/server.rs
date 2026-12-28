@@ -197,6 +197,10 @@ pub(crate) enum RequestCode {
     /// See [`crate::types::SensorMetrics`].
     ReportSensorMetrics = 70,
 
+    /// Pulls rule outlines, with the known revision as `Option<u64>`.
+    /// Returns `None` for the current revision, otherwise the complete snapshot.
+    GetRuleOutlines = 71,
+
     /// Unknown request
     #[num_enum(default)]
     Unknown = u32::MAX,
@@ -244,6 +248,7 @@ mod request_code_tests {
     fn signature_request_codes() {
         let cases = [
             (RequestCode::GetSignatureRules, 56),
+            (RequestCode::GetRuleOutlines, 71),
             (RequestCode::ReportSignatureStatus, 57),
             (RequestCode::GetIndicatorLists, 58),
         ];
@@ -305,7 +310,11 @@ mod request_code_tests {
             RequestCode::from_primitive(70),
             RequestCode::ReportSensorMetrics
         );
-        assert_eq!(RequestCode::from_primitive(71), RequestCode::Unknown);
+        assert_eq!(
+            RequestCode::from_primitive(71),
+            RequestCode::GetRuleOutlines
+        );
+        assert_eq!(RequestCode::from_primitive(72), RequestCode::Unknown);
     }
 
     #[test]

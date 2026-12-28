@@ -199,6 +199,7 @@ pub async fn server(
             | ServerRequest::ReportDetectorStatus { .. }
             | ServerRequest::ReportExclusionCounts { .. }
             | ServerRequest::GetSignatureRules { .. }
+            | ServerRequest::GetRuleOutlines { .. }
             | ServerRequest::GetIndicatorLists { .. }
             | ServerRequest::GetEngineEndpoints { .. }
             | ServerRequest::GetQuietEndpoints { .. }

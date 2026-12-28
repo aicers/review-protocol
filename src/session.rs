@@ -373,8 +373,18 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.86.0`. The `Smb` and `DceRpc` raw event bodies and
-//! `RemoteAdminDetail` are encoded differently, with no fallback. An earlier
+//! The protocol is `0.87.0`. It adds `GetRuleOutlines`, `RuleOutlines`,
+//! `RuleOutline`, `OutlineCondition`, `OutlineText`, `RuleLikeness`,
+//! `NotComparedReason`, `RuleCandidate`, and `RuleMember`. The bytes of
+//! `FarOutlierDetail::Prefix`, `RepeatedOutlierDetail`, `ClusterNoveltyDetail`,
+//! `ClusterInflowSurgeDetail`, the detection events carrying them, and
+//! `UpdateClusterRequest` differ from `0.86.0`, with no fallback. A manager
+//! accepting detections or cluster updates sets its own floor to `0.87.0`.
+//! Events stored in this encoding by an earlier version must not be read.
+//! Every other payload keeps its bytes. The suggested floor remains `>=0.49.0`.
+//!
+//! `0.86.0` changes the encoding of the `Smb` and `DceRpc` raw event bodies and
+//! `RemoteAdminDetail`, with no fallback. An earlier
 //! peer cannot decode the new `RemoteFileEncryption` and `CredentialStoreRead`
 //! models and details, or the new SMB channels and remote interfaces. A manager
 //! accepting detections sets its own floor to `0.86.0`; events stored in this

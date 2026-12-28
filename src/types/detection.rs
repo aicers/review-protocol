@@ -2579,6 +2579,8 @@ pub enum FarOutlierDetail {
         ///
         /// [`DetectionModelStatus::truncated`]: super::DetectionModelStatus::truncated
         truncated_in_pattern: u64,
+        /// The rule comparison; `None` means it does not exist for this clustering type.
+        rule_likeness: Option<super::RuleLikeness>,
     },
     /// The centroid-approach form, measured against the nearest cluster
     /// centroid.
@@ -3266,8 +3268,9 @@ pub enum ClusterShape {
 ///
 /// `Debug` is derived: `pattern` and `top_sources` are printed as is, because
 /// RFC 0008 leaves their classification and masking to RFC 0010 D112. The
-/// collection limit is a producer contract, not a validation rule.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `top_sources` limit is a producer contract. Rule likeness limits are checked
+/// by [`DetectionEvent::validate`] rule 18.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepeatedOutlierDetail {
     /// The token pattern, its tokens joined by spaces.
     pub pattern: String,
@@ -3295,6 +3298,8 @@ pub struct RepeatedOutlierDetail {
     /// per-pattern cap, as in [`FarOutlierDetail::Prefix`]'s
     /// `truncated_in_pattern`.
     pub truncated_in_pattern: u64,
+    /// The rule comparison; `None` means it does not exist for this clustering type.
+    pub rule_likeness: Option<super::RuleLikeness>,
 }
 
 /// The detail of a [`DetectionModel::SourceConcentratedOutlier`] detection.
@@ -3329,9 +3334,9 @@ pub struct SourceConcentratedOutlierDetail {
 ///
 /// `Debug` is derived: `top_sources` and `shape` are printed as is, because
 /// RFC 0008 leaves their classification and masking to RFC 0010 D112. The
-/// collection limits, other than [`MAX_REPRESENTATIVES`], are producer
-/// contracts, not validation rules.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// collection limits, other than [`MAX_REPRESENTATIVES`] and the rule likeness
+/// limits ([`DetectionEvent::validate`] rules 14 and 18), are producer contracts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClusterNoveltyDetail {
     /// When the cluster was created, in nanoseconds since the Unix epoch,
     /// UTC.
@@ -3362,14 +3367,16 @@ pub struct ClusterNoveltyDetail {
     /// The raw events the detection rests on, at most
     /// [`MAX_REPRESENTATIVES`] ([`DetectionEvent::validate`] rule 14).
     pub representatives: Vec<RepresentativeEvent>,
+    /// The rule comparison; `None` means it does not exist for this clustering type.
+    pub rule_likeness: Option<super::RuleLikeness>,
 }
 
 /// The detail of a [`DetectionModel::ClusterInflowSurge`] detection.
 ///
 /// `Debug` is derived: `top_sources` and `shape` are printed as is, because
 /// RFC 0008 leaves their classification and masking to RFC 0010 D112. The
-/// collection limits, other than [`MAX_REPRESENTATIVES`], are producer
-/// contracts, not validation rules.
+/// collection limits, other than [`MAX_REPRESENTATIVES`] and the rule likeness
+/// limits ([`DetectionEvent::validate`] rules 14 and 18), are producer contracts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClusterInflowSurgeDetail {
     /// The inflow scored, k.
@@ -3393,6 +3400,8 @@ pub struct ClusterInflowSurgeDetail {
     /// the carried inflow, at most [`MAX_REPRESENTATIVES`]
     /// ([`DetectionEvent::validate`] rule 14).
     pub representatives: Vec<RepresentativeEvent>,
+    /// The rule comparison; `None` means it does not exist for this clustering type.
+    pub rule_likeness: Option<super::RuleLikeness>,
 }
 
 /// The detail of a [`DetectionModel::EmergingPattern`] detection.
@@ -4292,6 +4301,9 @@ impl DetectionEvent {
     ///     `observed` is at least `threshold`. Whether a `ScenarioMatch` has a
     ///     `category` is not checked.
     ///
+    /// 18. Rule likeness on the four clustering details satisfies
+    ///     [`super::RuleLikeness::validate`].
+    ///
     /// Where rules 10, 15, 16 and 17 do not name the subjects a detail allows, it
     /// accepts [`PrimarySubject::Network`] and [`PrimarySubject::Cluster`]
     /// subjects. For every detail, whether to take those depends on the
@@ -4306,7 +4318,7 @@ impl DetectionEvent {
     /// # Errors
     ///
     /// Returns the first rule, in the order 1 to 7, 10, 11, 12, 14, 15, 16,
-    /// 17, that the event breaks.
+    /// 17, 18, that the event breaks.
     pub fn validate(&self) -> Result<(), DetectionEventError> {
         let detail = self.detail.detection_model();
         if detail != self.detection_model {
@@ -4402,8 +4414,27 @@ impl DetectionEvent {
         validate_time_series_detail(&self.target, &self.detail)
             .map_err(DetectionEventError::InvalidTimeSeriesDetail)?;
         validate_scenario_match(&self.target, self.category, &self.detail)
-            .map_err(DetectionEventError::InvalidScenarioMatch)
+            .map_err(DetectionEventError::InvalidScenarioMatch)?;
+        validate_rule_likeness(&self.detail)?;
+        Ok(())
     }
+}
+
+/// Checks rule 18 after all other detection validation rules.
+fn validate_rule_likeness(detail: &Detail) -> Result<(), DetectionEventError> {
+    let likeness = match detail {
+        Detail::FarOutlier(FarOutlierDetail::Prefix { rule_likeness, .. }) => rule_likeness,
+        Detail::RepeatedOutlier(detail) => &detail.rule_likeness,
+        Detail::ClusterNovelty(detail) => &detail.rule_likeness,
+        Detail::ClusterInflowSurge(detail) => &detail.rule_likeness,
+        _ => return Ok(()),
+    };
+    if let Some(likeness) = likeness {
+        likeness
+            .validate()
+            .map_err(DetectionEventError::InvalidRuleLikeness)?;
+    }
+    Ok(())
 }
 
 /// Returns the representatives of a detail that carries them, the details
@@ -4766,6 +4797,8 @@ fn raw_event_body_endpoint(body: &RawEventBody) -> Option<&EndpointHeader> {
 // features only.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DetectionEventError {
+    /// Rule 18: the rule likeness exceeds a limit.
+    InvalidRuleLikeness(super::RuleLikenessError),
     /// Rule 1: `detail` belongs to another model than `detection_model`.
     DetailMismatch {
         /// The event's `detection_model`.
@@ -5081,7 +5114,7 @@ impl fmt::Display for ScenarioMatchViolation {
 
 impl DetectionEventError {
     /// Returns the number of the rule of [`DetectionEvent::validate`] that
-    /// failed: 1 to 7, 10, 11, 12, 14, 15, 16 or 17.
+    /// failed: 1 to 7, 10, 11, 12, 14, 15, 16, 17 or 18.
     ///
     /// Numbers 8, 9 and 13 are never returned: they name the checks the
     /// receiver makes on receipt, which `validate` does not make.
@@ -5102,6 +5135,7 @@ impl DetectionEventError {
             Self::TargetMismatch { .. } => 15,
             Self::InvalidTimeSeriesDetail(_) => 16,
             Self::InvalidScenarioMatch(_) => 17,
+            Self::InvalidRuleLikeness(_) => 18,
         }
     }
 }
@@ -5168,6 +5202,7 @@ impl fmt::Display for DetectionEventError {
             ),
             Self::InvalidTimeSeriesDetail(violation) => violation.fmt(f),
             Self::InvalidScenarioMatch(violation) => violation.fmt(f),
+            Self::InvalidRuleLikeness(violation) => violation.fmt(f),
         }
     }
 }
@@ -5358,6 +5393,7 @@ mod tests {
             diverged_token: Some("x".to_string()),
             pattern_count: 1000,
             truncated_in_pattern: 3,
+            rule_likeness: None,
         }
     }
 
@@ -5372,6 +5408,7 @@ mod tests {
             diverged_token: None,
             pattern_count: 1,
             truncated_in_pattern: 0,
+            rule_likeness: None,
         }
     }
 
@@ -5914,6 +5951,7 @@ mod tests {
                 ENDPOINT_ID.to_string(),
             ],
             truncated_in_pattern: 7,
+            rule_likeness: None,
         }
     }
 
@@ -5947,6 +5985,7 @@ mod tests {
                 signature: "GET /api".to_string(),
             },
             representatives: representatives(2),
+            rule_likeness: None,
         }
     }
 
@@ -5969,6 +6008,7 @@ mod tests {
                 ],
             },
             representatives: representatives(MAX_REPRESENTATIVES),
+            rule_likeness: None,
         }
     }
 
@@ -9473,7 +9513,7 @@ mod tests {
         );
         assert_eq!(
             format!("{:?}", far_outlier()),
-            r#"Prefix { nearest_cluster_id: Some(5), nearest_signature: Some("ab"), matched_tokens: 2, prefix_len: 4, diverged_token: Some("x"), pattern_count: 1000, truncated_in_pattern: 3 }"#
+            r#"Prefix { nearest_cluster_id: Some(5), nearest_signature: Some("ab"), matched_tokens: 2, prefix_len: 4, diverged_token: Some("x"), pattern_count: 1000, truncated_in_pattern: 3, rule_likeness: None }"#
         );
     }
 
@@ -9493,11 +9533,11 @@ mod tests {
             ),
             (
                 Detail::FarOutlier(far_outlier()),
-                r#"{"FarOutlier":{"Prefix":{"nearest_cluster_id":5,"nearest_signature":"ab","matched_tokens":2,"prefix_len":4,"diverged_token":"x","pattern_count":1000,"truncated_in_pattern":3}}}"#,
+                r#"{"FarOutlier":{"Prefix":{"nearest_cluster_id":5,"nearest_signature":"ab","matched_tokens":2,"prefix_len":4,"diverged_token":"x","pattern_count":1000,"truncated_in_pattern":3,"rule_likeness":null}}}"#,
             ),
             (
                 Detail::FarOutlier(far_outlier_without_prefix()),
-                r#"{"FarOutlier":{"Prefix":{"nearest_cluster_id":null,"nearest_signature":null,"matched_tokens":0,"prefix_len":0,"diverged_token":null,"pattern_count":1,"truncated_in_pattern":0}}}"#,
+                r#"{"FarOutlier":{"Prefix":{"nearest_cluster_id":null,"nearest_signature":null,"matched_tokens":0,"prefix_len":0,"diverged_token":null,"pattern_count":1,"truncated_in_pattern":0,"rule_likeness":null}}}"#,
             ),
             (
                 Detail::WindowOutlier(window_outlier()),
@@ -9588,9 +9628,65 @@ mod tests {
         assert_eq!(MAX_REPRESENTATIVES, 20);
     }
 
+    #[test]
+    fn rule_likeness_limits_apply_to_each_detail_last() {
+        use crate::types::rule_likeness::tests::limit_cases;
+        let details = [
+            Detail::FarOutlier(far_outlier()),
+            Detail::RepeatedOutlier(repeated_outlier()),
+            Detail::ClusterNovelty(cluster_novelty()),
+            Detail::ClusterInflowSurge(cluster_inflow_surge()),
+        ];
+        for detail in details {
+            for (value, expected) in limit_cases() {
+                let mut detail = detail.clone();
+                match &mut detail {
+                    Detail::FarOutlier(FarOutlierDetail::Prefix { rule_likeness, .. }) => {
+                        *rule_likeness = Some(value);
+                    }
+                    Detail::RepeatedOutlier(d) => d.rule_likeness = Some(value),
+                    Detail::ClusterNovelty(d) => d.rule_likeness = Some(value),
+                    Detail::ClusterInflowSurge(d) => d.rule_likeness = Some(value),
+                    _ => unreachable!(),
+                }
+                let mut event = event_with(detail);
+                assert_eq!(
+                    event.validate(),
+                    expected.map_err(DetectionEventError::InvalidRuleLikeness)
+                );
+                if expected.is_err() {
+                    assert_eq!(event.validate().unwrap_err().rule(), 18);
+                    event.detection_model = DetectionModel::WindowOutlier;
+                    assert!(matches!(
+                        event.validate(),
+                        Err(DetectionEventError::DetailMismatch { .. })
+                    ));
+                }
+                if expected.is_ok() {
+                    let json = serde_json::to_vec(&event).unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<DetectionEvent>(&json).unwrap(),
+                        event
+                    );
+                    #[cfg(any(feature = "client", feature = "server"))]
+                    {
+                        let bytes =
+                            bincode::serde::encode_to_vec(&event, bincode::config::standard())
+                                .unwrap();
+                        let (decoded, len): (DetectionEvent, usize) =
+                            bincode::serde::decode_from_slice(&bytes, bincode::config::standard())
+                                .unwrap();
+                        assert_eq!(decoded, event);
+                        assert_eq!(len, bytes.len());
+                    }
+                }
+            }
+        }
+    }
+
     /// An event of each clustering model built per its contract is valid, as
     /// is a `FarOutlier` event with each detail form, and the producer
-    /// limits other than rule 14 add no validation rule.
+    /// limits other than rules 14 and 18 add no validation rule.
     #[test]
     fn validate_accepts_clustering_detection_contracts() {
         for detail in clustering_details() {
@@ -10012,7 +10108,7 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Detail::RepeatedOutlier(repeated_outlier()))
                 .expect("serializes"),
-            r#"{"RepeatedOutlier":{"pattern":"GET /a x","first_seen":-1,"rounds":4,"cumulative":18446744073709551615,"this_round":2,"sources":4294967295,"top_sources":["192.0.2.1","2001:db8::2","6f1d7a52-93c4-4b8e-a0f5-2c7e9b41d308"],"truncated_in_pattern":7}}"#
+            r#"{"RepeatedOutlier":{"pattern":"GET /a x","first_seen":-1,"rounds":4,"cumulative":18446744073709551615,"this_round":2,"sources":4294967295,"top_sources":["192.0.2.1","2001:db8::2","6f1d7a52-93c4-4b8e-a0f5-2c7e9b41d308"],"truncated_in_pattern":7,"rule_likeness":null}}"#
         );
     }
 
@@ -10919,6 +11015,9 @@ mod bincode_tests {
         ] {
             let mut expected = vec![tag];
             expected.extend(fields);
+            if matches!(tag, 34 | 36 | 37) {
+                expected.push(0);
+            }
             assert_eq!(encode(&detail), expected, "{detail:?}");
             assert_eq!(decode::<Detail>(&expected), detail);
         }
@@ -11181,12 +11280,12 @@ mod bincode_tests {
             (
                 Detail::FarOutlier(far_outlier()),
                 &[
-                    18, 0, 1, 5, 1, 2, b'a', b'b', 2, 4, 1, 1, b'x', 0xfb, 0xe8, 0x03, 3,
+                    18, 0, 1, 5, 1, 2, b'a', b'b', 2, 4, 1, 1, b'x', 0xfb, 0xe8, 0x03, 3, 0,
                 ][..],
             ),
             (
                 Detail::FarOutlier(far_outlier_without_prefix()),
-                &[18, 0, 0, 0, 0, 0, 0, 1, 0][..],
+                &[18, 0, 0, 0, 0, 0, 0, 1, 0, 0][..],
             ),
         ] {
             assert_eq!(encode(&detail), bytes, "{detail:?}");
@@ -11593,6 +11692,9 @@ mod bincode_tests {
         ] {
             let mut expected = vec![tag];
             expected.extend(fields);
+            if matches!(tag, 34 | 36 | 37) {
+                expected.push(0);
+            }
             assert_eq!(encode(&detail), expected, "{detail:?}");
             assert_eq!(decode::<Detail>(&expected), detail);
         }
@@ -11629,6 +11731,95 @@ mod bincode_tests {
         }
     }
 
+    #[test]
+    fn rule_likeness_appends_after_existing_detail_bytes() {
+        use crate::types::rule_likeness::tests::{compared, member};
+        let full = compared(vec![crate::types::RuleCandidate {
+            matched_words: vec!["word".into()],
+            matched_total: 1,
+            members: vec![member()],
+            members_total: 2,
+            members_max_severity: Some("high".into()),
+        }]);
+        for likeness in [None, Some(full)] {
+            let mut d = super::tests::repeated_outlier();
+            let mut expected = encode(&(
+                &d.pattern,
+                &d.first_seen,
+                &d.rounds,
+                &d.cumulative,
+                &d.this_round,
+                &d.sources,
+                &d.top_sources,
+                &d.truncated_in_pattern,
+            ));
+            d.rule_likeness = likeness.clone();
+            expected.extend(encode(&likeness));
+            assert_eq!(encode(&d), expected);
+            assert_eq!(decode::<RepeatedOutlierDetail>(&expected), d);
+            let mut d = super::tests::cluster_novelty();
+            let mut expected = encode(&(
+                &d.created_at,
+                &d.age_seconds,
+                &d.first_seen,
+                &d.outlier_rounds,
+                &d.cumulative,
+                &d.this_round,
+                &d.sources,
+                &d.top_sources,
+                &d.truncated_related_ips,
+                &d.shape,
+                &d.representatives,
+            ));
+            d.rule_likeness = likeness.clone();
+            expected.extend(encode(&likeness));
+            assert_eq!(encode(&d), expected);
+            assert_eq!(decode::<ClusterNoveltyDetail>(&expected), d);
+            let mut d = super::tests::cluster_inflow_surge();
+            let mut expected = encode(&(
+                &d.inflow,
+                &d.carried_inflow,
+                &d.expected,
+                &d.ratio,
+                &d.top_sources,
+                &d.truncated_related_ips,
+                &d.shape,
+                &d.representatives,
+            ));
+            d.rule_likeness = likeness.clone();
+            expected.extend(encode(&likeness));
+            assert_eq!(encode(&d), expected);
+            assert_eq!(decode::<ClusterInflowSurgeDetail>(&expected), d);
+            let mut d = super::tests::far_outlier();
+            if let FarOutlierDetail::Prefix {
+                nearest_cluster_id,
+                nearest_signature,
+                matched_tokens,
+                prefix_len,
+                diverged_token,
+                pattern_count,
+                truncated_in_pattern,
+                rule_likeness,
+            } = &mut d
+            {
+                let mut expected = vec![0];
+                expected.extend(encode(&(
+                    nearest_cluster_id,
+                    nearest_signature,
+                    matched_tokens,
+                    prefix_len,
+                    diverged_token,
+                    pattern_count,
+                    truncated_in_pattern,
+                )));
+                *rule_likeness = likeness.clone();
+                expected.extend(encode(&likeness));
+                assert_eq!(encode(&d), expected);
+                assert_eq!(decode::<FarOutlierDetail>(&expected), d);
+            }
+        }
+    }
+
     /// `Centroid` and `Joint` follow `Prefix`, whose tag stays 0, and each
     /// encodes its fields in declaration order.
     #[test]
@@ -11645,6 +11836,7 @@ mod bincode_tests {
                     diverged_token,
                     pattern_count,
                     truncated_in_pattern,
+                    rule_likeness,
                 } => (
                     0_u8,
                     encode(&(
@@ -11655,6 +11847,7 @@ mod bincode_tests {
                         diverged_token,
                         pattern_count,
                         truncated_in_pattern,
+                        rule_likeness,
                     )),
                 ),
                 FarOutlierDetail::Centroid {

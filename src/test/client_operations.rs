@@ -949,6 +949,7 @@ async fn update_clusters() {
             event_ids: vec![],
             status_id: 1,
             labels: None,
+            rule_likeness: None,
         }];
         let client_res = client_conn.update_clusters(&data, 1).await;
         assert!(client_res.is_ok());
@@ -1357,4 +1358,51 @@ async fn send_dai_host_status_default_is_not_supported() {
         );
     })
     .await;
+}
+
+/// Request 71 carries no known revision or a known one, and its `Some`
+/// and `None` answers arrive intact.
+#[tokio::test]
+async fn get_rule_outlines_returns_handler_reply() {
+    let rules = crate::test::rule_outlines();
+    let current = rules[0].revision;
+    for (known_revision, expected) in [
+        (None, Some(rules[0].clone())),
+        (Some(current), None),
+        (Some(0), Some(rules[0].clone())),
+    ] {
+        run_test(|client_conn| async move {
+            assert_eq!(
+                client_conn.get_rule_outlines(known_revision).await.unwrap(),
+                expected
+            );
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn get_rule_outlines_converts_handler_error() {
+    run_test(|client_conn| async move {
+        let error = client_conn
+            .get_rule_outlines(Some(crate::test::REJECTED_SIGNATURE_REVISION))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            crate::session::SessionError::RemoteRejection(_)
+        ));
+        assert_eq!(rejection(error), "revision rejected");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn get_rule_outlines_default_is_not_supported() {
+    for known_revision in [None, Some(1)] {
+        run_test_with(DefaultHandler, |client_conn| async move {
+            assert_not_supported(client_conn.get_rule_outlines(known_revision).await);
+        })
+        .await;
+    }
 }

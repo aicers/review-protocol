@@ -488,6 +488,11 @@ pub const SERVER_SIGNATURE_RULES_GET: ServiceId = ServiceId::new("server.signatu
 pub const SERVER_SIGNATURE_RULES_REPORT_STATUS: ServiceId =
     ServiceId::new("server.signature_rules", "report_status");
 
+// ── server.rule_outlines ─────────────────────────────────────
+
+/// The rule outlines pull service, request 71.
+pub const SERVER_RULE_OUTLINES_GET: ServiceId = ServiceId::new("server.rule_outlines", "get");
+
 // ── server.engine_endpoints and server.quiet_endpoints ────────
 //
 // The endpoints a Semi-supervised Engine node serves, and those that have
@@ -888,6 +893,7 @@ pub(crate) fn from_server_request_code(code: ServerRequestCode) -> Option<Servic
         ServerRequestCode::ConfirmDaiHostSnapshots => Some(SERVER_DAI_CONFIRM_HOST_SNAPSHOTS),
         ServerRequestCode::SendDaiHostStatus => Some(SERVER_DAI_SEND_HOST_STATUS),
         ServerRequestCode::ReportExclusionCounts => Some(SERVER_EXCLUSION_LIST_REPORT_COUNTS),
+        ServerRequestCode::GetRuleOutlines => Some(SERVER_RULE_OUTLINES_GET),
         ServerRequestCode::GetSignatureRules => Some(SERVER_SIGNATURE_RULES_GET),
         ServerRequestCode::GetIndicatorLists => Some(SERVER_INDICATOR_LISTS_GET),
         ServerRequestCode::GetEngineEndpoints => Some(SERVER_ENGINE_ENDPOINTS_GET),
@@ -1049,6 +1055,8 @@ pub fn all() -> &'static [ServiceId] {
         // server.signature_rules
         SERVER_SIGNATURE_RULES_GET,
         SERVER_SIGNATURE_RULES_REPORT_STATUS,
+        // server.rule_outlines
+        SERVER_RULE_OUTLINES_GET,
         // server.indicator_lists
         SERVER_INDICATOR_LISTS_GET,
         // server.engine_endpoints and server.quiet_endpoints
@@ -1397,6 +1405,7 @@ mod tests {
             ServerRequestCode::ReportTrainingFilter,
             ServerRequestCode::ReportRoundFilter,
             ServerRequestCode::GetSignatureRules,
+            ServerRequestCode::GetRuleOutlines,
             ServerRequestCode::GetIndicatorLists,
             ServerRequestCode::GetEngineEndpoints,
             ServerRequestCode::GetQuietEndpoints,
@@ -1734,6 +1743,12 @@ mod tests {
             Some(COMMON_SIGNATURE_RULES)
         );
         for (number, code, id, text) in [
+            (
+                71_u32,
+                ServerRequestCode::GetRuleOutlines,
+                SERVER_RULE_OUTLINES_GET,
+                "server.rule_outlines.get",
+            ),
             (
                 56_u32,
                 ServerRequestCode::GetSignatureRules,
