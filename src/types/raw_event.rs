@@ -790,7 +790,7 @@ pub struct Conn {
 
 /// A DNS question with its raw type and class.
 ///
-/// Copies giganto-client's `ingest::network::DnsQuestion` at tag `0.41.0`.
+/// Copies giganto-client's `ingest::network::DnsQuestion` at tag `0.44.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsQuestion {
     /// The decompressed question name, without a trailing dot, with case as seen.
@@ -803,7 +803,7 @@ pub struct DnsQuestion {
 
 /// A DNS resource record with its owner, metadata and data.
 ///
-/// Copies giganto-client's `ingest::network::DnsResourceRecord` at tag `0.41.0`.
+/// Copies giganto-client's `ingest::network::DnsResourceRecord` at tag `0.44.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsResourceRecord {
     /// The decompressed owner name, without a trailing dot, with case as seen.
@@ -820,7 +820,7 @@ pub struct DnsResourceRecord {
 
 /// DNS resource record data in parsed, raw or imported text form.
 ///
-/// Copies giganto-client's `ingest::network::DnsRecordData` at tag `0.41.0`.
+/// Copies giganto-client's `ingest::network::DnsRecordData` at tag `0.44.0`.
 ///
 /// Variant order is part of the bincode format. Append new variants only.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -924,7 +924,7 @@ impl fmt::Display for DnsRecordData {
 
 /// EDNS metadata from an OPT pseudo-record.
 ///
-/// Copies giganto-client's `ingest::network::DnsEdns` at tag `0.41.0`.
+/// Copies giganto-client's `ingest::network::DnsEdns` at tag `0.44.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsEdns {
     /// The advertised UDP payload size in bytes.
@@ -941,7 +941,7 @@ pub struct DnsEdns {
 
 /// An EDNS option's code and raw payload.
 ///
-/// Copies giganto-client's `ingest::network::DnsEdnsOption` at tag `0.41.0`.
+/// Copies giganto-client's `ingest::network::DnsEdnsOption` at tag `0.44.0`.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DnsEdnsOption {
     /// The option code.
@@ -1713,7 +1713,7 @@ pub struct Smb {
     pub resp_l2_bytes: u64,
     /// The SMB1 or SMB2 command number; `dialect` tells which.
     ///
-    /// Unknown value: `0xffff`, when encryption hides it.
+    /// Unknown value: `0xffff`, when encryption or compression hides the command header.
     pub command: u16,
     pub path: String,
     pub service: String,
@@ -1729,7 +1729,8 @@ pub struct Smb {
     /// An SMB1 file ID takes the first 2 bytes, little-endian, and the rest
     /// are 0.
     ///
-    /// Unknown value: all 0, when the record is not about a file.
+    /// Unknown value: all 0, when the record is not about a file or the response
+    /// to the open was not seen.
     pub fid: [u8; 16],
     pub create_time: i64,
     pub access_time: i64,
@@ -7855,7 +7856,7 @@ mod bincode_tests {
             let upstream: giganto_client::ingest::network::Arp =
                 serde_json::from_str(&serde_json::to_string(&arp).expect("serializes"))
                     .expect("upstream reads ARP");
-            assert_eq!(encode(&upstream), expected, "tag 0.41.0 field order");
+            assert_eq!(encode(&upstream), expected, "tag 0.44.0 field order");
             let body = RawEventBody::Arp(arp);
             let mut bytes = vec![44];
             bytes.extend(expected);

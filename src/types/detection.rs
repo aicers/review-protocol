@@ -1046,7 +1046,7 @@ pub enum DetectionModel {
     /// | --- | --- |
     /// | `detail` | [`Detail::CredentialStoreRead`], carrying [`CredentialStoreReadDetail`] |
     /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`]; the source, role [`ThreatRole::Actor`] |
-    /// | `related_ips` | The servers, role [`EndpointRole::Destination`]; when primary is the server, the sources, role [`EndpointRole::Source`]. Latest first, at most [`MAX_RELATED_IPS`] |
+    /// | `related_ips` | The servers, role [`EndpointRole::Destination`]. Latest first, at most [`MAX_RELATED_IPS`] |
     /// | `window` | From the start of the first to the end of the last record counted; when longer than 24 hours, only its last 24 hours |
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
@@ -3559,8 +3559,8 @@ pub struct RemoteAdminDetail {
     /// The engine could not remember every target: whether one is new is uncertain, or
     /// `new_targets` is an estimate.
     pub target_limit_reached: bool,
-    /// The latest executable or other new file the source was seen writing to
-    /// an administrative share of the target shortly before the operation.
+    /// The name of the latest executable or other new file the source was seen
+    /// writing to an administrative share of the target shortly before the operation.
     /// Supporting evidence; `None` does not mean nothing was uploaded. Always
     /// `None` for `RemoteAdminFirstSeen` and `RemoteAdminFanOut`.
     pub uploaded_file: Option<String>,
