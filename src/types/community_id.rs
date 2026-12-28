@@ -212,7 +212,9 @@ mod tests {
 
     use super::super::raw_event::{
         self, Conn, Icmp,
-        giganto_field_mapping::{DHCP_LEAVES_OUT, KERBEROS_LEAVES_OUT, RADIUS_LEAVES_OUT},
+        giganto_field_mapping::{
+            DHCP_LEAVES_OUT, FTP_LEAVES_OUT, KERBEROS_LEAVES_OUT, RADIUS_LEAVES_OUT,
+        },
         tests::{bodies, is_network, network_bodies},
     };
     use super::*;
@@ -550,7 +552,7 @@ mod tests {
             }
             RawEventBody::Ssh(body) => upstream_id::<g_network::Ssh>(body, "", seed),
             RawEventBody::DceRpc(body) => upstream_id::<g_network::DceRpc>(body, "", seed),
-            RawEventBody::Ftp(body) => upstream_id::<g_network::Ftp>(body, "", seed),
+            RawEventBody::Ftp(body) => upstream_id::<g_network::Ftp>(body, FTP_LEAVES_OUT, seed),
             RawEventBody::Mqtt(body) => upstream_id::<g_network::Mqtt>(body, "", seed),
             RawEventBody::Ldap(body) => upstream_id::<g_network::Ldap>(body, "", seed),
             RawEventBody::Tls(body) => upstream_id::<g_network::Tls>(body, "", seed),

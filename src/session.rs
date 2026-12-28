@@ -373,7 +373,15 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.85.0`. It removes `LdapBruteForce` and appends seven
+//! The protocol is `0.86.0`. The `Smb` and `DceRpc` raw event bodies and
+//! `RemoteAdminDetail` are encoded differently, with no fallback. An earlier
+//! peer cannot decode the new `RemoteFileEncryption` and `CredentialStoreRead`
+//! models and details, or the new SMB channels and remote interfaces. A manager
+//! accepting detections sets its own floor to `0.86.0`; events stored in this
+//! encoding by an earlier version must not be read. The library's `>=0.49.0`
+//! suggested floor is unchanged.
+//!
+//! `0.85.0` removes `LdapBruteForce` and appends seven
 //! network account-attack and IPv6 detection models and details, plus bodyless
 //! kinds `Dhcpv6` and `Ndp`. Every detail after the removed one is encoded
 //! differently, with no fallback. Detection events cannot be exchanged with an

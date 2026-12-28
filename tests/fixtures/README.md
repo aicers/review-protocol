@@ -431,3 +431,25 @@ these spans (offsets refer to the preceding files, starting at zero):
 Every other byte in those files, and every other fixture file, matches the
 preceding version byte for byte. The shared events drop the removed model
 and end with the seven new models in model order.
+
+## SMB file evidence in protocol 0.86.0
+
+Protocol 0.86.0 adds six fields to `Smb` and four to `DceRpc`, directly
+before `origin`, following giganto-client `0.44.0`. Only
+`current/network-raw-event-bodies.bin` holds these bodies. It was edited by
+inserting literal bincode 2 standard serde bytes into the preceding file;
+it was not regenerated from the changed types. Offsets below refer to the
+preceding file, starting at zero:
+
+- `DceRpc`, offset 1958: 58 bytes for `pipe` `host\pipe\winreg`,
+  `session_id` `0x4000_0000_0042`, `fid` (16 bytes of `31`) and
+  `server_guid` (16 bytes of `32`). The pipe starts with its length `10`;
+  the session ID is `fd 42 00 00 00 00 40 00 00`.
+- `Smb`, offset 2930: 12 bytes, `11 fb 2c 01 01 fb 00 20 80 fb 00 80`,
+  for `min_write_offset` 17, `set_file_size` 300, `rename_replaces` true,
+  `create_options` `0x2000`, `file_attributes` `0x80` and `server_flags`
+  `0x8000`, in that order.
+
+Every other byte and every other fixture file is unchanged. None contains
+`RemoteAdminDetail`, whose encoding also changes. The shared detection
+batch ends with the two new models in model order.

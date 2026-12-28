@@ -744,8 +744,9 @@ pub enum DetectionModel {
     /// Earlier observations extend only as far as the engine remembers.
     /// Rules, thresholds and observation or learning periods belong to the engine.
     NewDestinationUpload = 50,
-    /// A host used service control, task scheduler or WMI on an internal host
-    /// it had not used that interface on before.
+    /// A host used service control, task scheduler, WMI or remote registry on an
+    /// internal host it had not used that interface on before. Operations can
+    /// also be seen inside SMB pipes.
     ///
     /// Every producer follows this contract (only the host subject is checked
     /// by rule 15 of [`DetectionEvent::validate`]):
@@ -780,7 +781,7 @@ pub enum DetectionModel {
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
     /// | `site` | The site the group was counted for |
-    /// | `raw_event_kind` | The latest connection record kind: `Http`, `Conn` or `DceRpc` |
+    /// | `raw_event_kind` | The latest connection record kind: `Http`, `Conn`, `DceRpc` or `Smb` |
     /// | `score` | 0 to 1, higher is more suspicious |
     /// | `category` | `LateralMovement`, never `None` |
     ///
@@ -801,7 +802,7 @@ pub enum DetectionModel {
     /// | `time` | When the engine sent the detection |
     /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
     /// | `site` | The site the group was counted for |
-    /// | `raw_event_kind` | The latest connection record kind: `Http`, `Conn` or `DceRpc` |
+    /// | `raw_event_kind` | The latest connection record kind: `Http`, `Conn`, `DceRpc` or `Smb` |
     /// | `score` | 0 to 1, higher is more suspicious |
     /// | `category` | `LateralMovement`, never `None` |
     ///
@@ -884,7 +885,7 @@ pub enum DetectionModel {
     /// - `time`: when the engine sent the detection.
     /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
     /// - `site`: the site the group was counted for.
-    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos`, `Ldap` or `Ntlm` (see [`RawEventKind`]).
+    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos`, `Ldap`, `Ntlm` or `Smb` (see [`RawEventKind`]). `Smb` is an SMB2 or SMB3 logon; `Ntlm` remains SMB1.
     /// - `score`: 0 to 1; higher is more suspicious.
     /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
     ///
@@ -904,7 +905,7 @@ pub enum DetectionModel {
     /// - `time`: when the engine sent the detection.
     /// - `sensor` and `origin`: of the latest record; `origin` only when all records came from one channel.
     /// - `site`: the site the group was counted for.
-    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos`, `Ldap` or `Ntlm` (see [`RawEventKind`]).
+    /// - `raw_event_kind`: the kind of the latest record counted: `Kerberos`, `Ldap`, `Ntlm` or `Smb` (see [`RawEventKind`]). `Smb` is an SMB2 or SMB3 logon; `Ntlm` remains SMB1.
     /// - `score`: 0 to 1; higher is more suspicious.
     /// - `category`: [`EventCategory::CredentialAccess`], never `None`.
     ///
@@ -1014,6 +1015,195 @@ pub enum DetectionModel {
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
     Ipv6AddressConflict = 64,
+    /// Many files on SMB shares were rewritten, renamed or deleted, as when a
+    /// host encrypts them over the network.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::RemoteFileEncryption`], carrying [`RemoteFileEncryptionDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`]; the source, role [`ThreatRole::Actor`]. The server, role [`ThreatRole::Target`], for `Server`, and for `SameNewSuffix` when no source accounts for most files |
+    /// | `related_ips` | The servers, role [`EndpointRole::Destination`]; when primary is the server, the sources, role [`EndpointRole::Source`]. Latest first, at most [`MAX_RELATED_IPS`] |
+    /// | `window` | From the start of the first to the end of the last record counted; when longer than 24 hours, only its last 24 hours |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | `Smb` |
+    /// | `score` | 0 to 1; higher is more suspicious |
+    /// | `category` | [`EventCategory::Impact`], never `None` |
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    RemoteFileEncryption = 65,
+    /// A host copied Windows credential stores over SMB, from or to a server,
+    /// or asked a server to save registry keys remotely.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::CredentialStoreRead`], carrying [`CredentialStoreReadDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`]; the source, role [`ThreatRole::Actor`] |
+    /// | `related_ips` | The servers, role [`EndpointRole::Destination`]. Latest first, at most [`MAX_RELATED_IPS`] |
+    /// | `window` | From the start of the first to the end of the last record counted; when longer than 24 hours, only its last 24 hours |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Of the latest record; `origin` only when all records came from one channel |
+    /// | `site` | The site the group was counted for |
+    /// | `raw_event_kind` | `Smb`; `DceRpc` for a registry save alone |
+    /// | `score` | 0 to 1; higher is more suspicious |
+    /// | `category` | [`EventCategory::CredentialAccess`], never `None` |
+    ///
+    /// Rules, thresholds and observation or learning periods belong to the engine.
+    CredentialStoreRead = 66,
+}
+
+/// One entry per SMB server address.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SmbServer {
+    /// The server address.
+    pub address: IpAddr,
+    /// Of the files counted, those at this server: lost files in
+    /// [`RemoteFileEncryptionDetail`], files read or written in [`CredentialStoreReadDetail`].
+    pub files: u64,
+    /// The sensor of the latest record counted at this server.
+    pub sensor: String,
+}
+
+/// A file used as an example in a [`RemoteFileEncryptionDetail`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenamedFile {
+    /// The share path, as in [`RemoteFileEncryptionDetail::shares`].
+    pub share: String,
+    /// The name with its path inside the share, as in the record.
+    pub name: String,
+    /// The new name, or that of the file written in its place; `None` if the
+    /// name stayed or no new name is known.
+    pub new_name: Option<String>,
+}
+
+/// The detail of a [`DetectionModel::RemoteFileEncryption`] detection.
+///
+/// List limits and field relationships are producer obligations, not checked by
+/// [`DetectionEvent::validate`]. `lost_files`, `written_files` and the byte
+/// counts cover the event's window. A number in `counts` covers its basis's time
+/// span, so it can be smaller. Here and in `servers`, "most files first" counts
+/// lost files.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteFileEncryptionDetail {
+    /// Every basis met, each once, in enum order. `HighBaseline` always stands alone.
+    pub bases: Vec<RemoteFileEncryptionBasis>,
+    /// Distinct files that were there before and were renamed, deleted or had
+    /// content overwritten or cut off.
+    pub lost_files: u64,
+    /// The number judged for each of `bases`, in the same order. With
+    /// `HighBaseline`, instead names the bases that would have been met without
+    /// the usual level, in enum order; `usual_level` belongs to the first of those.
+    pub counts: Vec<(RemoteFileEncryptionBasis, u64)>,
+    /// Files newly created and still there.
+    pub written_files: u64,
+    /// Servers, most files first, at most 64.
+    pub servers: Vec<SmbServer>,
+    /// Sources, most files first, at most 16.
+    pub sources: Vec<IpAddr>,
+    /// Share paths as in the record, most files first, at most 16.
+    pub shares: Vec<String>,
+    /// `SameNewSuffix` only: the suffix the files got, as one of them has it.
+    pub new_suffix: Option<String>,
+    /// Some of the files, at most 16.
+    pub examples: Vec<RenamedFile>,
+    /// Bytes the sources read from files of the shares.
+    pub read_bytes: u64,
+    /// Bytes the sources wrote to files of the shares.
+    pub written_bytes: u64,
+    /// The highest count the engine takes as usual here, for the first of
+    /// `bases`; for `HighBaseline`, for the first basis in `counts`. `None`
+    /// when the engine has no usual level.
+    pub usual_level: Option<u64>,
+    /// Days on which `usual_level` rests.
+    pub history_days: u32,
+    /// The account with most lost files, counted as in `lost_files`; `None`
+    /// when the records show none. Only `name`, `form`, `domain` and `last`
+    /// (when last seen) are filled. Counts are 0, `correct_credential_at` is
+    /// `None` and `possibly_correct` is false.
+    pub account: Option<AuthAccount>,
+    /// Servers left out of `servers`.
+    pub truncated_servers: u64,
+    /// This reports again something already reported, because it grew or went on.
+    pub repeated: bool,
+    /// Detections of this model at this site that the engine's output limit
+    /// dropped since the last one it sent for them.
+    pub suppressed_detections: u64,
+    /// Addresses left out of `related_ips` because of its limit.
+    pub truncated_related_ips: u64,
+}
+
+/// The basis of a [`RemoteFileEncryptionDetail`].
+///
+/// A file is rewritten when its content was overwritten or cut off, or when it
+/// is gone and another file was newly written. Each variant says what its number
+/// in [`RemoteFileEncryptionDetail::counts`] counts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum RemoteFileEncryptionBasis {
+    /// One source rewrote many files within minutes; counts rewritten files.
+    Burst,
+    /// One source rewrote many files within an hour; counts rewritten files.
+    Hour,
+    /// One source rewrote many files within a day; counts rewritten files.
+    Day,
+    /// One source made many files disappear or change within a day, rewritten
+    /// or not; counts lost files. This can be moving or deleting and does not
+    /// say that they were encrypted.
+    Mass,
+    /// Many files got the same new suffix; counts files with it.
+    SameNewSuffix,
+    /// Several sources together rewrote many files of one share; counts rewritten files.
+    Server,
+    /// One source read and overwrote several very large files; counts those files.
+    HugeFiles,
+    /// Many files, but not more than usual for this source and share; something
+    /// to check, not an attack. Stands alone in `bases`; `counts` instead lists
+    /// the bases that would have been met without the usual level, in enum
+    /// order, and `usual_level` belongs to the first of those.
+    HighBaseline,
+}
+
+/// The detail of a [`DetectionModel::CredentialStoreRead`] detection.
+///
+/// List limits are producer obligations, not checked by [`DetectionEvent::validate`].
+/// The file and byte counts cover the event's window. Here and in `servers`,
+/// "most files first" counts files read or written.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CredentialStoreReadDetail {
+    /// Servers, most files first, at most 64.
+    pub servers: Vec<SmbServer>,
+    /// The share path of the latest file counted; empty if unknown or no file was counted.
+    pub share: String,
+    /// Names with paths inside the share, at most 16; empty for a registry save alone.
+    pub files: Vec<String>,
+    /// Saving registry keys was requested; records show neither which key nor
+    /// whether the request was accepted.
+    pub registry_save: bool,
+    /// Bytes read from the files counted.
+    pub read_bytes: u64,
+    /// Bytes written to the files counted.
+    pub written_bytes: u64,
+    /// The account of the latest record counted; `None` when the records show
+    /// none. Only `name`, `form`, `domain` and `last` (when last seen) are filled.
+    /// Counts are 0, `correct_credential_at` is `None` and `possibly_correct` is false.
+    pub account: Option<AuthAccount>,
+    /// Earlier days on which the engine saw this source do the same with this server.
+    pub previous_days: u32,
+    /// Servers left out of `servers`.
+    pub truncated_servers: u64,
+    /// This reports again something already reported, because it grew or went on.
+    pub repeated: bool,
+    /// Detections of this model at this site that the engine's output limit
+    /// dropped since the last one it sent for them.
+    pub suppressed_detections: u64,
+    /// Addresses left out of `related_ips` because of its limit.
+    pub truncated_related_ips: u64,
 }
 
 /// One entry per address, port and authentication protocol.
@@ -1383,7 +1573,7 @@ pub enum AuthProtocol {
     LdapNtlm,
     /// `HttpNtlm` authentication.
     HttpNtlm,
-    /// `SmbNtlm` authentication.
+    /// NTLM authentication over any SMB version.
     SmbNtlm,
 }
 
@@ -1863,6 +2053,10 @@ pub enum Detail {
     RogueIpv6Router(RogueIpv6RouterDetail),
     /// The detail for [`DetectionModel::Ipv6AddressConflict`]; its producer contract applies.
     Ipv6AddressConflict(Ipv6AddressConflictDetail),
+    /// The detail for [`DetectionModel::RemoteFileEncryption`]; its producer contract applies.
+    RemoteFileEncryption(RemoteFileEncryptionDetail),
+    /// The detail for [`DetectionModel::CredentialStoreRead`]; its producer contract applies.
+    CredentialStoreRead(CredentialStoreReadDetail),
 }
 
 impl Detail {
@@ -1934,6 +2128,8 @@ impl Detail {
             Self::AsRepRoasting(_) => DetectionModel::AsRepRoasting,
             Self::RogueIpv6Router(_) => DetectionModel::RogueIpv6Router,
             Self::Ipv6AddressConflict(_) => DetectionModel::Ipv6AddressConflict,
+            Self::RemoteFileEncryption(_) => DetectionModel::RemoteFileEncryption,
+            Self::CredentialStoreRead(_) => DetectionModel::CredentialStoreRead,
         }
     }
 
@@ -2011,6 +2207,8 @@ impl Detail {
             | Self::NetworkKerberoasting(_)
             | Self::AsRepRoasting(_)
             | Self::RogueIpv6Router(_)
+            | Self::RemoteFileEncryption(_)
+            | Self::CredentialStoreRead(_)
             | Self::Ipv6AddressConflict(_)
             | Self::RemoteAdminFanOut(_)
             | Self::ListedAddressLogon(_)
@@ -3361,6 +3559,11 @@ pub struct RemoteAdminDetail {
     /// The engine could not remember every target: whether one is new is uncertain, or
     /// `new_targets` is an estimate.
     pub target_limit_reached: bool,
+    /// The name of the latest executable or other new file the source was seen
+    /// writing to an administrative share of the target shortly before the operation.
+    /// Supporting evidence; `None` does not mean nothing was uploaded. Always
+    /// `None` for `RemoteAdminFirstSeen` and `RemoteAdminFanOut`.
+    pub uploaded_file: Option<String>,
     /// This reports again something already reported, because it grew or went on.
     pub repeated: bool,
     /// Detections of this model at this site dropped by the engine's output limit since the
@@ -3419,6 +3622,11 @@ pub enum RemoteAdminChannel {
     Ssh,
     /// A remote execution interface.
     RemoteExecution,
+    /// An accepted connection to `ADMIN$` or a drive administrative share such as `C$`.
+    AdminShare,
+    /// An SMB session encrypted although the server did not require it;
+    /// `RemoteAdminFanOut` only.
+    EncryptedSmb,
 }
 
 /// A remote execution interface.
@@ -3430,6 +3638,10 @@ pub enum RemoteInterface {
     TaskScheduler,
     /// Windows Management Instrumentation.
     Wmi,
+    /// The older task scheduler interface, `atsvc`.
+    LegacyTask,
+    /// Remote registry, `winreg`.
+    RemoteRegistry,
 }
 
 /// A remote execution action.
@@ -4039,7 +4251,8 @@ impl DetectionEvent {
     ///
     ///     For [`Detail::PeriodicConnections`], [`Detail::LargeOutboundTransfer`],
     ///     [`Detail::NewDestinationUpload`], [`Detail::RemoteExecutionFirstSeen`],
-    ///     [`Detail::RemoteAdminFirstSeen`] and [`Detail::RemoteAdminFanOut`]:
+    ///     [`Detail::RemoteAdminFirstSeen`], [`Detail::RemoteAdminFanOut`],
+    ///     [`Detail::RemoteFileEncryption`] and [`Detail::CredentialStoreRead`]:
     ///     the target is [`Target::Subject`] with a [`PrimarySubject::Host`].
     ///
     /// The seven network account-attack and IPv6 details also require a host subject
@@ -4228,6 +4441,8 @@ fn detail_allows_target(detail: &Detail, target: &Target) -> bool {
         | Detail::NetworkKerberoasting(_)
         | Detail::AsRepRoasting(_)
         | Detail::RogueIpv6Router(_)
+        | Detail::RemoteFileEncryption(_)
+        | Detail::CredentialStoreRead(_)
         | Detail::Ipv6AddressConflict(_)
         | Detail::RemoteAdminFanOut(_) => matches!(primary, Some(PrimarySubject::Host { .. })),
         Detail::SourceConcentratedOutlier(_) => matches!(
@@ -4967,7 +5182,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 64] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 66] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -5032,6 +5247,8 @@ mod tests {
         (DetectionModel::AsRepRoasting, 62),
         (DetectionModel::RogueIpv6Router, 63),
         (DetectionModel::Ipv6AddressConflict, 64),
+        (DetectionModel::RemoteFileEncryption, 65),
+        (DetectionModel::CredentialStoreRead, 66),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -5484,6 +5701,7 @@ mod tests {
             previous_max: 2,
             source_first_seen: -3,
             target_limit_reached: true,
+            uploaded_file: None,
             repeated: false,
             suppressed_detections: 5,
             truncated_related_ips: 6,
@@ -6338,7 +6556,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(65_u32).is_err());
+        assert!(DetectionModel::try_from(67_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -6416,7 +6634,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("65").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("67").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -8247,7 +8465,7 @@ mod tests {
         #[cfg(any(feature = "client", feature = "server"))]
         assert_eq!(details.len(), TABLE.len());
         #[cfg(not(any(feature = "client", feature = "server")))]
-        assert_eq!(details.len(), TABLE.len() - 7);
+        assert_eq!(details.len(), TABLE.len() - 9);
         for (detail, (model, _)) in details.iter().zip(TABLE) {
             assert_eq!(detail.detection_model(), model);
         }
@@ -10253,7 +10471,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&65_u32),
+                &encode(&67_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -11756,7 +11974,7 @@ mod bincode_tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags, (0..57).map(Some).collect::<Vec<_>>());
-        assert_eq!(tags.len(), TABLE.len() - 7);
+        assert_eq!(tags.len(), TABLE.len() - 9);
     }
 
     /// The time-series details are declared after every existing variant, in
@@ -12186,6 +12404,7 @@ mod connection_tests {
                     d.channels.clear();
                     d.ports.clear();
                     d.operations.clear();
+                    d.uploaded_file = None;
                 }
                 _ => unreachable!(),
             }
@@ -12221,6 +12440,8 @@ mod connection_tests {
             RemoteInterface::ServiceControl,
             RemoteInterface::TaskScheduler,
             RemoteInterface::Wmi,
+            RemoteInterface::LegacyTask,
+            RemoteInterface::RemoteRegistry,
         ] {
             for action in [
                 RemoteAction::Create,
@@ -12238,7 +12459,10 @@ mod connection_tests {
                             RemoteAdminChannel::Rdp,
                             RemoteAdminChannel::Ssh,
                             RemoteAdminChannel::RemoteExecution,
+                            RemoteAdminChannel::AdminShare,
+                            RemoteAdminChannel::EncryptedSmb,
                         ];
+                        d.uploaded_file = Some(r"Windows\new-tool.exe".into());
                         d.operations = vec![RemoteOperation {
                             interface,
                             opnum: 17,
@@ -12310,6 +12534,8 @@ mod connection_tests {
             RemoteInterface::ServiceControl => 0_u32,
             RemoteInterface::TaskScheduler => 1,
             RemoteInterface::Wmi => 2,
+            RemoteInterface::LegacyTask => 3,
+            RemoteInterface::RemoteRegistry => 4,
         });
         bytes.extend(encode(&o.opnum));
         bytes.extend(encode(&match o.action {
@@ -12381,6 +12607,8 @@ mod connection_tests {
                             RemoteAdminChannel::Rdp => 1,
                             RemoteAdminChannel::Ssh => 2,
                             RemoteAdminChannel::RemoteExecution => 3,
+                            RemoteAdminChannel::AdminShare => 4,
+                            RemoteAdminChannel::EncryptedSmb => 5,
                         }));
                     }
                     b.extend(encode(&d.ports));
@@ -12396,6 +12624,7 @@ mod connection_tests {
                         d.previous_max,
                         d.source_first_seen,
                         d.target_limit_reached,
+                        &d.uploaded_file,
                         d.repeated,
                         d.suppressed_detections,
                         d.truncated_related_ips,
@@ -12478,6 +12707,8 @@ mod connection_tests {
             (1_u8, RemoteAdminChannel::Rdp),
             (2_u8, RemoteAdminChannel::Ssh),
             (3_u8, RemoteAdminChannel::RemoteExecution),
+            (4_u8, RemoteAdminChannel::AdminShare),
+            (5_u8, RemoteAdminChannel::EncryptedSmb),
         ] {
             round_trip(&value);
             assert!(
@@ -12488,6 +12719,8 @@ mod connection_tests {
                         RemoteAdminChannel::Rdp => "Rdp",
                         RemoteAdminChannel::Ssh => "Ssh",
                         RemoteAdminChannel::RemoteExecution => "RemoteExecution",
+                        RemoteAdminChannel::AdminShare => "AdminShare",
+                        RemoteAdminChannel::EncryptedSmb => "EncryptedSmb",
                     })
             );
             #[cfg(any(feature = "client", feature = "server"))]
@@ -12502,6 +12735,8 @@ mod connection_tests {
             (0_u8, RemoteInterface::ServiceControl),
             (1_u8, RemoteInterface::TaskScheduler),
             (2_u8, RemoteInterface::Wmi),
+            (3_u8, RemoteInterface::LegacyTask),
+            (4_u8, RemoteInterface::RemoteRegistry),
         ] {
             round_trip(&value);
             assert!(
@@ -12511,6 +12746,8 @@ mod connection_tests {
                         RemoteInterface::ServiceControl => "ServiceControl",
                         RemoteInterface::TaskScheduler => "TaskScheduler",
                         RemoteInterface::Wmi => "Wmi",
+                        RemoteInterface::LegacyTask => "LegacyTask",
+                        RemoteInterface::RemoteRegistry => "RemoteRegistry",
                     })
             );
             #[cfg(any(feature = "client", feature = "server"))]
@@ -14180,7 +14417,7 @@ mod account_ipv6_tests {
     fn account_ipv6_list_limits_remain_producer_obligations() {
         let events = crate::test::detection_events()
             .into_iter()
-            .filter(|event| u32::from(event.detection_model) >= 58);
+            .filter(|event| (58..=64).contains(&u32::from(event.detection_model)));
         let mut checked = 0;
         for mut event in events {
             match &mut event.detail {
@@ -14241,9 +14478,9 @@ mod account_ipv6_tests {
     #[allow(clippy::too_many_lines)] // Every model uses each forbidden target and its wire tag.
     fn account_ipv6_targets_and_number_gap() {
         assert!(serde_json::from_str::<DetectionModel>("9").is_err());
-        assert!(serde_json::from_str::<DetectionModel>("65").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("67").is_err());
         #[cfg(any(feature = "client", feature = "server"))]
-        for n in [9_u32, 65] {
+        for n in [9_u32, 67] {
             assert!(
                 bincode::serde::decode_from_slice::<DetectionModel, _>(
                     &encode(&n),
@@ -14260,11 +14497,11 @@ mod account_ipv6_tests {
                 .collect();
             tags.sort_unstable();
             tags.dedup();
-            assert_eq!(tags, (0..64).collect::<Vec<u8>>());
+            assert_eq!(tags, (0..66).collect::<Vec<u8>>());
         }
         let events: Vec<_> = crate::test::detection_events()
             .into_iter()
-            .filter(|e| u32::from(e.detection_model) >= 58)
+            .filter(|e| (58..=64).contains(&u32::from(e.detection_model)))
             .collect();
         assert_eq!(events.len(), 7);
         for (i, mut event) in events.into_iter().enumerate() {
@@ -14378,6 +14615,458 @@ mod account_ipv6_tests {
                 assert_eq!(encode(&kind), encode(&n));
                 assert_eq!(decode::<RawEventKind>(&encode(&n)), kind);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod smb_tests {
+    use super::*;
+
+    const BASES: [RemoteFileEncryptionBasis; 8] = [
+        RemoteFileEncryptionBasis::Burst,
+        RemoteFileEncryptionBasis::Hour,
+        RemoteFileEncryptionBasis::Day,
+        RemoteFileEncryptionBasis::Mass,
+        RemoteFileEncryptionBasis::SameNewSuffix,
+        RemoteFileEncryptionBasis::Server,
+        RemoteFileEncryptionBasis::HugeFiles,
+        RemoteFileEncryptionBasis::HighBaseline,
+    ];
+
+    fn filled_details() -> [Detail; 2] {
+        let servers = vec![SmbServer {
+            address: "2001:db8::2".parse().unwrap(),
+            files: 11,
+            sensor: "sensor-smb".into(),
+        }];
+        let account = Some(AuthAccount {
+            name: "smb-account".into(),
+            form: AccountForm::Sam,
+            domain: Some("smb-domain".into()),
+            wrong_password: 0,
+            locked: 0,
+            unknown: 0,
+            last: -17,
+            correct_credential_at: None,
+            possibly_correct: false,
+        });
+        [
+            Detail::RemoteFileEncryption(RemoteFileEncryptionDetail {
+                bases: vec![
+                    RemoteFileEncryptionBasis::Burst,
+                    RemoteFileEncryptionBasis::Hour,
+                ],
+                lost_files: 12,
+                counts: vec![
+                    (RemoteFileEncryptionBasis::Burst, 3),
+                    (RemoteFileEncryptionBasis::Hour, 4),
+                ],
+                written_files: 13,
+                servers: servers.clone(),
+                sources: vec!["192.0.2.1".parse().unwrap()],
+                shares: vec![r"\\server\share".into()],
+                new_suffix: Some(".locked".into()),
+                examples: vec![RenamedFile {
+                    share: r"\\server\share".into(),
+                    name: r"docs\old.txt".into(),
+                    new_name: Some(r"docs\new.txt.locked".into()),
+                }],
+                read_bytes: 14,
+                written_bytes: 15,
+                usual_level: Some(16),
+                history_days: 17,
+                account: account.clone(),
+                truncated_servers: 18,
+                repeated: true,
+                suppressed_detections: 19,
+                truncated_related_ips: 20,
+            }),
+            Detail::CredentialStoreRead(CredentialStoreReadDetail {
+                servers,
+                share: r"\\server\C$".into(),
+                files: vec![r"Windows\System32\config\SAM".into()],
+                registry_save: true,
+                read_bytes: 21,
+                written_bytes: 22,
+                account,
+                previous_days: 23,
+                truncated_servers: 24,
+                repeated: false,
+                suppressed_detections: 25,
+                truncated_related_ips: 26,
+            }),
+        ]
+    }
+
+    fn forms() -> Vec<Detail> {
+        let filled = filled_details();
+        let mut forms = filled.to_vec();
+        for mut detail in filled {
+            match &mut detail {
+                Detail::RemoteFileEncryption(d) => {
+                    for basis in BASES {
+                        let mut d = d.clone();
+                        d.bases = vec![basis];
+                        d.counts = vec![(
+                            if basis == RemoteFileEncryptionBasis::HighBaseline {
+                                RemoteFileEncryptionBasis::Burst
+                            } else {
+                                basis
+                            },
+                            3,
+                        )];
+                        forms.push(Detail::RemoteFileEncryption(d));
+                    }
+                    d.bases.clear();
+                    d.counts.clear();
+                    d.servers.clear();
+                    d.sources.clear();
+                    d.shares.clear();
+                    d.new_suffix = None;
+                    d.examples.clear();
+                    d.usual_level = None;
+                    d.account = None;
+                    forms.push(Detail::RemoteFileEncryption(d.clone()));
+                    d.examples.push(RenamedFile {
+                        share: String::new(),
+                        name: String::new(),
+                        new_name: None,
+                    });
+                    d.usual_level = Some(u64::MAX);
+                    d.history_days = u32::MAX;
+                }
+                Detail::CredentialStoreRead(d) => {
+                    d.servers.clear();
+                    d.share.clear();
+                    d.files.clear();
+                    d.account = None;
+                    d.previous_days = u32::MAX;
+                }
+                _ => unreachable!("only the two SMB details"),
+            }
+            forms.push(detail);
+        }
+        forms
+    }
+
+    #[test]
+    fn smb_details_round_trip_and_print_names() {
+        for detail in forms() {
+            let json = serde_json::to_string(&detail).unwrap();
+            assert_eq!(serde_json::from_str::<Detail>(&json).unwrap(), detail);
+            assert_eq!(detail.time_series_id(), None);
+            #[cfg(any(feature = "client", feature = "server"))]
+            assert_eq!(decode::<Detail>(&encode(&detail)), detail);
+        }
+        for detail in filled_details() {
+            for debug in [format!("{detail:?}"), format!("{detail:#?}")] {
+                for name in ["smb-account", "smb-domain", "server"] {
+                    assert!(debug.contains(name), "{debug}");
+                }
+                let file = if matches!(detail, Detail::RemoteFileEncryption(_)) {
+                    "new.txt.locked"
+                } else {
+                    "SAM"
+                };
+                assert!(debug.contains(file), "{debug}");
+                assert!(!debug.contains("<redacted>"), "{debug}");
+            }
+        }
+        for (i, basis) in BASES.into_iter().enumerate() {
+            let json = serde_json::to_string(&basis).unwrap();
+            assert_eq!(json, format!("\"{basis:?}\""));
+            assert_eq!(
+                serde_json::from_str::<RemoteFileEncryptionBasis>(&json).unwrap(),
+                basis
+            );
+            #[cfg(any(feature = "client", feature = "server"))]
+            {
+                let bytes = encode(&u32::try_from(i).unwrap());
+                assert_eq!(encode(&basis), bytes);
+                assert_eq!(decode::<RemoteFileEncryptionBasis>(&bytes), basis);
+            }
+            #[cfg(not(any(feature = "client", feature = "server")))]
+            let _ = i;
+        }
+        #[cfg(any(feature = "client", feature = "server"))]
+        assert!(
+            bincode::serde::decode_from_slice::<RemoteFileEncryptionBasis, _>(
+                &[8],
+                bincode::config::standard()
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn encode<T: Serialize + ?Sized>(value: &T) -> Vec<u8> {
+        bincode::serde::encode_to_vec(value, bincode::config::standard()).unwrap()
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> T {
+        let (value, used) =
+            bincode::serde::decode_from_slice(bytes, bincode::config::standard()).unwrap();
+        assert_eq!(used, bytes.len());
+        value
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn servers_bytes(servers: &[SmbServer]) -> Vec<u8> {
+        let mut bytes = encode(&u64::try_from(servers.len()).unwrap());
+        for server in servers {
+            let fields = encode(&(server.address, server.files, &server.sensor));
+            assert_eq!(encode(server), fields);
+            bytes.extend(fields);
+        }
+        bytes
+    }
+
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn basis_tag(basis: RemoteFileEncryptionBasis) -> u32 {
+        match basis {
+            RemoteFileEncryptionBasis::Burst => 0,
+            RemoteFileEncryptionBasis::Hour => 1,
+            RemoteFileEncryptionBasis::Day => 2,
+            RemoteFileEncryptionBasis::Mass => 3,
+            RemoteFileEncryptionBasis::SameNewSuffix => 4,
+            RemoteFileEncryptionBasis::Server => 5,
+            RemoteFileEncryptionBasis::HugeFiles => 6,
+            RemoteFileEncryptionBasis::HighBaseline => 7,
+        }
+    }
+
+    #[test]
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn smb_detail_fields_and_tags_keep_wire_order() {
+        for detail in forms() {
+            let mut expected = Vec::new();
+            let (tag, model) = match &detail {
+                Detail::RemoteFileEncryption(d) => {
+                    expected.extend(encode(&u64::try_from(d.bases.len()).unwrap()));
+                    for basis in &d.bases {
+                        expected.extend(encode(&basis_tag(*basis)));
+                    }
+                    expected.extend(encode(&d.lost_files));
+                    expected.extend(encode(&u64::try_from(d.counts.len()).unwrap()));
+                    for (basis, count) in &d.counts {
+                        expected.extend(encode(&(basis_tag(*basis), count)));
+                    }
+                    expected.extend(encode(&d.written_files));
+                    expected.extend(servers_bytes(&d.servers));
+                    expected.extend(encode(&(&d.sources, &d.shares, &d.new_suffix)));
+                    expected.extend(encode(&u64::try_from(d.examples.len()).unwrap()));
+                    for example in &d.examples {
+                        let fields = encode(&(&example.share, &example.name, &example.new_name));
+                        assert_eq!(encode(example), fields);
+                        assert_eq!(decode::<RenamedFile>(&fields), *example);
+                        expected.extend(fields);
+                    }
+                    expected.extend(encode(&(
+                        d.read_bytes,
+                        d.written_bytes,
+                        d.usual_level,
+                        d.history_days,
+                        &d.account,
+                        d.truncated_servers,
+                        d.repeated,
+                        d.suppressed_detections,
+                        d.truncated_related_ips,
+                    )));
+                    assert_eq!(encode(d), expected);
+                    (64, DetectionModel::RemoteFileEncryption)
+                }
+                Detail::CredentialStoreRead(d) => {
+                    expected.extend(servers_bytes(&d.servers));
+                    expected.extend(encode(&(
+                        &d.share,
+                        &d.files,
+                        d.registry_save,
+                        d.read_bytes,
+                        d.written_bytes,
+                        &d.account,
+                        d.previous_days,
+                        d.truncated_servers,
+                        d.repeated,
+                        d.suppressed_detections,
+                        d.truncated_related_ips,
+                    )));
+                    assert_eq!(encode(d), expected);
+                    (65, DetectionModel::CredentialStoreRead)
+                }
+                _ => unreachable!("only the two SMB details"),
+            };
+            expected.insert(0, tag);
+            assert_eq!(encode(&detail), expected);
+            assert_eq!(decode::<Detail>(&expected), detail);
+            assert_eq!(detail.detection_model(), model);
+            assert_eq!(encode(&model), [tag + 1]);
+            assert_eq!(decode::<DetectionModel>(&[tag + 1]), model);
+            assert_eq!(
+                serde_json::to_string(&model).unwrap(),
+                (tag + 1).to_string()
+            );
+            assert_eq!(
+                serde_json::from_str::<DetectionModel>(&(tag + 1).to_string()).unwrap(),
+                model
+            );
+        }
+        assert!(serde_json::from_str::<DetectionModel>("67").is_err());
+        assert!(
+            bincode::serde::decode_from_slice::<DetectionModel, _>(
+                &[67],
+                bincode::config::standard()
+            )
+            .is_err()
+        );
+        assert!(
+            bincode::serde::decode_from_slice::<Detail, _>(&[66], bincode::config::standard())
+                .is_err()
+        );
+    }
+
+    #[test]
+    #[cfg(any(feature = "client", feature = "server"))]
+    #[allow(clippy::too_many_lines)] // Both models exercise every target and preceding validation rule.
+    fn smb_targets_and_rule_order() {
+        let events: Vec<_> = crate::test::detection_events()
+            .into_iter()
+            .filter(|event| u32::from(event.detection_model) >= 65)
+            .collect();
+        assert_eq!(events.len(), 2);
+        for (i, mut event) in events.into_iter().enumerate() {
+            assert_eq!(
+                u32::from(event.detection_model),
+                65 + u32::try_from(i).unwrap()
+            );
+            assert_eq!(event.validate(), Ok(()));
+            assert_eq!(decode::<DetectionEvent>(&encode(&event)), event);
+            for role in [ThreatRole::Actor, ThreatRole::Target] {
+                let Target::Subject { primary, .. } = &mut event.target else {
+                    unreachable!()
+                };
+                *primary = PrimarySubject::Host {
+                    ip: "192.0.2.1".parse().unwrap(),
+                    role,
+                };
+                assert_eq!(event.validate(), Ok(()));
+            }
+            let mut endpoint_raw = crate::test::detection_events()
+                .into_iter()
+                .find(|candidate| {
+                    matches!(&candidate.target, Target::RawEvent { body, .. }
+                    if raw_event_body_endpoint(body).is_some())
+                })
+                .unwrap();
+            endpoint_raw.detection_model = event.detection_model;
+            endpoint_raw.detail = event.detail.clone();
+            endpoint_raw.sensor = Some("sensor-1".into());
+            assert_eq!(endpoint_raw.validate().unwrap_err().rule(), 12);
+            if let Target::RawEvent { body, .. } = &endpoint_raw.target {
+                endpoint_raw.sensor = Some(
+                    raw_event_body_endpoint(body)
+                        .unwrap()
+                        .endpoint_id
+                        .to_string(),
+                );
+            }
+            assert_eq!(endpoint_raw.validate().unwrap_err().rule(), 15);
+            let window = TimeWindow {
+                start: event.time,
+                end: event.time,
+            };
+            let subject = |primary| Target::Subject {
+                primary,
+                related_ips: vec![],
+                window: window.clone(),
+            };
+            for target in [
+                Target::RawEvent {
+                    time: event.time,
+                    body: super::tests::conn(),
+                },
+                subject(PrimarySubject::Cluster {
+                    clustering_model: 1,
+                    cluster_id: 2,
+                }),
+                subject(PrimarySubject::Sensor),
+                subject(PrimarySubject::Network {
+                    customer: 1,
+                    name: "network".into(),
+                    role: ThreatRole::Target,
+                }),
+                subject(PrimarySubject::Endpoint {
+                    endpoint_id: Uuid::nil(),
+                    ips: vec![],
+                    default_route_ip: None,
+                    net_state_source: NetStateSource::Observed,
+                    role: ThreatRole::Actor,
+                }),
+            ] {
+                event.sensor = Some(
+                    if matches!(
+                        &target,
+                        Target::Subject {
+                            primary: PrimarySubject::Endpoint { .. },
+                            ..
+                        }
+                    ) {
+                        Uuid::nil().to_string()
+                    } else {
+                        "sensor-1".into()
+                    },
+                );
+                event.raw_event_kind = if matches!(target, Target::RawEvent { .. }) {
+                    RawEventKind::Conn
+                } else {
+                    RawEventKind::Smb
+                };
+                event.target = target;
+                assert_eq!(event.validate().unwrap_err().rule(), 15);
+                event.score = f64::NAN;
+                assert_eq!(event.validate().unwrap_err().rule(), 6);
+                event.score = 0.5;
+                if matches!(
+                    &event.target,
+                    Target::Subject {
+                        primary: PrimarySubject::Endpoint { .. },
+                        ..
+                    }
+                ) {
+                    event.sensor = Some("sensor-1".into());
+                    assert_eq!(event.validate().unwrap_err().rule(), 11);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(any(feature = "client", feature = "server"))]
+    fn smb_list_limits_and_other_contracts_remain_producer_obligations() {
+        for mut event in crate::test::detection_events()
+            .into_iter()
+            .filter(|e| u32::from(e.detection_model) >= 65)
+        {
+            match &mut event.detail {
+                Detail::RemoteFileEncryption(d) => {
+                    d.servers.resize(65, d.servers.first().unwrap().clone());
+                    d.sources.resize(17, *d.sources.first().unwrap());
+                    d.shares.resize(17, "share".into());
+                    d.examples.resize(17, d.examples.first().unwrap().clone());
+                    d.bases = vec![
+                        RemoteFileEncryptionBasis::HighBaseline,
+                        RemoteFileEncryptionBasis::Burst,
+                    ];
+                    d.counts.clear();
+                }
+                Detail::CredentialStoreRead(d) => {
+                    d.servers.resize(65, d.servers.first().unwrap().clone());
+                    d.files.resize(17, "file".into());
+                }
+                _ => unreachable!(),
+            }
+            assert_eq!(event.validate(), Ok(()));
         }
     }
 }
