@@ -1,18 +1,15 @@
 //! Backup requests to a released agent that predates the family.
 use review_protocol::types::node::{NodeObservationRequest, NodeObservationResponse};
-use review_protocol_previous as previous;
+use review_protocol_before_backup as previous;
 
 use super::*;
 
 #[tokio::test]
 async fn previous_agent_refuses_backup_and_keeps_session() {
-    previous_agent_session(previous::PROTOCOL_VERSION).await;
-    // Exercise the preceding protocol's handshake too, using a released decoder
-    // that already has the same unknown-request-code response and no backup family.
-    previous_agent_session("0.87.0").await;
+    previous_agent_session().await;
 }
 
-async fn previous_agent_session(advertised: &str) {
+async fn previous_agent_session() {
     use previous::types::node as previous_node;
 
     struct PreviousAgent;
@@ -46,7 +43,7 @@ async fn previous_agent_session(advertised: &str) {
     let info = previous::AgentInfo {
         agent_name: claims.agent_name,
         agent_version: claims.agent_version,
-        protocol_version: advertised.to_owned(),
+        protocol_version: "0.87.0".to_owned(),
         addr: claims.addr,
         status: previous::types::Status::Ready,
         capabilities: claims.capabilities,
@@ -55,11 +52,17 @@ async fn previous_agent_session(advertised: &str) {
         provisioning_fingerprint: None,
         audit_health: None,
     };
+    let metadata = previous::AgentMetadata::from(&info);
     let (manager, agent) = tokio::join!(
         accept_session(&listener),
-        connector.connect(listener.local_addr().unwrap(), "localhost", &info)
+        connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
     let (manager, _manager_incoming) = manager.unwrap();
+    assert!(matches!(
+        manager.metadata(),
+        review_protocol::session::HandshakeMetadata::Agent(info)
+            if info.protocol_version == "0.87.0"
+    ));
     let (_agent, mut incoming) = agent.unwrap();
 
     tokio::join!(

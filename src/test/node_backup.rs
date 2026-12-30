@@ -13,8 +13,8 @@ use crate::{
     session::{AgentRequest, AgentRunError, SessionError},
     test::TEST_ENV,
     types::{
-        node::{NodeBackupRequest, NodeBackupResponse},
-        node_backup_tests::{exchanges, requests},
+        node::{BackupFailure, NodeBackupRequest, NodeBackupResponse},
+        node_backup_tests::{assignment, exchanges, requests},
     },
 };
 
@@ -207,6 +207,70 @@ async fn backup_defaults_and_validation_keep_the_session() {
                 matches!(server.node_backup(request).await,Err(SessionError::RemoteRejection(reason)) if reason=="not supported")
             );
         }
+        task.await.unwrap();
+        env.teardown(&server);
+    }
+}
+
+#[tokio::test]
+async fn backup_validation_and_operation_errors_preserve_dispatch() {
+    const STORAGE_ERROR: &str = "storage unavailable; cannot determine whether the list is signed";
+
+    struct FailingHandler;
+    #[async_trait::async_trait]
+    impl Handler for FailingHandler {
+        async fn node_backup(
+            &mut self,
+            request: NodeBackupRequest,
+        ) -> Result<NodeBackupResponse, String> {
+            match request {
+                NodeBackupRequest::Fail {
+                    reason: BackupFailure::StorageUnavailable,
+                    ..
+                } => Err(STORAGE_ERROR.into()),
+                NodeBackupRequest::State => Ok(exchanges().remove(0).1),
+                _ => panic!("an invalid assignment must never reach the handler"),
+            }
+        }
+    }
+
+    let env = TEST_ENV.lock().await;
+    for node_only in [false, true] {
+        let (server, _requests, _agent, mut incoming) = env.setup().await;
+        let task = tokio::spawn(async move {
+            let context = AuthorizationContext::from_peer_context(&PeerContext::new("manager"));
+            let mut handler = FailingHandler;
+            for _ in 0..3 {
+                let stream = incoming.accept().await.unwrap();
+                if node_only {
+                    stream
+                        .run_node_authorized(
+                            &mut handler,
+                            &context,
+                            &AuthorizerV2Adapter::new(NoopAuthorizer),
+                        )
+                        .await
+                        .unwrap();
+                } else {
+                    stream.run(&mut handler, |_| Ok(())).await.unwrap();
+                }
+            }
+        });
+        let mut invalid = assignment();
+        invalid.directory = "/backup/../outside".into();
+        let invalid = NodeBackupRequest::SetHost(invalid);
+        let expected = invalid.validate().unwrap_err().to_string();
+        assert!(
+            matches!(server.node_backup(invalid).await, Err(SessionError::RemoteRejection(reason)) if reason == expected)
+        );
+        assert!(matches!(server.node_backup(NodeBackupRequest::Fail {
+                run: uuid::Uuid::nil(),
+                reason: BackupFailure::StorageUnavailable,
+            }).await, Err(SessionError::RemoteRejection(reason)) if reason == STORAGE_ERROR));
+        assert_eq!(
+            server.node_backup(NodeBackupRequest::State).await.unwrap(),
+            exchanges().remove(0).1,
+        );
         task.await.unwrap();
         env.teardown(&server);
     }
