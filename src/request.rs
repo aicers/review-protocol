@@ -16,13 +16,13 @@ use crate::types::{
     Process, QuietEndpoints, ResourceUsage, SignatureRules, SiteMap, TimeSeriesGenerationPolicy,
     TrafficFilterRule, TrainModelRequest,
     node::{
-        InstallPreflight, NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest,
-        NodeHostnameResponse, NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest,
-        NodeLoggingResponse, NodeNetworkInterfaceRequest, NodeNetworkInterfaceResponse,
-        NodeObservationRequest, NodeObservationResponse, NodePackageRequest, NodePackageResponse,
-        NodePowerRequest, NodePowerResponse, NodeRemoteAccessRequest, NodeRemoteAccessResponse,
-        NodeServiceRequest, NodeServiceResponse, NodeTimeSyncRequest, NodeTimeSyncResponse,
-        NodeVersionRequest, NodeVersionResponse,
+        InstallPreflight, NodeBackupRequest, NodeBackupResponse, NodeEnrollRequest,
+        NodeEnrollResponse, NodeHostnameRequest, NodeHostnameResponse, NodeHostsRequest,
+        NodeHostsResponse, NodeLoggingRequest, NodeLoggingResponse, NodeNetworkInterfaceRequest,
+        NodeNetworkInterfaceResponse, NodeObservationRequest, NodeObservationResponse,
+        NodePackageRequest, NodePackageResponse, NodePowerRequest, NodePowerResponse,
+        NodeRemoteAccessRequest, NodeRemoteAccessResponse, NodeServiceRequest, NodeServiceResponse,
+        NodeTimeSyncRequest, NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
     },
 };
 
@@ -241,6 +241,21 @@ pub trait NodeHandler: Send {
     /// Returns an error message if the request is not supported or
     /// the underlying operation fails.
     async fn node_hosts(&mut self, _req: NodeHostsRequest) -> Result<NodeHostsResponse, String> {
+        Err("not supported".to_string())
+    }
+
+    /// Handles a node host backup request.
+    ///
+    /// Receivers call [`NodeBackupRequest::validate`] before acting on values
+    /// that reach root-written paths. Session runners validate before dispatch.
+    /// `DataBeforeAuthDb` and `DataFromAuthDb` are reserved and are answered as
+    /// not supported until their behavior is implemented by consuming components.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the underlying operation fails.
+    async fn node_backup(&mut self, _req: NodeBackupRequest) -> Result<NodeBackupResponse, String> {
         Err("not supported".to_string())
     }
 
@@ -961,6 +976,21 @@ pub trait Handler: Send {
         Err("not supported".to_string())
     }
 
+    /// Handles a node host backup request.
+    ///
+    /// Receivers call [`NodeBackupRequest::validate`] before acting on values
+    /// that reach root-written paths. Session runners validate before dispatch.
+    /// `DataBeforeAuthDb` and `DataFromAuthDb` are reserved and are answered as
+    /// not supported until their behavior is implemented by consuming components.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error message if the request is not supported or
+    /// the underlying operation fails.
+    async fn node_backup(&mut self, _req: NodeBackupRequest) -> Result<NodeBackupResponse, String> {
+        Err("not supported".to_string())
+    }
+
     /// Handles a node logging-configuration request.
     ///
     /// # Errors
@@ -1181,6 +1211,10 @@ impl<T: Handler + ?Sized> NodeHandler for T {
         Handler::node_hosts(self, req).await
     }
 
+    async fn node_backup(&mut self, req: NodeBackupRequest) -> Result<NodeBackupResponse, String> {
+        Handler::node_backup(self, req).await
+    }
+
     async fn node_logging(
         &mut self,
         req: NodeLoggingRequest,
@@ -1343,6 +1377,7 @@ mod tests {
             (RequestCode::NodePackage, 109),
             (RequestCode::NodeEnroll, 110),
             (RequestCode::NodeHosts, 111),
+            (RequestCode::NodeBackup, 112),
         ];
         for &(code, num) in cases {
             assert_eq!(u32::from(code), num);
@@ -1392,8 +1427,9 @@ mod tests {
             RequestCode::NodeEnroll,
             "110 is now assigned to the node.enroll family"
         );
+        assert_eq!(RequestCode::from_primitive(112), RequestCode::NodeBackup);
         // The first value past the assigned node codes.
-        assert_eq!(RequestCode::from_primitive(112), RequestCode::Unknown);
+        assert_eq!(RequestCode::from_primitive(113), RequestCode::Unknown);
     }
 
     #[cfg(feature = "server")]

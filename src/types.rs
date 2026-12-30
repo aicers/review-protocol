@@ -20,6 +20,11 @@ mod endpoint_tests;
 #[cfg(test)]
 mod node_hosts_tests;
 
+mod node_backup;
+
+#[cfg(test)]
+pub(crate) mod node_backup_tests;
+
 mod community_id;
 mod dai;
 mod dai_host;
@@ -1653,6 +1658,11 @@ pub enum Status {
 /// before granting anything; this crate transports them and must not treat them
 /// as grants.
 pub mod capability {
+    /// The agent supports host backups.
+    ///
+    /// A manager sends the `node.backup` family only to an agent advertising this tag.
+    pub const NODE_BACKUP: &str = "node.backup";
+
     /// The agent runs the registrar.
     pub const REGISTRAR: &str = "registrar";
 
@@ -1909,6 +1919,13 @@ pub mod node {
     use num_enum::{FromPrimitive, IntoPrimitive};
     use serde::{Deserialize, Serialize};
 
+    pub use super::node_backup::{
+        BackupAnchorState, BackupCompletion, BackupCopiedStep, BackupData, BackupFailure,
+        BackupHostAssignment, BackupHostResult, BackupInvalid, BackupKind, BackupListRef,
+        BackupOutcome, BackupOutcomeResult, BackupRefusal, BackupRunningStep, BackupState,
+        BackupStep, BackupStepRequest, BackupStepResult, BackupStepStatus, MissingBackupData,
+        NodeBackupRequest, NodeBackupResponse,
+    };
     use super::{ManifestFormatRange, Process, ResourceUsage};
 
     const MAX_HOSTS_ENTRIES: usize = 1024;

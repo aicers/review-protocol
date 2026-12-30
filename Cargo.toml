@@ -9,6 +9,8 @@ publish = false
 features = ["client", "server"]
 
 [features]
+# Preserve the formerly implicit optional-dependency feature for consumers.
+thiserror = []
 client = [
   "async-trait",
   "bincode",
@@ -16,7 +18,6 @@ client = [
   "rustls",
   "rustls-pemfile",
   "semver",
-  "thiserror",
   "tokio",
   "tokio/io-util",
   "tokio/macros",
@@ -28,7 +29,6 @@ server = [
   "oinq",
   "rustls",
   "semver",
-  "thiserror",
   "tokio",
   # Session acceptance selects both stream directions; framing uses I/O and deadlines.
   "tokio/macros",
@@ -57,7 +57,8 @@ serde_repr = "0.1.19"
 # Community ID v1 is defined over SHA-1.
 sha1 = "0.11"
 structured = "0.18.0"
-thiserror = { version = "2", optional = true }
+# Typed schema validation errors are available without transport features.
+thiserror = "2"
 tokio = { version = "1", features = ["sync"], optional = true }
 uuid = { version = "1", features = ["serde"] }
 
@@ -67,6 +68,8 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 # Exercise interoperability with the previous public session API, and with an
 # agent that predates a request.
 review-protocol-previous = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", tag = "0.46.0", features = ["client", "server"] }
+# Backup compatibility must exercise the preceding protocol's actual decoder.
+review-protocol-before-backup = { package = "review-protocol", git = "https://github.com/aicers/review-protocol.git", tag = "0.66.0", features = ["client", "server"] }
 # Checks `types::RawEventKind`, the Community IDs, and the fields of the host
 # header, Sysmon, log, AMSI, ETW, endpoint verdict, network and macOS copies,
 # and `HostStateValue`, in `types::raw_event`. The module documentation there

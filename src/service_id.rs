@@ -211,6 +211,9 @@ pub const NODE_SERVICE: ServiceId = ServiceId::new("node.service", "");
 pub const NODE_NETWORK_INTERFACE: ServiceId = ServiceId::new("node.network_interface", "");
 pub const NODE_HOSTNAME: ServiceId = ServiceId::new("node.hostname", "");
 pub const NODE_TIME_SYNC: ServiceId = ServiceId::new("node.time_sync", "");
+/// The host-backup request family.
+pub const NODE_BACKUP: ServiceId = ServiceId::new("node.backup", "");
+
 pub const NODE_HOSTS: ServiceId = ServiceId::new("node.hosts", "");
 pub const NODE_LOGGING: ServiceId = ServiceId::new("node.logging", "");
 pub const NODE_REMOTE_ACCESS: ServiceId = ServiceId::new("node.remote_access", "");
@@ -249,6 +252,25 @@ pub const NODE_TIME_SYNC_SET: ServiceId = ServiceId::new("node.time_sync", "set"
 pub const NODE_TIME_SYNC_ENABLE: ServiceId = ServiceId::new("node.time_sync", "enable");
 pub const NODE_TIME_SYNC_DISABLE: ServiceId = ServiceId::new("node.time_sync", "disable");
 pub const NODE_TIME_SYNC_STATUS: ServiceId = ServiceId::new("node.time_sync", "status");
+
+/// The `state` backup request.
+pub const NODE_BACKUP_STATE: ServiceId = ServiceId::new("node.backup", "state");
+/// The `assign_host` backup request.
+pub const NODE_BACKUP_ASSIGN_HOST: ServiceId = ServiceId::new("node.backup", "assign_host");
+/// The `set_host` backup request.
+pub const NODE_BACKUP_SET_HOST: ServiceId = ServiceId::new("node.backup", "set_host");
+/// The `begin` backup request.
+pub const NODE_BACKUP_BEGIN: ServiceId = ServiceId::new("node.backup", "begin");
+/// The `start` backup request.
+pub const NODE_BACKUP_START: ServiceId = ServiceId::new("node.backup", "start");
+/// The `step_status` backup request.
+pub const NODE_BACKUP_STEP_STATUS: ServiceId = ServiceId::new("node.backup", "step_status");
+/// The `fail` backup request.
+pub const NODE_BACKUP_FAIL: ServiceId = ServiceId::new("node.backup", "fail");
+/// The `outcomes` backup request.
+pub const NODE_BACKUP_OUTCOMES: ServiceId = ServiceId::new("node.backup", "outcomes");
+/// The `record` backup request.
+pub const NODE_BACKUP_RECORD: ServiceId = ServiceId::new("node.backup", "record");
 
 // ── node.hosts ───────────────────────────────────────────────
 
@@ -584,9 +606,10 @@ pub const SERVER_DAI_SEND_HOST_STATUS: ServiceId = ServiceId::new("server.dai", 
 // request is available (e.g. on the REview-to-agent path).
 
 use crate::types::node::{
-    NodeEnrollRequest, NodeHostnameRequest, NodeHostsRequest, NodeLoggingRequest,
-    NodeNetworkInterfaceRequest, NodeObservationRequest, NodePackageRequest, NodePowerRequest,
-    NodeRemoteAccessRequest, NodeServiceRequest, NodeTimeSyncRequest, NodeVersionRequest,
+    NodeBackupRequest, NodeEnrollRequest, NodeHostnameRequest, NodeHostsRequest,
+    NodeLoggingRequest, NodeNetworkInterfaceRequest, NodeObservationRequest, NodePackageRequest,
+    NodePowerRequest, NodeRemoteAccessRequest, NodeServiceRequest, NodeTimeSyncRequest,
+    NodeVersionRequest,
 };
 
 impl NodeServiceRequest {
@@ -637,6 +660,24 @@ impl NodeTimeSyncRequest {
             Self::Enable => NODE_TIME_SYNC_ENABLE,
             Self::Disable => NODE_TIME_SYNC_DISABLE,
             Self::Status => NODE_TIME_SYNC_STATUS,
+        }
+    }
+}
+
+impl NodeBackupRequest {
+    /// Returns the method-level [`ServiceId`] for this request.
+    #[must_use]
+    pub fn service_id(&self) -> ServiceId {
+        match self {
+            Self::State => NODE_BACKUP_STATE,
+            Self::AssignHost { .. } => NODE_BACKUP_ASSIGN_HOST,
+            Self::SetHost(..) => NODE_BACKUP_SET_HOST,
+            Self::Begin { .. } => NODE_BACKUP_BEGIN,
+            Self::Start(..) => NODE_BACKUP_START,
+            Self::StepStatus { .. } => NODE_BACKUP_STEP_STATUS,
+            Self::Fail { .. } => NODE_BACKUP_FAIL,
+            Self::Outcomes { .. } => NODE_BACKUP_OUTCOMES,
+            Self::Record(..) => NODE_BACKUP_RECORD,
         }
     }
 }
@@ -816,6 +857,7 @@ pub(crate) fn from_client_request_code(code: ClientRequestCode) -> Option<Servic
         ClientRequestCode::NodeHostname => Some(NODE_HOSTNAME),
         ClientRequestCode::NodeTimeSync => Some(NODE_TIME_SYNC),
         ClientRequestCode::NodeHosts => Some(NODE_HOSTS),
+        ClientRequestCode::NodeBackup => Some(NODE_BACKUP),
         ClientRequestCode::NodeLogging => Some(NODE_LOGGING),
         ClientRequestCode::NodeRemoteAccess => Some(NODE_REMOTE_ACCESS),
         ClientRequestCode::NodePower => Some(NODE_POWER),
@@ -936,6 +978,7 @@ pub fn all() -> &'static [ServiceId] {
         NODE_HOSTNAME,
         NODE_TIME_SYNC,
         NODE_HOSTS,
+        NODE_BACKUP,
         NODE_LOGGING,
         NODE_REMOTE_ACCESS,
         NODE_POWER,
@@ -965,6 +1008,15 @@ pub fn all() -> &'static [ServiceId] {
         NODE_TIME_SYNC_STATUS,
         // node.hosts
         NODE_HOSTS_REPLACE,
+        NODE_BACKUP_STATE,
+        NODE_BACKUP_ASSIGN_HOST,
+        NODE_BACKUP_SET_HOST,
+        NODE_BACKUP_BEGIN,
+        NODE_BACKUP_START,
+        NODE_BACKUP_STEP_STATUS,
+        NODE_BACKUP_FAIL,
+        NODE_BACKUP_OUTCOMES,
+        NODE_BACKUP_RECORD,
         // node.logging
         NODE_LOGGING_GET,
         NODE_LOGGING_SET,
@@ -1315,6 +1367,7 @@ mod tests {
             ClientRequestCode::NodeHostname,
             ClientRequestCode::NodeTimeSync,
             ClientRequestCode::NodeHosts,
+            ClientRequestCode::NodeBackup,
             ClientRequestCode::NodeLogging,
             ClientRequestCode::NodeRemoteAccess,
             ClientRequestCode::NodePower,
