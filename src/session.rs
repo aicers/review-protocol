@@ -373,7 +373,11 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.88.0`. It adds the `node.backup` host backup family,
+//! The protocol is `0.89.0`. It appends the `ReverseConnection` detection
+//! model and detail. An earlier peer cannot decode them; existing payloads
+//! keep their bytes. The suggested `>=0.49.0` floor is unchanged.
+//!
+//! `0.88.0` adds the `node.backup` host backup family,
 //! agent request 112, and its capability tag. Managers send it only to agents
 //! advertising `node.backup`. This is additive: existing request codes and
 //! payloads and the suggested `>=0.49.0` floor are unchanged. An agent without

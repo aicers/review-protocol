@@ -11,7 +11,7 @@ use serde_repr::{Deserialize_repr, Serialize_repr};
 use uuid::Uuid;
 
 use super::network_series::decode_network_series;
-use super::raw_event::{EndpointHeader, HostStateValue, NetStateSource, OsFamily};
+use super::raw_event::{CaptureOrigin, EndpointHeader, HostStateValue, NetStateSource, OsFamily};
 use super::{EventCategory, RawEventBody, RawEventKind};
 
 /// The maximum number of related IPs a [`Target::Subject`] carries.
@@ -1057,6 +1057,129 @@ pub enum DetectionModel {
     ///
     /// Rules, thresholds and observation or learning periods belong to the engine.
     CredentialStoreRead = 66,
+    /// An internal host accepted a connection from an external address and,
+    /// during that connection or shortly after it, opened a connection back.
+    ///
+    /// Every producer follows this contract (only the host subject is checked
+    /// by rule 15 of [`DetectionEvent::validate`]):
+    ///
+    /// | Field | Value |
+    /// | --- | --- |
+    /// | `detail` | [`Detail::ReverseConnection`], carrying [`ReverseConnectionDetail`] |
+    /// | `target` | [`Target::Subject`] with [`PrimarySubject::Host`]: the internal host that connected back, role [`ThreatRole::Actor`] |
+    /// | `related_ips` | The external addresses, role [`EndpointRole::Destination`], at most [`MAX_RELATED_IPS`]. `peer` first, then `inbound_peer` if there is one, then the others of a grouped detection |
+    /// | `window` | From the start of `inbound` to the start of `outbound`, in a grouped detection too. When longer than 24 hours, only its last 24 hours. Its end is always `outbound.start_time` |
+    /// | `time` | When the engine sent the detection |
+    /// | `sensor`, `origin` | Those of `outbound`, also when other connections covered came from another sensor or channel |
+    /// | `site` | The site the connections were counted for |
+    /// | `raw_event_kind` | `Conn` |
+    /// | `score` | 0 to 1; higher is more suspicious |
+    /// | `category` | [`EventCategory::CommandAndControl`], never `None` |
+    ReverseConnection = 67,
+}
+
+/// The detail of a [`DetectionModel::ReverseConnection`] detection.
+///
+/// In a grouped detection, `peer` through `inbound_connections` describe the
+/// highest-scoring peer not reported yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReverseConnectionDetail {
+    /// The external address of `outbound`.
+    pub peer: IpAddr,
+    /// The external address of `inbound` when it differs from `peer`, which
+    /// happens only for IPv6 addresses of the same network; otherwise `None`.
+    pub inbound_peer: Option<IpAddr>,
+    /// The destination port of `outbound`.
+    pub port: u16,
+    /// The IP protocol number of `outbound`.
+    pub proto: u8,
+    /// The connection that the external address opened to the host.
+    pub inbound: ReverseConnectionLeg,
+    /// The connection that the host opened back. When a peer is reported again
+    /// because data was exchanged later, the connection that exchanged data.
+    pub outbound: ReverseConnectionLeg,
+    /// How `outbound` went.
+    pub result: ReverseConnectionResult,
+    /// Nanoseconds from the end of `inbound` to the start of `outbound`;
+    /// 0 when `outbound` started while `inbound` was still open.
+    pub delay_ns: i64,
+    /// Connections from the peer to the host in the same period of contact,
+    /// `inbound` included.
+    pub inbound_connections: u64,
+    /// External peers in this grouped detection; 1 when it is not grouped.
+    pub new_destinations: u64,
+    /// Other peers to which this host recently connected back in the same way.
+    /// The engine stops counting at a small number, so this is a lower bound.
+    /// 0 means that it counted no other such peer. When `limit_reached` is true,
+    /// 0 can also mean that the engine could not tell, so it does not show that
+    /// this is unusual for the host.
+    pub usual_reverse_connections: u64,
+    /// External addresses that this host recently opened connections to;
+    /// an estimate.
+    pub opened_destinations: u64,
+    /// When the engine first saw this host accept a connection from outside,
+    /// as far as it remembers, in nanoseconds since the Unix epoch, UTC.
+    pub host_accepting_since: i64,
+    /// A limit kept the engine from remembering everything, so it is uncertain
+    /// whether the connection is new or which inbound connection led to it.
+    pub limit_reached: bool,
+    /// The MITRE ATT&CK technique ID: `T1071` when data was exchanged and the
+    /// sensor recognized the service of `outbound`, `T1095` when data was
+    /// exchanged and it did not; empty when no data was exchanged.
+    pub technique: String,
+    /// This reports again something already reported, because it grew or went
+    /// on; also true when data was exchanged with a peer reported earlier
+    /// without data.
+    pub repeated: bool,
+    /// Detections of this model at this site dropped by the engine's output
+    /// limit since the last one it sent for them.
+    pub suppressed_detections: u64,
+    /// Addresses omitted from `related_ips` because of the model's maximum
+    /// (see its producer contract). An address omitted more than once can
+    /// count more than once.
+    pub truncated_related_ips: u64,
+}
+
+/// A connection leg of a [`ReverseConnectionDetail`].
+///
+/// `orig` is the side that opened this connection: the external address for
+/// `inbound` and the host for `outbound`. A connection can span several records
+/// and be seen by several sensors; `sensor` and `origin` say where it was captured.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReverseConnectionLeg {
+    /// The port of the side that opened the connection.
+    pub orig_port: u16,
+    /// The port of the side that received the connection.
+    pub resp_port: u16,
+    /// The IP protocol number.
+    pub proto: u8,
+    /// The service as in the `Conn` record, empty when not recognized.
+    pub service: String,
+    /// The earliest start, in nanoseconds since the Unix epoch, UTC.
+    pub start_time: i64,
+    /// The latest end, in nanoseconds since the Unix epoch, UTC.
+    pub end_time: i64,
+    /// Bytes sent by the side that opened the connection.
+    pub orig_bytes: u64,
+    /// Bytes sent by the side that received the connection.
+    pub resp_bytes: u64,
+    /// The sensor where the connection was captured.
+    pub sensor: String,
+    /// The capture channel of the connection.
+    pub origin: CaptureOrigin,
+}
+
+/// The outcome of the outbound connection in a [`ReverseConnectionDetail`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReverseConnectionResult {
+    /// No answer came.
+    Unanswered,
+    /// The peer refused.
+    Refused,
+    /// Established, but at most one side sent data.
+    Connected,
+    /// Both sides sent data.
+    DataExchanged,
 }
 
 /// One entry per SMB server address.
@@ -1742,6 +1865,9 @@ pub struct DetectionEvent {
     /// and [`DetectionModel::RemoteAdminFanOut`], it is the latest record's sensor,
     /// also when other records came from other sensors.
     ///
+    /// For [`DetectionModel::ReverseConnection`], it is `outbound.sensor`,
+    /// also when other connections covered came from other sensors.
+    ///
     /// For a [`PrimarySubject::Endpoint`] subject, or a [`Target::RawEvent`]
     /// whose body has a host header, it is the endpoint id as a lowercase
     /// hyphenated UUID string, whichever sensor the underlying raw events
@@ -1775,13 +1901,16 @@ pub struct DetectionEvent {
     pub score: f64,
     /// The model-specific detail.
     pub detail: Detail,
-    /// The capture channel all the raw events the detection covers came from,
-    /// if there is one such channel. `sensor` names its sensor.
+    /// The capture channel of the detection's raw events, when tracked by its
+    /// model. `sensor` names its sensor.
     ///
     /// This is a contract for producers; [`validate`](Self::validate) does not
     /// check it.
     ///
-    /// - For a [`Target::Subject`], it is `Some` only when every raw event the
+    /// - For [`DetectionModel::ReverseConnection`], it is the channel of
+    ///   `outbound`, also when other connections covered came from another
+    ///   sensor or channel.
+    /// - For any other [`Target::Subject`], it is `Some` only when every raw event the
     ///   detection covers came from the same sensor and the same channel, and
     ///   `sensor` names that sensor. It is `None` when channels are mixed.
     /// - It is `None` when `sensor` is absent or is not a network sensor, as in
@@ -1859,6 +1988,10 @@ pub enum Target {
         /// the detection time. For remote administration it runs from the first
         /// connection start to the last record end. For all six models, when
         /// the window is longer than 24 hours, only its last 24 hours are kept.
+        /// For [`DetectionModel::ReverseConnection`], it runs from
+        /// `inbound.start_time` to `outbound.start_time`, in a grouped detection
+        /// too. When longer than 24 hours, only its last 24 hours are kept;
+        /// its end is always `outbound.start_time`.
         window: TimeWindow,
     },
 }
@@ -2057,6 +2190,8 @@ pub enum Detail {
     RemoteFileEncryption(RemoteFileEncryptionDetail),
     /// The detail for [`DetectionModel::CredentialStoreRead`]; its producer contract applies.
     CredentialStoreRead(CredentialStoreReadDetail),
+    /// The detail for [`DetectionModel::ReverseConnection`]; its producer contract applies.
+    ReverseConnection(ReverseConnectionDetail),
 }
 
 impl Detail {
@@ -2130,6 +2265,7 @@ impl Detail {
             Self::Ipv6AddressConflict(_) => DetectionModel::Ipv6AddressConflict,
             Self::RemoteFileEncryption(_) => DetectionModel::RemoteFileEncryption,
             Self::CredentialStoreRead(_) => DetectionModel::CredentialStoreRead,
+            Self::ReverseConnection(_) => DetectionModel::ReverseConnection,
         }
     }
 
@@ -2208,6 +2344,7 @@ impl Detail {
             | Self::AsRepRoasting(_)
             | Self::RogueIpv6Router(_)
             | Self::RemoteFileEncryption(_)
+            | Self::ReverseConnection(_)
             | Self::CredentialStoreRead(_)
             | Self::Ipv6AddressConflict(_)
             | Self::RemoteAdminFanOut(_)
@@ -4261,7 +4398,8 @@ impl DetectionEvent {
     ///     For [`Detail::PeriodicConnections`], [`Detail::LargeOutboundTransfer`],
     ///     [`Detail::NewDestinationUpload`], [`Detail::RemoteExecutionFirstSeen`],
     ///     [`Detail::RemoteAdminFirstSeen`], [`Detail::RemoteAdminFanOut`],
-    ///     [`Detail::RemoteFileEncryption`] and [`Detail::CredentialStoreRead`]:
+    ///     [`Detail::RemoteFileEncryption`], [`Detail::CredentialStoreRead`] and
+    ///     [`Detail::ReverseConnection`]:
     ///     the target is [`Target::Subject`] with a [`PrimarySubject::Host`].
     ///
     /// The seven network account-attack and IPv6 details also require a host subject
@@ -4473,6 +4611,7 @@ fn detail_allows_target(detail: &Detail, target: &Target) -> bool {
         | Detail::AsRepRoasting(_)
         | Detail::RogueIpv6Router(_)
         | Detail::RemoteFileEncryption(_)
+        | Detail::ReverseConnection(_)
         | Detail::CredentialStoreRead(_)
         | Detail::Ipv6AddressConflict(_)
         | Detail::RemoteAdminFanOut(_) => matches!(primary, Some(PrimarySubject::Host { .. })),
@@ -5217,7 +5356,7 @@ mod tests {
     use crate::types::raw_event;
 
     /// The models and numbers the schema commits to.
-    pub(super) const TABLE: [(DetectionModel, u32); 66] = [
+    pub(super) const TABLE: [(DetectionModel, u32); 67] = [
         (DetectionModel::WatchlistMatch, 0),
         (DetectionModel::CryptocurrencyMiningPool, 1),
         (DetectionModel::LockyRansomware, 2),
@@ -5284,6 +5423,7 @@ mod tests {
         (DetectionModel::Ipv6AddressConflict, 64),
         (DetectionModel::RemoteFileEncryption, 65),
         (DetectionModel::CredentialStoreRead, 66),
+        (DetectionModel::ReverseConnection, 67),
     ];
 
     /// The signature sources and numbers the schema commits to.
@@ -6596,7 +6736,7 @@ mod tests {
             assert_eq!(u32::from(model), number);
             assert_eq!(DetectionModel::try_from(number).ok(), Some(model));
         }
-        assert!(DetectionModel::try_from(67_u32).is_err());
+        assert!(DetectionModel::try_from(68_u32).is_err());
         assert!(DetectionModel::try_from(u32::MAX).is_err());
     }
 
@@ -6674,7 +6814,7 @@ mod tests {
                 Some(model)
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("67").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("68").is_err());
         assert!(serde_json::from_str::<DetectionModel>("\"PortScan\"").is_err());
     }
 
@@ -8505,7 +8645,7 @@ mod tests {
         #[cfg(any(feature = "client", feature = "server"))]
         assert_eq!(details.len(), TABLE.len());
         #[cfg(not(any(feature = "client", feature = "server")))]
-        assert_eq!(details.len(), TABLE.len() - 9);
+        assert_eq!(details.len(), TABLE.len() - 10);
         for (detail, (model, _)) in details.iter().zip(TABLE) {
             assert_eq!(detail.detection_model(), model);
         }
@@ -10567,7 +10707,7 @@ mod bincode_tests {
         );
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &encode(&67_u32),
+                &encode(&68_u32),
                 bincode::config::standard(),
             )
             .is_err()
@@ -12167,7 +12307,7 @@ mod bincode_tests {
         tags.sort_unstable();
         tags.dedup();
         assert_eq!(tags, (0..57).map(Some).collect::<Vec<_>>());
-        assert_eq!(tags.len(), TABLE.len() - 9);
+        assert_eq!(tags.len(), TABLE.len() - 10);
     }
 
     /// The time-series details are declared after every existing variant, in
@@ -14671,9 +14811,9 @@ mod account_ipv6_tests {
     #[allow(clippy::too_many_lines)] // Every model uses each forbidden target and its wire tag.
     fn account_ipv6_targets_and_number_gap() {
         assert!(serde_json::from_str::<DetectionModel>("9").is_err());
-        assert!(serde_json::from_str::<DetectionModel>("67").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("68").is_err());
         #[cfg(any(feature = "client", feature = "server"))]
-        for n in [9_u32, 67] {
+        for n in [9_u32, 68] {
             assert!(
                 bincode::serde::decode_from_slice::<DetectionModel, _>(
                     &encode(&n),
@@ -14690,7 +14830,7 @@ mod account_ipv6_tests {
                 .collect();
             tags.sort_unstable();
             tags.dedup();
-            assert_eq!(tags, (0..66).collect::<Vec<u8>>());
+            assert_eq!(tags, (0..67).collect::<Vec<u8>>());
         }
         let events: Vec<_> = crate::test::detection_events()
             .into_iter()
@@ -15105,16 +15245,16 @@ mod smb_tests {
                 model
             );
         }
-        assert!(serde_json::from_str::<DetectionModel>("67").is_err());
+        assert!(serde_json::from_str::<DetectionModel>("68").is_err());
         assert!(
             bincode::serde::decode_from_slice::<DetectionModel, _>(
-                &[67],
+                &[68],
                 bincode::config::standard()
             )
             .is_err()
         );
         assert!(
-            bincode::serde::decode_from_slice::<Detail, _>(&[66], bincode::config::standard())
+            bincode::serde::decode_from_slice::<Detail, _>(&[67], bincode::config::standard())
                 .is_err()
         );
     }
@@ -15125,7 +15265,7 @@ mod smb_tests {
     fn smb_targets_and_rule_order() {
         let events: Vec<_> = crate::test::detection_events()
             .into_iter()
-            .filter(|event| u32::from(event.detection_model) >= 65)
+            .filter(|event| (65..=66).contains(&u32::from(event.detection_model)))
             .collect();
         assert_eq!(events.len(), 2);
         for (i, mut event) in events.into_iter().enumerate() {
@@ -15239,7 +15379,7 @@ mod smb_tests {
     fn smb_list_limits_and_other_contracts_remain_producer_obligations() {
         for mut event in crate::test::detection_events()
             .into_iter()
-            .filter(|e| u32::from(e.detection_model) >= 65)
+            .filter(|e| (65..=66).contains(&u32::from(e.detection_model)))
         {
             match &mut event.detail {
                 Detail::RemoteFileEncryption(d) => {
@@ -15263,3 +15403,6 @@ mod smb_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod reverse_connection_tests;

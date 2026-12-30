@@ -480,7 +480,8 @@ pub const RELEASED_DETECTION_EVENTS: usize = 24;
 /// Protocol `0.85.0` removes the legacy LDAP brute-force event and appends the
 /// seven network account-attack and IPv6 host-subject events in model order,
 /// each with a `site`. Protocol `0.86.0` appends `RemoteFileEncryption` and
-/// `CredentialStoreRead` host-subject events in model order.
+/// `CredentialStoreRead` host-subject events in model order. Protocol `0.89.0`
+/// appends a `ReverseConnection` host-subject event with a `site`.
 #[allow(clippy::too_many_lines)] // One synthetic event per detection model.
 #[must_use]
 pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
@@ -1252,6 +1253,7 @@ pub fn detection_events() -> Vec<crate::types::DetectionEvent> {
     events.push(yara_detection_event(template));
     events.extend(account_ipv6_detection_events());
     events.extend(smb_detection_events());
+    events.push(reverse_connection_event());
     events
 }
 
@@ -5658,6 +5660,94 @@ fn smb_detection_events() -> Vec<crate::types::DetectionEvent> {
             site: Some("site-1".into()),
         })
         .collect()
+}
+
+/// Returns a valid reverse connection event with outbound capture provenance.
+fn reverse_connection_event() -> crate::types::DetectionEvent {
+    use crate::types::{
+        Detail, DetectionEvent, DetectionModel, DetectionOrigin, EndpointRole, EventCategory,
+        PrimarySubject, RawEventKind, RelatedIp, ReverseConnectionDetail, ReverseConnectionLeg,
+        ReverseConnectionResult, Target, ThreatRole, TimeWindow, raw_event::CaptureOrigin,
+    };
+    let peer = "198.51.100.2".parse().expect("test address");
+    let origin = CaptureOrigin {
+        input_port: "sample-2".into(),
+        channel_vlan: Some(3),
+        vlan: Some(4),
+    };
+    let inbound = ReverseConnectionLeg {
+        orig_port: 50001,
+        resp_port: 8080,
+        proto: 6,
+        service: "http".into(),
+        start_time: 3,
+        end_time: 5,
+        orig_bytes: 11,
+        resp_bytes: 12,
+        sensor: "sensor-inbound".into(),
+        origin: CaptureOrigin::default(),
+    };
+    let outbound = ReverseConnectionLeg {
+        orig_port: 50002,
+        resp_port: 8081,
+        proto: 6,
+        service: "http".into(),
+        start_time: 7,
+        end_time: 9,
+        orig_bytes: 13,
+        resp_bytes: 14,
+        sensor: "sensor-outbound".into(),
+        origin: origin.clone(),
+    };
+    DetectionEvent {
+        time: jiff::Timestamp::from_nanosecond(10).expect("test timestamp"),
+        sensor: Some(outbound.sensor.clone()),
+        detection_model: DetectionModel::ReverseConnection,
+        raw_event_kind: RawEventKind::Conn,
+        category: Some(EventCategory::CommandAndControl),
+        target: Target::Subject {
+            primary: PrimarySubject::Host {
+                ip: "192.0.2.1".parse().expect("test address"),
+                role: ThreatRole::Actor,
+            },
+            related_ips: vec![RelatedIp {
+                ip: peer,
+                role: EndpointRole::Destination,
+            }],
+            window: TimeWindow {
+                start: jiff::Timestamp::from_nanosecond(i128::from(inbound.start_time))
+                    .expect("test timestamp"),
+                end: jiff::Timestamp::from_nanosecond(i128::from(outbound.start_time))
+                    .expect("test timestamp"),
+            },
+        },
+        score: 0.5,
+        detail: Detail::ReverseConnection(ReverseConnectionDetail {
+            peer,
+            inbound_peer: None,
+            port: outbound.resp_port,
+            proto: outbound.proto,
+            inbound,
+            outbound,
+            result: ReverseConnectionResult::DataExchanged,
+            delay_ns: 2,
+            inbound_connections: 1,
+            new_destinations: 1,
+            usual_reverse_connections: 0,
+            opened_destinations: 2,
+            host_accepting_since: 1,
+            limit_reached: false,
+            technique: "T1071".into(),
+            repeated: false,
+            suppressed_detections: 0,
+            truncated_related_ips: 0,
+        }),
+        origin: Some(DetectionOrigin {
+            input_port: origin.input_port,
+            channel_vlan: origin.channel_vlan,
+        }),
+        site: Some("site-1".into()),
+    }
 }
 
 /// Rule outline snapshots for revision-aware pull tests.
