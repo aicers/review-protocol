@@ -373,7 +373,13 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.87.0`. It adds `GetRuleOutlines`, `RuleOutlines`,
+//! The protocol is `0.88.0`. It adds the `node.backup` host backup family,
+//! agent request 112, and its capability tag. Managers send it only to agents
+//! advertising `node.backup`. This is additive: existing request codes and
+//! payloads and the suggested `>=0.49.0` floor are unchanged. An agent without
+//! an implementation answers not supported and keeps the session.
+//!
+//! `0.87.0` adds `GetRuleOutlines`, `RuleOutlines`,
 //! `RuleOutline`, `OutlineCondition`, `OutlineText`, `RuleLikeness`,
 //! `NotComparedReason`, `RuleCandidate`, and `RuleMember`. The bytes of
 //! `FarOutlierDetail::Prefix`, `RepeatedOutlierDetail`, `ClusterNoveltyDetail`,

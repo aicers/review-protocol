@@ -673,7 +673,7 @@ async fn connector_advertises_library_protocol() {
     let (manager, _) = manager.unwrap();
     node.unwrap();
     assert!(
-        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.87.0")
+        matches!(manager.metadata(), review_protocol::session::HandshakeMetadata::Agent(info) if info.protocol_version == "0.88.0")
     );
 }
 
@@ -833,7 +833,7 @@ async fn handshake_limit_and_base_only_wire_compatibility() {
                 .unwrap()
                 .decode::<Result<String, String>>()
                 .unwrap(),
-            Ok("0.87.0".into())
+            Ok("0.88.0".into())
         );
     });
     let (handle, _) = accepted.unwrap();
@@ -2448,6 +2448,8 @@ async fn incomplete_install_cannot_send_a_terminal_success() {
     ));
 }
 
+#[path = "session_transport/backup.rs"]
+mod backup;
 #[path = "session_transport/lifecycle.rs"]
 mod lifecycle;
 #[path = "session_transport/packet.rs"]
@@ -4298,7 +4300,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         previous::ServerListenerOptions {
             transport: previous::ServerTransportOptions::default(),
             session: previous::SessionOptions::legacy_compatible(),
-            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.87.0").unwrap(),
+            protocol: previous::ProtocolWindow::new(">=0.49.0", "0.88.0").unwrap(),
             handshake_timeout: Duration::from_secs(10),
         },
     )
@@ -4315,7 +4317,7 @@ async fn current_agent_interoperates_with_previous_server_api() {
         async { listener.accept().await.unwrap().unwrap().handshake().await },
         connector.connect(listener.local_addr().unwrap(), "localhost", &metadata)
     );
-    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.87.0");
+    assert_eq!(server.unwrap().agent_claims().protocol_version, "0.88.0");
     assert!(client.is_ok());
 }
 
@@ -4378,8 +4380,8 @@ async fn explicit_test_versions_cover_window_boundaries() {
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn current_version_meets_the_previous_one() {
-    const PREVIOUS: &str = "0.86.0";
-    const CURRENT: &str = "0.87.0";
+    const PREVIOUS: &str = "0.87.0";
+    const CURRENT: &str = "0.88.0";
 
     let current = |requirement| ProtocolWindow::new(requirement).unwrap();
     let previous =
@@ -4391,9 +4393,9 @@ async fn current_version_meets_the_previous_one() {
             PREVIOUS,
             None,
         ),
-        (current(">=0.87.0"), PREVIOUS, Some(">=0.87.0, <=0.87.0")),
-        (current(">=0.87.0"), CURRENT, None),
-        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.86.0")),
+        (current(">=0.88.0"), PREVIOUS, Some(">=0.88.0, <=0.88.0")),
+        (current(">=0.88.0"), CURRENT, None),
+        (previous(">=0.49.0"), CURRENT, Some(">=0.49.0, <=0.87.0")),
     ] {
         let (server_tls, client_tls) = tls();
         let listener = ServerListener::bind(

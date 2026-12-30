@@ -1,6 +1,10 @@
 //! An external consumer fixture; sessions need neither oinq nor Quinn dependencies.
 use review_protocol::{AgentInfo, types::node::NodePowerRequest};
 
+pub fn backup_schema(request: review_protocol::types::node::NodeBackupRequest) {
+    let _ = request.validate();
+}
+
 pub fn schema(info: AgentInfo) -> (AgentInfo, NodePowerRequest) {
     (info, NodePowerRequest::GracefulReboot)
 }
@@ -108,6 +112,7 @@ pub fn original_agent_request_name(
         AgentRequest::Hostname { .. } => "hostname",
         AgentRequest::TimeSync { .. } => "time",
         AgentRequest::Hosts { .. } => "hosts",
+        AgentRequest::Backup { .. } => "backup",
         AgentRequest::Logging { .. } => "logging",
         AgentRequest::RemoteAccess { .. } => "remote",
         AgentRequest::Observation { .. } => "observation",

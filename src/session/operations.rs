@@ -24,12 +24,13 @@ use super::{ServerRunError, ServerSessionClose, ServerSessionControl, listener::
 #[cfg(feature = "client")]
 use crate::types::node::NodePowerResponse;
 use crate::types::node::{
-    NodeEnrollRequest, NodeEnrollResponse, NodeHostnameRequest, NodeHostnameResponse,
-    NodeHostsRequest, NodeHostsResponse, NodeLoggingRequest, NodeLoggingResponse,
-    NodeNetworkInterfaceRequest, NodeNetworkInterfaceResponse, NodeObservationRequest,
-    NodeObservationResponse, NodePackageRequest, NodePackageResponse, NodePowerRequest,
-    NodeRemoteAccessRequest, NodeRemoteAccessResponse, NodeServiceRequest, NodeServiceResponse,
-    NodeTimeSyncRequest, NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
+    NodeBackupRequest, NodeBackupResponse, NodeEnrollRequest, NodeEnrollResponse,
+    NodeHostnameRequest, NodeHostnameResponse, NodeHostsRequest, NodeHostsResponse,
+    NodeLoggingRequest, NodeLoggingResponse, NodeNetworkInterfaceRequest,
+    NodeNetworkInterfaceResponse, NodeObservationRequest, NodeObservationResponse,
+    NodePackageRequest, NodePackageResponse, NodePowerRequest, NodeRemoteAccessRequest,
+    NodeRemoteAccessResponse, NodeServiceRequest, NodeServiceResponse, NodeTimeSyncRequest,
+    NodeTimeSyncResponse, NodeVersionRequest, NodeVersionResponse,
 };
 use crate::types::{
     CloneModelRequest, CustomerDataDeletionReport, DetectionScenarios, DetectorStatusReport,
@@ -453,6 +454,7 @@ fn agent_serves(code: u32) -> bool {
             | C::NodeHostname
             | C::NodeTimeSync
             | C::NodeHosts
+            | C::NodeBackup
             | C::NodeLogging
             | C::NodeRemoteAccess
             | C::NodeObservation
@@ -524,6 +526,7 @@ fn node_serves(code: u32) -> bool {
             | C::NodeHostname
             | C::NodeTimeSync
             | C::NodeHosts
+            | C::NodeBackup
             | C::NodeLogging
             | C::NodeRemoteAccess
             | C::NodeObservation
@@ -1551,6 +1554,9 @@ impl AgentRequestStream {
             AgentCommand::Hosts { request, reply } => {
                 Ok(Some(AgentRequest::Hosts { request, reply }))
             }
+            AgentCommand::Backup { request, reply } => {
+                Ok(Some(AgentRequest::Backup { request, reply }))
+            }
             AgentCommand::Logging { request, reply } => {
                 Ok(Some(AgentRequest::Logging { request, reply }))
             }
@@ -1656,6 +1662,16 @@ impl AgentRequestStream {
                     reply: Reply {
                         exchange,
                         response: PhantomData::<NodeHostsResponse>,
+                    },
+                }
+            }
+            code if code == u32::from(crate::client::RequestCode::NodeBackup) => {
+                let request: NodeBackupRequest = exchange.arguments(code, frame, limit).await?;
+                AgentCommand::Backup {
+                    request,
+                    reply: Reply {
+                        exchange,
+                        response: PhantomData::<NodeBackupResponse>,
                     },
                 }
             }
@@ -2345,6 +2361,15 @@ pub enum AgentRequest<'a> {
         /// The response capability borrowing this request stream.
         reply: Reply<'a, NodeHostsResponse>,
     },
+    /// The node host backup family.
+    ///
+    /// Reject requests that fail [`NodeBackupRequest::validate`] before applying them.
+    Backup {
+        /// The peer-supplied request.
+        request: NodeBackupRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, NodeBackupResponse>,
+    },
     /// The node logging-configuration family.
     Logging {
         /// The peer-supplied request.
@@ -2767,6 +2792,15 @@ pub enum AgentCommand<'a> {
         /// The response capability borrowing this request stream.
         reply: Reply<'a, NodeHostsResponse>,
     },
+    /// The node host backup family.
+    ///
+    /// Reject requests that fail [`NodeBackupRequest::validate`] before applying them.
+    Backup {
+        /// The peer-supplied arguments.
+        request: NodeBackupRequest,
+        /// The response capability borrowing this request stream.
+        reply: Reply<'a, NodeBackupResponse>,
+    },
     /// The node logging-configuration family.
     Logging {
         /// The peer-supplied arguments.
@@ -2873,6 +2907,7 @@ impl AgentCommand<'_> {
             Self::Hostname { request, .. } => request.service_id(),
             Self::TimeSync { request, .. } => request.service_id(),
             Self::Hosts { request, .. } => request.service_id(),
+            Self::Backup { request, .. } => request.service_id(),
             Self::Logging { request, .. } => request.service_id(),
             Self::RemoteAccess { request, .. } => request.service_id(),
             Self::Observation { request, .. } => request.service_id(),
@@ -4287,6 +4322,20 @@ impl super::ServerHandle {
             .unary(u32::from(crate::client::RequestCode::NodeHosts), request)
             .await
     }
+    /// Sends a typed node host backup operation.
+    ///
+    /// Managers send this family only to agents advertising
+    /// [`NODE_BACKUP`](crate::types::capability::NODE_BACKUP).
+    /// # Errors
+    /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
+    pub async fn node_backup(
+        &self,
+        request: NodeBackupRequest,
+    ) -> Result<NodeBackupResponse, SessionError> {
+        self.0
+            .unary(u32::from(crate::client::RequestCode::NodeBackup), request)
+            .await
+    }
     /// Sends a typed node logging operation.
     /// # Errors
     /// Returns classified transport, malformed data, remote rejection, limit, or deadline errors.
@@ -4677,7 +4726,7 @@ mod tests {
     /// - the `ServerHandle` method that sends it: the ten configuration and list
     ///   pushes, the four engine commands, the signature rule, indicator list,
     ///   quiet endpoint, site map and detection scenario pushes, the nine packet
-    ///   requests, the sensor channel list push, and the twelve `node_*` families
+    ///   requests, the sensor channel list push, and the thirteen `node_*` families
     ///   (`NodePackage` also covers `node_package_install`);
     /// - no typed sender;
     /// - `EchoRequest`, the one documented exception: legacy `send_ping` is
@@ -4722,6 +4771,7 @@ mod tests {
             RequestCode::NodeHostname => handle!(node_hostname),
             RequestCode::NodeTimeSync => handle!(node_time_sync),
             RequestCode::NodeHosts => handle!(node_hosts),
+            RequestCode::NodeBackup => handle!(node_backup),
             RequestCode::NodeLogging => handle!(node_logging),
             RequestCode::NodeRemoteAccess => handle!(node_remote_access),
             RequestCode::NodePower => handle!(node_power),
@@ -4766,7 +4816,7 @@ mod tests {
                 Coverage::PingNotProvided => exceptions.push(number),
             }
         }
-        assert_eq!(methods.len(), 41, "{methods:?}");
+        assert_eq!(methods.len(), 42, "{methods:?}");
         assert_eq!(
             unsent,
             BTreeSet::from([1, 2, 4, 5, 6, 7, 13, 19, 20, 21, u32::MAX])
@@ -5101,6 +5151,12 @@ impl AgentRequestStream {
                         handler.node_hosts(request).await
                     })
                 }
+                AgentCommand::Backup { request, reply } => {
+                    dispatch!(reply, async {
+                        request.validate().map_err(|error| error.to_string())?;
+                        handler.node_backup(request).await
+                    })
+                }
                 AgentCommand::Logging { request, reply } => {
                     dispatch!(reply, handler.node_logging(request))
                 }
@@ -5246,6 +5302,12 @@ impl<H: crate::request::NodeHandler> crate::request::Handler for NodeHandlerAdap
     }
     async fn node_hosts(&mut self, request: NodeHostsRequest) -> Result<NodeHostsResponse, String> {
         self.0.node_hosts(request).await
+    }
+    async fn node_backup(
+        &mut self,
+        request: NodeBackupRequest,
+    ) -> Result<NodeBackupResponse, String> {
+        self.0.node_backup(request).await
     }
     async fn node_logging(
         &mut self,

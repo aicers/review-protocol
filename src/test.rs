@@ -5274,6 +5274,8 @@ pub fn endpoint_answer(
 
 #[cfg(all(test, feature = "client", feature = "server"))]
 mod client_operations;
+#[cfg(all(test, feature = "client", feature = "server"))]
+mod node_backup;
 mod packet;
 mod sensor;
 #[cfg(all(test, feature = "client", feature = "server"))]
