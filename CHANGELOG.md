@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.68.0](https://github.com/aicers/review-protocol/compare/0.67.0...0.68.0) - 2026-12-30
+
+### Added
+
+- [**breaking**] add reverse connection detection messages ([#536](https://github.com/aicers/review-protocol/pull/536))
+
 ## [0.67.0](https://github.com/aicers/review-protocol/compare/0.66.0...0.67.0) - 2026-12-30
 
 ### Added
