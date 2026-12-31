@@ -1,5 +1,6 @@
 //! Independent bincode-standard wire vectors for protocol 0.90.0.
 
+// Wire assertions deliberately panic if encoding or decoding fails.
 #![allow(clippy::unwrap_used)]
 
 use super::{

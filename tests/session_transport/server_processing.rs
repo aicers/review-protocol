@@ -2532,3 +2532,108 @@ async fn runner_denies_detection_scenario_requests_before_dispatch() {
         );
     }
 }
+
+/// Cluster summaries and outlier addresses survive the typed agent-to-manager path.
+#[tokio::test]
+async fn cluster_and_outlier_updates_preserve_new_fields() {
+    use review_protocol::types::{ClusterColumnValue, ClusterFirstSeen, ClusterValue};
+
+    struct Updates {
+        clusters: Vec<UpdateClusterRequest>,
+        outliers: Vec<OutlierInfo>,
+    }
+    #[async_trait::async_trait]
+    impl Handler for Updates {
+        async fn update_clusters(
+            &self,
+            clusters: &[UpdateClusterRequest],
+            model_id: u32,
+        ) -> Result<(), String> {
+            assert_eq!(model_id, 7);
+            assert_eq!(clusters, self.clusters);
+            Ok(())
+        }
+
+        async fn update_outliers(
+            &self,
+            outliers: &[OutlierInfo],
+            model_id: u32,
+            timestamp: i64,
+        ) -> Result<(), String> {
+            assert_eq!((model_id, timestamp), (7, -8));
+            assert_eq!(outliers, self.outliers);
+            Ok(())
+        }
+    }
+
+    let clusters = [
+        ClusterFirstSeen::Training,
+        ClusterFirstSeen::At(-123),
+        ClusterFirstSeen::Unknown,
+    ]
+    .into_iter()
+    .map(|first_seen| UpdateClusterRequest {
+        cluster_id: 2,
+        detector_id: -3,
+        signature: String::new(),
+        score: None,
+        size: 4,
+        event_ids: vec![],
+        status_id: 5,
+        labels: None,
+        rule_likeness: None,
+        column_values: if first_seen == ClusterFirstSeen::Unknown {
+            vec![]
+        } else {
+            vec![
+                ClusterColumnValue {
+                    column: 0,
+                    value: ClusterValue::Common {
+                        value: String::new(),
+                        uniform: true,
+                    },
+                },
+                ClusterColumnValue {
+                    column: 2,
+                    value: ClusterValue::Median(-4.5),
+                },
+                ClusterColumnValue {
+                    column: 3,
+                    value: ClusterValue::Missing,
+                },
+            ]
+        },
+        first_seen,
+    })
+    .collect::<Vec<_>>();
+    let outliers = vec![OutlierInfo {
+        id: -8,
+        rank: 1,
+        distance: 0.5,
+        sensor: "sensor".into(),
+        orig_addr: Some("192.0.2.1".parse().unwrap()),
+        resp_addr: Some("2001:db8::2".parse().unwrap()),
+    }];
+    let handler = Arc::new(Updates {
+        clusters: clusters.clone(),
+        outliers: outliers.clone(),
+    });
+    let (_, mut incoming, agent, _) = super::sessions(SessionOptions::legacy_compatible()).await;
+    tokio::join!(
+        async {
+            agent.update_clusters(&clusters, 7).await.unwrap();
+            agent.update_outliers(&outliers, 7, -8).await.unwrap();
+        },
+        async {
+            for _ in 0..2 {
+                assert!(matches!(
+                    request_stream(&mut incoming)
+                        .await
+                        .run(handler.clone())
+                        .await,
+                    Ok(ServerRequestOutcome::Finished)
+                ));
+            }
+        }
+    );
+}
