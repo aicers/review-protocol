@@ -5006,9 +5006,20 @@ impl crate::server::Handler for TestServerHandler {
 
     async fn update_clusters(
         &self,
-        _input: &[crate::types::UpdateClusterRequest],
-        _model_id: u32,
+        input: &[crate::types::UpdateClusterRequest],
+        model_id: u32,
     ) -> Result<(), String> {
+        assert_eq!(model_id, 1);
+        let cluster = input.first().expect("the test sends one cluster");
+        assert_eq!(input.len(), 1);
+        assert_eq!(cluster.first_seen, crate::types::ClusterFirstSeen::At(-123));
+        assert_eq!(
+            cluster.column_values,
+            vec![crate::types::ClusterColumnValue {
+                column: 2,
+                value: crate::types::ClusterValue::Median(-4.5),
+            }]
+        );
         Ok(())
     }
 
@@ -5018,10 +5029,15 @@ impl crate::server::Handler for TestServerHandler {
 
     async fn update_outliers(
         &self,
-        _outliers: &[crate::types::OutlierInfo],
-        _model_id: u32,
-        _timestamp: i64,
+        outliers: &[crate::types::OutlierInfo],
+        model_id: u32,
+        timestamp: i64,
     ) -> Result<(), String> {
+        assert_eq!((model_id, timestamp), (1, 1000));
+        assert_eq!(outliers.len(), 1);
+        let outlier = outliers.first().expect("the test sends one outlier");
+        assert_eq!(outlier.orig_addr, Some("192.0.2.1".parse().unwrap()));
+        assert_eq!(outlier.resp_addr, Some("2001:db8::2".parse().unwrap()));
         Ok(())
     }
 

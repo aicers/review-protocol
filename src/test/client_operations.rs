@@ -950,6 +950,11 @@ async fn update_clusters() {
             status_id: 1,
             labels: None,
             rule_likeness: None,
+            first_seen: crate::types::ClusterFirstSeen::At(-123),
+            column_values: vec![crate::types::ClusterColumnValue {
+                column: 2,
+                value: crate::types::ClusterValue::Median(-4.5),
+            }],
         }];
         let client_res = client_conn.update_clusters(&data, 1).await;
         assert!(client_res.is_ok());
@@ -976,6 +981,8 @@ async fn update_outliers() {
             rank: 1,
             distance: 0.5,
             sensor: "test-sensor".to_string(),
+            orig_addr: Some("192.0.2.1".parse().unwrap()),
+            resp_addr: Some("2001:db8::2".parse().unwrap()),
         }];
         let client_res = client_conn.update_outliers(&data, 1, 1000).await;
         assert!(client_res.is_ok());
