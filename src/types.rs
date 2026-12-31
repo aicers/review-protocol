@@ -17,6 +17,9 @@ use uuid::Uuid;
 #[cfg(all(test, any(feature = "client", feature = "server")))]
 mod endpoint_tests;
 
+#[cfg(all(test, any(feature = "client", feature = "server")))]
+mod cluster_update_tests;
+
 #[cfg(test)]
 mod node_hosts_tests;
 
@@ -1786,10 +1789,69 @@ pub struct TimeSeriesUpdate {
     pub time_series: Vec<TimeSeries>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// The origin of a cluster's first appearance.
+///
+/// This producer and receiver contract is not checked by this crate.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum ClusterFirstSeen {
+    /// A cluster made when the model was trained.
+    Training,
+    /// A cluster made in a later analysis round.
+    ///
+    /// The time is the first time of the raw events that round read, in
+    /// nanoseconds since the Unix epoch, UTC. It equals
+    /// [`ClusterNoveltyDetail::created_at`] for the same cluster.
+    At(i64),
+    /// No producer record of when the cluster appeared.
+    /// A receiver never shows this as [`Self::Training`].
+    Unknown,
+}
+
+/// A clustering column's value when the cluster was made.
+///
+/// This producer and receiver contract is not checked by this crate.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ClusterColumnValue {
+    /// The zero-based position in the model's training definition, the same
+    /// number represented by the position in
+    /// [`ColumnStatisticsUpdate::column_statistics`].
+    pub column: u32,
+    /// The value among the cluster's original members.
+    pub value: ClusterValue,
+}
+
+/// A summary of a column among the members present when a cluster was made.
+///
+/// This producer and receiver contract is not checked by this crate.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub enum ClusterValue {
+    /// The most frequent value in an `enum` column.
+    Common {
+        /// The most frequent text; an empty cell counts as empty text,
+        /// so this may be empty.
+        value: String,
+        /// Whether every member has that value.
+        uniform: bool,
+    },
+    /// A numeric column's median in its original unit, using the lower of
+    /// the middle two values for an even count.
+    Median(f64),
+    /// No member had a usable value in this column.
+    Missing,
+}
+
+/// An update of a cluster and its original membership summary.
+///
+/// The producer sends `first_seen` and `column_values` with every update;
+/// the receiver replaces stored values, including `Unknown` and an empty
+/// list. Unlike these fields, `rule_likeness: None` leaves its stored result
+/// unchanged. This contract is not checked by this crate.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct UpdateClusterRequest {
     pub cluster_id: u32,
     pub detector_id: i32,
+    /// The signature, empty when absent. No other text, including `N/A`,
+    /// represents a missing signature.
     pub signature: String,
     pub score: Option<f64>,
     pub size: i64,
@@ -1799,14 +1861,31 @@ pub struct UpdateClusterRequest {
     /// The cluster comparison; `None` leaves the stored result unchanged.
     /// Producers send only [`RuleLikeness::Compared`] here.
     pub rule_likeness: Option<RuleLikeness>,
+    /// When the cluster first appeared; replaced on every update.
+    pub first_seen: ClusterFirstSeen,
+    /// Values describing the members present when the cluster was made;
+    /// they do not change afterwards. Columns of other than enum or numeric
+    /// types, and columns that do not count in clustering, are omitted.
+    /// An empty list means no values are recorded for this cluster.
+    /// The receiver replaces the stored list on every update.
+    pub column_values: Vec<ClusterColumnValue>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// An outlier and the addresses of its raw event.
+///
+/// If several raw events share this outlier's time and sensor, the addresses
+/// belong to one of them. This producer and receiver contract is not checked
+/// by this crate.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct OutlierInfo {
     pub id: i64,
     pub rank: i64,
     pub distance: f64,
     pub sensor: String,
+    /// The raw event's source address, or `None` if the producer has none to give.
+    pub orig_addr: Option<IpAddr>,
+    /// The raw event's destination address, or `None` if the producer has none to give.
+    pub resp_addr: Option<IpAddr>,
 }
 
 /// Types for the `node` agent family, grouping host-control and

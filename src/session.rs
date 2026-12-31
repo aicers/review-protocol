@@ -373,7 +373,15 @@
 //! compatibility. Request codes and representative responses have independently
 //! captured release/current fixtures in `tests/fixtures`.
 //!
-//! The protocol is `0.89.0`. It appends the `ReverseConnection` detection
+//! The protocol is `0.90.0`. The bytes of `UpdateClusterRequest` and
+//! `OutlierInfo` differ from `0.89.0`, with no fallback. A manager accepting
+//! cluster or outlier updates sets its own floor to `0.90.0`. Either type
+//! stored in this encoding by an earlier version must not be read. Every
+//! other payload keeps its bytes. The suggested `>=0.49.0` floor is unchanged.
+//! A server built on this release must not be released or installed before
+//! the engine releases that write the new fields are out.
+//!
+//! `0.89.0` appends the `ReverseConnection` detection
 //! model and detail. An earlier peer cannot decode them; existing payloads
 //! keep their bytes. The suggested `>=0.49.0` floor is unchanged.
 //!

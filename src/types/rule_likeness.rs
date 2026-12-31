@@ -573,6 +573,8 @@ pub(crate) mod tests {
                 status_id: 5,
                 labels: Some(vec!["label".into()]),
                 rule_likeness: likeness.clone(),
+                first_seen: super::super::ClusterFirstSeen::Unknown,
+                column_values: vec![],
             };
             let mut expected = encode(&(
                 request.cluster_id,
@@ -586,6 +588,7 @@ pub(crate) mod tests {
             ))
             .unwrap();
             expected.extend(encode(&likeness).unwrap());
+            expected.extend([2, 0]); // Unknown, empty column values.
             assert_eq!(encode(&request).unwrap(), expected);
             let decoded: super::super::UpdateClusterRequest = decode(&expected).unwrap();
             assert_eq!(decoded.rule_likeness, likeness);
