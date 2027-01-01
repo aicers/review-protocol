@@ -5,6 +5,12 @@ file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic
 Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.69.1](https://github.com/aicers/review-protocol/compare/0.69.0...0.69.1) - 2027-01-01
+
+### Other
+
+- describe cluster radius limits and multidimension min_cluster_size ([#543](https://github.com/aicers/review-protocol/pull/543))
+
 ## [0.69.0](https://github.com/aicers/review-protocol/compare/0.68.0...0.69.0) - 2026-12-31
 
 ### Added
