@@ -338,9 +338,9 @@ pub struct TrainModelRequest {
     /// `log_path`, `[auth]` or `[review]`). The definition carries no `name`
     /// key: the name of the model is [`model`](Self::model) only.
     ///
-    /// A definition carries every value its method uses. The engine has no
-    /// default for any key. Each key below has a value type and, under each
-    /// `method`, one of these statuses:
+    /// A definition carries every value its method uses, except those the fill
+    /// values below supply. The engine has no default for any key. Each key
+    /// below has a value type and, under each `method`, one of these statuses:
     ///
     /// - **required**: absent is refused.
     /// - **absent means none**: an absent key means the feature is not used.
@@ -374,7 +374,7 @@ pub struct TrainModelRequest {
     /// | `group_by` | string: `"source"` or `"destination"` (`EndpointRole` in snake case) | refused | refused | required for a type id; for `"custom"`, present exactly when the source policies split by an endpoint, and then equal to theirs |
     /// | `slot_size` | u32 (seconds); equals the source policies' slot size | refused | refused | required |
     /// | `threat_role` | string: `"actor"` or `"target"` | refused | refused | required for a type id, refused for `"custom"` |
-    /// | `min_cluster_size` | usize | refused | refused | required |
+    /// | `min_cluster_size` | usize; at least 1, and at least 2 with `"hdbscan"` | filled as stated below when absent; refused when prefix columns form the clusters | refused | required |
     /// | `transform` | string: `"none"` or `"log1p"` | refused | refused | required |
     /// | `[csv]` | table: the keys below | required | refused | refused |
     ///
@@ -394,6 +394,19 @@ pub struct TrainModelRequest {
     /// | `time_column` | usize | absent means none |
     /// | `count_columns` | array of usize | absent means none |
     /// | `prefix_columns` | array of usize | absent means none: without it the clustering uses the centroid approach |
+    /// | `mixed_distance` | inline table `{ prefix_distance_cap }`: an integer of at least 1, required; with it, `algorithm` is `"dbscan"` and `eps` lies in (0, 1] | absent means none |
+    ///
+    /// A prefix column is active when `prefix_columns` lists it, it exists in
+    /// `format`, its `data_type` is `"enum"`, `"utf8"` or `"binary"`, and its
+    /// `weight` is not 0. Prefix columns form the clusters of a
+    /// multidimension definition that has an active prefix column and no
+    /// `mixed_distance`. A definition with neither an active prefix column nor
+    /// `mixed_distance` trains a centroid model.
+    ///
+    /// In centroid and time-series models each cluster has a radius: the
+    /// distance from its centroid that holds at least 95 % of the members it
+    /// formed with. No cluster reaches less far than `eps`, whatever its
+    /// radius.
     ///
     /// A multidimension definition:
     ///
@@ -495,6 +508,9 @@ pub struct TrainModelRequest {
     ///   - For the timeseries method, when `numbers_of_top_n` is shorter than
     ///     the number of slots in a window (an empty list included), each
     ///     remaining slot gets 30.
+    ///   - For the multidimension method, an absent `min_cluster_size` is 3.
+    ///     Where prefix columns form the clusters, the key is refused and
+    ///     nothing is filled.
     /// - The engine refuses a definition that does not parse, lacks a key its
     ///   method requires, carries a key its method refuses, has
     ///   `type_version` with `type = "custom"` or lacks it with a type id,
@@ -506,8 +522,11 @@ pub struct TrainModelRequest {
     ///   has `window_end` not after `window_start`, has
     ///   `method = "multidimension"` without `[csv]`, has `[csv]` with
     ///   another method, has `method = "timeseries"` and `type = "custom"`
-    ///   with `threat_role`, or has `method = "timeseries"` and a type id
-    ///   without `threat_role` or without `group_by`.
+    ///   with `threat_role`, has `method = "timeseries"` and a type id
+    ///   without `threat_role` or without `group_by`, has a
+    ///   `min_cluster_size` below 1, has one below 2 with
+    ///   `algorithm = "hdbscan"`, or has `min_cluster_size` where prefix
+    ///   columns form the clusters.
     /// - These checks belong to review-web, not the engine: the type id is
     ///   known, its version is current, and `method`, `raw_event_kind` and
     ///   the type's fixed values equal the type's; operator values are in
