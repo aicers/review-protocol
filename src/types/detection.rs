@@ -122,14 +122,26 @@ pub enum DetectionModel {
     /// **Centroid and joint-distance approaches.** `RepeatedOutlier` does not
     /// run for these. Every raw event that is a new outlier of this round
     /// (carried-over outliers excluded) is one candidate, whether or not its
-    /// values appeared as an outlier in earlier rounds. `score` is the
-    /// distance to the nearest cluster divided by the clustering type's
-    /// `eps`, 0 or more with no upper bound; for the centroid approach it is
-    /// 1 when there is no centroid. The detail is a
-    /// [`FarOutlierDetail::Centroid`] for the centroid approach and a
-    /// [`FarOutlierDetail::Joint`] for the joint-distance approach, which
-    /// combines the prefix token distance and the numeric distance into one
-    /// distance from 0 to 1.
+    /// values appeared as an outlier in earlier rounds.
+    ///
+    /// For the centroid approach, each cluster has a radius, the distance
+    /// from its centroid that holds at least 95 % of the members it formed
+    /// with. The **limit** of a cluster for a raw event is the larger of its
+    /// radius and the definition's `eps`. It is `eps` alone for a raw event
+    /// whose weighted `enum` columns, or the /24 (IPv4) or /64 (IPv6) network
+    /// of whose weighted `ipaddr` columns, differ from those of the centroid.
+    /// The **nearest cluster** is the one with the smallest distance to its
+    /// centroid divided by its limit, ties going to the lower cluster id. A
+    /// raw event joins that cluster if the quotient is below 1, so for an
+    /// outlier `score`, which is the quotient, is 1 or more with no upper
+    /// bound. It is 1 when there is no centroid. The detail is a
+    /// [`FarOutlierDetail::Centroid`].
+    ///
+    /// For the joint-distance approach, which combines the prefix token
+    /// distance and the numeric distance into one distance from 0 to 1,
+    /// `score` is the distance to the nearest cluster divided by the
+    /// clustering type's `eps`, 0 or more with no upper bound. The detail is a
+    /// [`FarOutlierDetail::Joint`].
     FarOutlier = 19,
     /// Windows of per-IP time series that fall in no cluster of a time-series
     /// clustering model's round.
@@ -478,8 +490,19 @@ pub enum DetectionModel {
     ///   [`truncated_related_ips`](WindowClusterNoveltyDetail::truncated_related_ips).
     /// - `window` runs from the earliest member window's start to the latest
     ///   member window's end.
-    /// - `score` is [`distance`](WindowClusterNoveltyDetail::distance) ÷
-    ///   [`eps`](WindowClusterNoveltyDetail::eps).
+    /// - The new cluster is compared with the clusters that existed before the
+    ///   round. The **limit** of such a cluster is the larger of its radius,
+    ///   the distance from its centroid that holds at least 95 % of the
+    ///   members it formed with, and the definition's `eps`. The **nearest
+    ///   cluster** is the one with the smallest distance between its centroid
+    ///   and the new cluster's divided by its limit, ties going to the lower
+    ///   cluster id.
+    /// - `score` is that quotient for the nearest cluster,
+    ///   [`distance`](WindowClusterNoveltyDetail::distance) ÷
+    ///   [`eps`](WindowClusterNoveltyDetail::eps), where the field `eps`
+    ///   carries the limit. The score is 0 or more with no upper bound. It can
+    ///   be below 1, because it measures the centroid of the new cluster, which
+    ///   can lie within the limit although the cluster's windows do not.
     WindowClusterNovelty = 41,
     /// A window of a per-IP time series whose cluster membership left the
     /// host's usual cluster.
@@ -2719,15 +2742,21 @@ pub enum FarOutlierDetail {
         /// The rule comparison; `None` means it does not exist for this clustering type.
         rule_likeness: Option<super::RuleLikeness>,
     },
-    /// The centroid-approach form, measured against the nearest cluster
-    /// centroid.
+    /// The centroid-approach form, measured against the centroid of the
+    /// nearest cluster that [`DetectionModel::FarOutlier`] defines.
     Centroid {
-        /// The cluster of the nearest centroid; `None` when there is no
-        /// centroid.
+        /// The nearest cluster, the one with the smallest distance over its
+        /// limit; `None` when there is no centroid.
         nearest_cluster_id: Option<u32>,
-        /// The distance from the outlier to the nearest centroid.
+        /// The distance from the outlier to the centroid of
+        /// [`nearest_cluster_id`](Self::Centroid::nearest_cluster_id); 1 when
+        /// there is no centroid.
         distance: f64,
-        /// The clustering type's `eps`.
+        /// The limit of the nearest cluster for the outlier: the larger of the
+        /// cluster's radius and the definition's `eps`, or the definition's
+        /// `eps` when the outlier's `enum` values or networks differ from the
+        /// centroid's, as [`DetectionModel::FarOutlier`] states. It is the
+        /// definition's `eps` when there is no centroid.
         eps: f64,
         /// At most 3 columns, each with its share of the squared distance.
         top_columns: Vec<(String, f64)>,
@@ -3868,13 +3897,15 @@ pub struct WindowClusterNoveltyDetail {
     /// The representative window's start.
     #[serde(with = "jiff::fmt::serde::timestamp::nanosecond::required")]
     pub window_start: jiff::Timestamp,
-    /// The pre-existing cluster whose centroid is nearest to the new
-    /// cluster's.
+    /// The pre-existing cluster nearest to the new one: the one with the
+    /// smallest distance between the two centroids over its limit, as
+    /// [`DetectionModel::WindowClusterNovelty`] defines it.
     pub nearest_cluster_id: u32,
     /// The distance between the new cluster's centroid and the centroid of
     /// [`nearest_cluster_id`](Self::nearest_cluster_id).
     pub distance: f64,
-    /// The clustering's `eps`.
+    /// The limit of [`nearest_cluster_id`](Self::nearest_cluster_id): the
+    /// larger of that cluster's radius and the definition's `eps`.
     pub eps: f64,
     /// The number of member windows, absorbed carried outliers included.
     pub windows: u64,
